@@ -75,6 +75,8 @@ _rule_char_count() {
 # rule_render_block <rules_dir> <layer> [token_budget] — 把某層的規則（該層
 # 自己的規則，加上對每層都適用的 common 層）渲染成一段可插入 persona 的
 # 文字，總量受 <token_budget> 限制（預設 5000，粗估見上）。
+# rule_render_block_layers <rules_dir> <layers> [token_budget] — 將空白分隔的
+# 多個層規則合併後，與 common 一起按同一預算分配方式渲染。
 #
 # 預算在「層規則」與「common 規則」之間分三輪切，不是把兩者混在一起照出處
 # 數排：混排下 common 層規則的出處數普遍高於層規則，實測 tfidf 路線的
@@ -102,6 +104,11 @@ _rule_char_count() {
 # 一段看起來像壞掉的空注入。
 rule_render_block() {
   local dir="$1" layer="$2" budget="${3:-$RULE_INJECT_DEFAULT_TOKEN_BUDGET}"
+  rule_render_block_layers "$dir" "$layer" "$budget"
+}
+
+rule_render_block_layers() {
+  local dir="$1" layers="$2" budget="${3:-$RULE_INJECT_DEFAULT_TOKEN_BUDGET}"
   if [ ! -d "$dir" ]; then
     # 目錄不存在通常是呼叫端傳錯路徑，不是「這層規則真的是空的」——兩者
     # 對外觀察都是回傳空字串，但成因不同，所以還是印出診斷，只是仍然
@@ -131,13 +138,18 @@ rule_render_block() {
     for f in "$dir"/*.md; do
       [ -e "$f" ] || continue
       local l; l="$(rule_field "$f" layer)"
-      local bucket
+      local bucket requested_layer
       if [ "$l" = "common" ]; then
         bucket=common
-      elif [ "$l" = "$layer" ]; then
-        bucket=layer
       else
-        continue
+        bucket=""
+        for requested_layer in $layers; do
+          if [ "$l" = "$requested_layer" ]; then
+            bucket=layer
+            break
+          fi
+        done
+        [ -n "$bucket" ] || continue
       fi
       local id; id="$(rule_field "$f" id)"
       if [ -z "$id" ]; then

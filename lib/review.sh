@@ -324,6 +324,10 @@ ${structural_context}"
 
   local review_instruction_context=""
   review_instruction_context=$(review_context_build "$project_dir")
+  if declare -F review_rules_context_append >/dev/null 2>&1; then
+    review_instruction_context=$(review_rules_context_append \
+      "$review_instruction_context" "$project_dir" "$changed_files_for_strategy")
+  fi
   if [[ -n "$review_instruction_context" ]]; then
     if [[ -n "$pkb_context" ]]; then
       pkb_context="${review_instruction_context}
