@@ -94,7 +94,7 @@ case "$DEFAULT_OUT" in
   "$SCRIPT_DIR"/*) fail "default output points inside the repository" ;;
   *) ok "default output does not point inside the repository" ;;
 esac
-eq "eight bot top-level comments are retained" "8" "$(jq -s 'length' "$DEFAULT_OUT/comments.jsonl")"
+eq "nine bot top-level comments are retained" "9" "$(jq -s 'length' "$DEFAULT_OUT/comments.jsonl")"
 eq "paginated API query includes since and per_page" \
   "1" "$(grep -F -c 'api --paginate repos/acme/legacy-api/pulls/comments?since=2026-09-01&per_page=100' "$MRA_TEST_GH_CALLS")"
 eq "classifier receives one batch for six answered comments" \
@@ -133,7 +133,7 @@ eq "classifier maps disputed-scope label by id" \
   "disputed-scope" "$(jq -s -r '[.[] | select(.comment_id == 105)][0].label' "$DEFAULT_OUT/comments.jsonl")"
 eq "accepted count" "3" "$(jq -r '.labels.accepted' "$DEFAULT_OUT/summary.json")"
 eq "rejected count" "1" "$(jq -r '.labels.rejected' "$DEFAULT_OUT/summary.json")"
-eq "unanswered count" "2" "$(jq -r '.labels.unanswered' "$DEFAULT_OUT/summary.json")"
+eq "unanswered count" "3" "$(jq -r '.labels.unanswered' "$DEFAULT_OUT/summary.json")"
 eq "precision is 0.75" "0.75" "$(jq -r '.precision.value' "$DEFAULT_OUT/summary.json")"
 eq "precision denominator is accepted plus rejected" "4" "$(jq -r '.precision.denominator' "$DEFAULT_OUT/summary.json")"
 eq "severity precision is included" "0" "$(jq -r '.by_severity.HIGH.precision.value' "$DEFAULT_OUT/summary.json")"
@@ -175,6 +175,8 @@ eq "an outdated line on a closed unmerged PR is changed" \
   "true line-outdated" "$(code_change_of 107)"
 eq "a PR that cannot be read leaves its comments unknown" \
   "null pr-unavailable" "$(code_change_of 108)"
+eq "an outdated line on an open PR is unknown" \
+  "null pr-open" "$(code_change_of 109)"
 eq "an outdated comment keeps its original line in the line field" \
   "29" "$(jq -s -r '[.[] | select(.comment_id == 102)][0].line' "$DEFAULT_OUT/comments.jsonl")"
 if grep -Fq 'Warning: could not read pull request #48' <<<"$output"; then
@@ -182,12 +184,12 @@ if grep -Fq 'Warning: could not read pull request #48' <<<"$output"; then
 else
   fail "an unreadable PR is reported — $output"
 fi
-eq "code_changed totals" "8 2 1 5" \
+eq "code_changed totals" "9 2 1 6" \
   "$(jq -r '.code_changed | "\(.comments) \(.changed) \(.unchanged) \(.unknown)"' "$DEFAULT_OUT/summary.json")"
 eq "code_changed rate is changed over changed plus unchanged" \
   "true" "$(jq '.code_changed.rate == (2 / 3)' "$DEFAULT_OUT/summary.json")"
 eq "code_changed counts each unknown reason" \
-  '{"changed-before-comment":1,"file-level-comment":1,"outdating-push-unknown":1,"pr-open":1,"pr-unavailable":1}' \
+  '{"changed-before-comment":1,"file-level-comment":1,"outdating-push-unknown":1,"pr-open":2,"pr-unavailable":1}' \
   "$(jq -c -S '.code_changed.unknown_reasons' "$DEFAULT_OUT/summary.json")"
 eq "code_changed by severity" "1 1 0 0 1" \
   "$(jq -r '.code_changed.by_severity.HIGH | "\(.comments) \(.changed) \(.unchanged) \(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
@@ -195,7 +197,7 @@ eq "code_changed crosses rejected replies with code changes" "1 1 0 0 1" \
   "$(jq -r '.code_changed.by_label.rejected | "\(.comments) \(.changed) \(.unchanged) \(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
 eq "code_changed crosses accepted replies with code changes" "3 1 1 1 0.5" \
   "$(jq -r '.code_changed.by_label.accepted | "\(.comments) \(.changed) \(.unchanged) \(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
-eq "code_changed rate is null with nothing decided" "2 null" \
+eq "code_changed rate is null with nothing decided" "3 null" \
   "$(jq -r '.code_changed.by_label.unanswered | "\(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
 if grep -Fq 'Change rate: 0.6666666666666666 (2/3)' "$DEFAULT_OUT/summary.md" \
   && grep -Fq '| rejected | 1 | 1 | 0 | 0 | 1 |' "$DEFAULT_OUT/summary.md" \
@@ -252,7 +254,7 @@ else
   fail "malformed classifier output does not abort the run — $output"
 fi
 eq "malformed classifier output falls back without aborting" \
-  "8" "$(jq -s 'length' "$MALFORMED_OUT/comments.jsonl")"
+  "9" "$(jq -s 'length' "$MALFORMED_OUT/comments.jsonl")"
 eq "malformed classifier output marks answered items failed" \
   "classifier-failed" "$(jq -s -r '[.[] | select(.comment_id == 101)][0].label_reason' "$MALFORMED_OUT/comments.jsonl")"
 eq "malformed classifier output keeps unanswered labels" \

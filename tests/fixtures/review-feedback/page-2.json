@@ -103,6 +103,21 @@
     "user": {"login": "review-bot", "type": "User"}
   },
   {
+    "id": 109,
+    "in_reply_to_id": null,
+    "pull_request_url": "https://api.github.com/repos/acme/legacy-api/pulls/49",
+    "html_url": "https://github.com/acme/legacy-api/pull/49#discussion_r109",
+    "path": "src/queue.js",
+    "subject_type": "line",
+    "line": null,
+    "original_line": 17,
+    "commit_id": "c49-a",
+    "original_commit_id": "c49-a",
+    "body": "[LOW] This loop can drop the last item.",
+    "created_at": "2026-09-11T10:00:00Z",
+    "user": {"login": "review-bot", "type": "User"}
+  },
+  {
     "id": 299,
     "in_reply_to_id": null,
     "body": "Top-level human comment is not a bot finding.",

@@ -331,8 +331,8 @@ if ! jq --argjson decisions "$decisions" --slurpfile pr_facts "$tmp_dir/pr-facts
   def code_change($anchor; $pr; $created_at):
     if $anchor.kind == "file" then verdict(null; "file-level-comment")
     elif $pr == null then verdict(null; "pr-unavailable")
-    elif $anchor.kind == "current" then
-      if $pr.state == "open" then verdict(null; "pr-open") else verdict(false; "line-unchanged") end
+    elif $pr.state == "open" then verdict(null; "pr-open")
+    elif $anchor.kind == "current" then verdict(false; "line-unchanged")
     else
       ([$pr.commits[].sha] | index($anchor.commit_id)) as $at
       | if $at == null or $at + 1 >= ($pr.commits | length) then verdict(null; "outdating-push-unknown")
