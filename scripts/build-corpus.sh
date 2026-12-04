@@ -42,8 +42,10 @@ mkdir -p "$(corpus_cache_dir)"
 # 留存報告的讀改寫要互斥。--internal 讓外部與自家兩種模式共用同一份
 # retention.tsv：外部語料 10 個 repo、自家語料 10 個，同時開兩個視窗各跑一種
 # 是很自然的加速做法。去重是「讀全檔 → 濾掉自己那列 → 寫回」，兩個行程交錯
-# 執行會丟掉對方剛寫的列，且不會有任何錯誤訊息。mkdir 在 POSIX 上是原子操作，
-# 成功的那一個行程拿到鎖；macOS 預設沒有 flock 指令，所以不用 flock。
+# 執行會丟掉對方剛寫的列，且不會有任何錯誤訊息。鎖是用 bash noclobber 建立的
+# 鎖檔：bash 以 O_EXCL 開檔，只有一個行程建得成功。不用 mkdir，因為 Ubuntu 26.04
+# 預設的 uutils mkdir 在兩個行程同時建同一個目錄時可能都回 0，理由與實測見
+# corpus-harvest.sh 的 _corpus_lock_create。macOS 預設沒有 flock 指令，所以不用 flock。
 # `stat -f` 在兩個平台上意思相反：BSD／macOS 是「格式字串」，GNU／Linux 是
 # 「檔案系統狀態」。所以 BSD 形式在 Linux 上不會乾淨地失敗，它會把整段檔案系統
 # 資訊印到 stdout（開頭就是 `File: "..."`）之後才回非 0，`||` 的第二個 stat 再
@@ -74,13 +76,13 @@ _retention_lock_mtime() {
 _retention_lock() {
   local lock="$RETENTION.lock" start_ts mtime age elapsed
   start_ts=$(date +%s)
-  while ! mkdir "$lock" 2>/dev/null; do
+  while ! ( set -C; : > "$lock" ) 2>/dev/null; do
     elapsed=$(( $(date +%s) - start_ts ))
     if [[ "$elapsed" -ge 300 ]]; then
       echo "等待留存報告的鎖超過 300 秒，放棄：$lock" >&2
       return 1
     fi
-    # 陳舊判斷一定要看「鎖目錄本身的年齡」，不能看「自己等了多久」。
+    # 陳舊判斷一定要看「鎖檔本身的年齡」，不能看「自己等了多久」。
     # 後者是每個行程各自的計數器而且不會重置，一旦跨過門檻，這個行程就會把它看到的
     # 任何鎖當成陳舊的砍掉 —— 包括另一個等待者前一毫秒才合法取得的新鎖。實測過：
     # 三個行程競爭時，W2 取得鎖之後 W1 立刻把它砍掉再自己取得，兩個同時進臨界區，
@@ -91,7 +93,7 @@ _retention_lock() {
       if [[ "$age" -ge 60 ]]; then
         echo "留存報告的鎖已存在 ${age} 秒，視為陳舊並清除：$lock" >&2
         rm -rf "$lock"
-        # 清完先睡一下再重試。讓贏得 mkdir 競爭的那個行程有時間建立鎖，
+        # 清完先睡一下再重試。讓贏得建鎖競爭的那個行程有時間建立鎖，
         # 否則同時判定陳舊的另一個行程會立刻把它的新鎖再砍掉。
         sleep 1
         continue
