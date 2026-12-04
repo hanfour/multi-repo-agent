@@ -234,8 +234,7 @@ review_project() {
   [[ -n "$pr_number" || "${MRA_REVIEW_OUTPUT_MODE:-}" == "inline" || "${MRA_REVIEW_EMIT_JSON:-}" == "1" ]] && output_mode="inline"
 
   # --- Auto-select strategy based on diff size ---
-  local diff_for_strategy changed_files_for_strategy
-  diff_for_strategy=$(review_diff_text "$project_dir" "$mode" "$range_expr")
+  local changed_files_for_strategy
   changed_files_for_strategy=$(review_diff_files "$project_dir" "$mode" "$range_expr")
   local changed_count
   changed_count=$(printf '%s\n' "$changed_files_for_strategy" | { grep -c '[^[:space:]]' 2>/dev/null || true; } | tr -d '[:space:]')
@@ -280,7 +279,8 @@ review_project() {
   elif [[ "$debate" == "false" ]]; then
     strategy="standard"
   else
-    strategy=$(select_review_strategy "$diff_for_strategy" "$changed_count" "$has_api_change")
+    strategy=$(select_review_strategy "$(review_diff_text "$project_dir" "$mode" "$range_expr")" \
+      "$changed_count" "$has_api_change")
   fi
 
   # --- Log context ---
