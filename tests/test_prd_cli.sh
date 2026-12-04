@@ -4,6 +4,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$SCRIPT_DIR/lib/colors.sh"
 source "$SCRIPT_DIR/lib/config.sh"
+source "$SCRIPT_DIR/lib/lock.sh"
 source "$SCRIPT_DIR/lib/launch.sh"
 source "$SCRIPT_DIR/lib/prd.sh"
 
@@ -18,6 +19,26 @@ WS=$(mktemp -d); mkdir -p "$WS/fe/.git" "$WS/be/.git" "$WS/.collab/requirements"
 a=$(_prd_alloc_req_id "$WS" 2026); b=$(_prd_alloc_req_id "$WS" 2026)
 [[ "$a" != "$b" ]] && ok "alloc yields distinct ids ($a,$b)" || fail "alloc collided: $a==$b"
 [[ "$a" =~ ^REQ-2026-[0-9]{4}$ ]] && ok "alloc id format" || fail "bad id: $a"
+
+# Eight sessions allocating at once each get their own id.
+race_ws=$(mktemp -d); race_bad=0
+for ((trial = 0; trial < 50; trial++)); do
+  rm -rf "$race_ws/.collab" "$race_ws/ids"; mkdir -p "$race_ws/.collab/requirements" "$race_ws/ids"
+  for i in 1 2 3 4 5 6 7 8; do
+    { _prd_alloc_req_id "$race_ws" 2026 > "$race_ws/ids/$i"; } 2>/dev/null &
+  done
+  wait
+  distinct=$(for f in "$race_ws/ids"/*; do printf '%s\n' "$(<"$f")"; done | grep '^REQ-2026-' | sort -u | wc -l | tr -d ' ')
+  [[ "$distinct" == 8 ]] || race_bad=$((race_bad + 1))
+done
+assert_eq "8 concurrent allocations get 8 distinct ids in each of 50 rounds" "0" "$race_bad"
+
+# Ids reserved by an older mra are directories under .locks/. They still count.
+rm -rf "$race_ws/.collab"; mkdir -p "$race_ws/.collab/requirements/.locks/REQ-2026-0007"
+assert_eq "an old-mra reservation directory is never handed out again" "REQ-2026-0008" "$(_prd_alloc_req_id "$race_ws" 2026)"
+[[ -d "$race_ws/.collab/requirements/.locks/REQ-2026-0007" ]] && ok "the old-mra reservation directory is left in place" \
+  || fail "the old-mra reservation directory was removed"
+rm -rf "$race_ws"
 
 # prd_launch argv via stub
 SHIM=$(mktemp -d); SHIM_OUT=$(mktemp); export SHIM_OUT

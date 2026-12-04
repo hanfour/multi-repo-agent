@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # `mra prd` interactive launcher: REQ-id allocation + prd_launch.
 
-# Atomically reserve the next REQ-YYYY-NNNN via mkdir-lock. Scans existing .md
-# and .locks/ for max+1; retries on EEXIST. Cleaned of empty reservations by
-# the caller on normal exit.
+# Atomically reserve the next REQ-YYYY-NNNN. Scans existing .md files and
+# .locks/ reservations for max+1, then claims an id by creating .locks/<id>
+# with mra_lock_create (lib/lock.sh), moving to the next id when it exists.
+# Not mkdir: Ubuntu 26.04's uutils mkdir can let two sessions create the same
+# directory, and both would plan under one id. Older mra reserved ids as
+# directories; the scan still counts them, and creating a file over one fails,
+# so their ids are never handed out again. Reservations are never removed.
 _prd_alloc_req_id() {
   local workspace="$1" year="${2:-$(date +%Y)}"
   local reqdir="$workspace/.collab/requirements" lockdir="$workspace/.collab/requirements/.locks"
@@ -17,7 +21,7 @@ _prd_alloc_req_id() {
   local i id
   for (( i=max+1; i<=max+50; i++ )); do
     id=$(printf 'REQ-%s-%04d' "$year" "$i")
-    if mkdir "$lockdir/$id" 2>/dev/null; then printf '%s' "$id"; return 0; fi
+    if mra_lock_create "$lockdir/$id"; then printf '%s' "$id"; return 0; fi
   done
   log_error "prd: could not allocate a REQ id" "prd"; return 1
 }
