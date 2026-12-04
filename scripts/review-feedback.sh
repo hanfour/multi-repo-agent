@@ -3,9 +3,10 @@ set -uo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/review-feedback.sh --repo OWNER/NAME --bot-login LOGIN [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out DIR] [--no-classify]
+Usage: scripts/review-feedback.sh --repo OWNER/NAME --bot-login LOGIN [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out DIR] [--model MODEL] [--no-classify]
 
 --since and --until keep only bot comments created on or after --since and before --until; replies to them are kept whenever they were posted.
+--model fixes the model that classifies replies; without it the claude CLI default is used, which can change between runs.
 USAGE
 }
 
@@ -64,10 +65,11 @@ since=""
 until=""
 out_dir=""
 no_classify=false
+model=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --repo|--bot-login|--since|--until|--out)
+    --repo|--bot-login|--since|--until|--out|--model)
       option="$1"
       [[ $# -ge 2 && -n "$2" ]] || { echo "${option} requires a value" >&2; exit 1; }
       case "$option" in
@@ -76,6 +78,7 @@ while [[ $# -gt 0 ]]; do
         --since) since="$2" ;;
         --until) until="$2" ;;
         --out) out_dir="$2" ;;
+        --model) model="$2" ;;
       esac
       shift 2
       ;;
@@ -199,6 +202,8 @@ if ! jq --arg repo "$repo" --arg bot "$bot_login" --arg since "$since" --arg unt
 fi
 
 classifier_bin="${MRA_CLAUDE_BIN:-claude}"
+classifier_args=(-p)
+if [[ -n "$model" ]]; then classifier_args+=(--model "$model"); fi
 answered=()
 while IFS= read -r record; do
   answered+=("$record")
@@ -261,7 +266,7 @@ PROMPT
       : > "$stderr_file"
       response_ok=false
       if command -v "$classifier_bin" >/dev/null 2>&1; then
-        if "$classifier_bin" -p < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
+        if "$classifier_bin" "${classifier_args[@]}" < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
           _extract_json_array "$response_file" "$classifier_json"
           if jq -e 'type == "array"' "$classifier_json" >/dev/null 2>&1; then
             response_ok=true
@@ -361,7 +366,7 @@ if ! cp "$tmp_dir/final-comments.jsonl" "$out_dir/comments.jsonl"; then
   exit 1
 fi
 
-if ! jq -s --arg repo "$repo" --arg since "$since" --arg until "$until" \
+if ! jq -s --arg repo "$repo" --arg since "$since" --arg until "$until" --arg model "$model" \
   --argjson classifier_failed "$classifier_failed_count" '
   def counts($items): {
     accepted: [$items[] | select(.label == "accepted")] | length,
@@ -398,6 +403,7 @@ if ! jq -s --arg repo "$repo" --arg since "$since" --arg until "$until" \
       },
       total_comments: ($comments | length),
       classifier_failed: $classifier_failed,
+      classifier_model: (if $model == "" then null else $model end),
       labels: counts($comments),
       precision: precision($comments),
       by_severity: (reduce ["CRITICAL", "HIGH", "MEDIUM", "LOW", "unknown"][] as $severity

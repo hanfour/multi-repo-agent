@@ -39,6 +39,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   periods can be compared, and `summary.json` records the period as `window`.
   `--since` now also filters by creation date: GitHub applies it to the last
   update, so an older comment edited inside the period used to be counted.
+  `--model MODEL` fixes the model that classifies replies, and `summary.json`
+  records it as `classifier_model` (`null` for the CLI default), so runs months
+  apart can be checked for using the same classifier.
   Existing fields and sections are unchanged.
 
 ### Fixed

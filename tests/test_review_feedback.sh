@@ -52,7 +52,7 @@ exit 2
 SHIM
 cat > "$TMP/bin/claude" <<'SHIM'
 #!/usr/bin/env bash
-[[ "${1:-}" == "-p" && $# -eq 1 ]] || exit 2
+[[ "${1:-}" == "-p" && ( $# -eq 1 || ( $# -eq 3 && "$2" == "--model" ) ) ]] || exit 2
 printf '%s\n' "$*" >> "$MRA_TEST_CLASSIFIER_ARGS"
 cat > "$MRA_TEST_CLASSIFIER_STDIN"
 printf 'called\n' >> "$MRA_TEST_CLASSIFIER_INVOCATIONS"
@@ -319,6 +319,13 @@ eq "--since keeps only bot comments created on or after the date" \
   "103 104 105" "$(jq -s -r 'map(.comment_id) | sort | map(tostring) | join(" ")' "$WINDOW_OUT/comments.jsonl")"
 eq "the summary records the window it covers" \
   '{"since":"2026-09-05","until":"2026-09-08"}' "$(jq -c '.window' "$WINDOW_OUT/summary.json")"
+
+MODEL_OUT="$TMP/model"
+: > "$MRA_TEST_CLASSIFIER_ARGS"
+"$SCRIPT" --repo acme/legacy-api --bot-login review-bot --model test-model --out "$MODEL_OUT" >/dev/null 2>&1
+eq "--model reaches the classifier" "-p --model test-model" "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
+eq "the summary records the classifier model" "test-model" "$(jq -r '.classifier_model' "$MODEL_OUT/summary.json")"
+eq "without --model the summary says the CLI default was used" "null" "$(jq -r '.classifier_model' "$DEFAULT_OUT/summary.json")"
 if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --until 2026/09/08 2>&1)"; then
   fail "malformed --until is rejected"
 else
