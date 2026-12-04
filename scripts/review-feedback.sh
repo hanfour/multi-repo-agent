@@ -5,7 +5,7 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/review-feedback.sh --repo OWNER/NAME --bot-login LOGIN [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out DIR] [--no-classify]
 
---until keeps only bot comments created before that date; replies to them are kept whenever they were posted.
+--since and --until keep only bot comments created on or after --since and before --until; replies to them are kept whenever they were posted.
 USAGE
 }
 
@@ -150,11 +150,12 @@ if ! jq -s 'add // [] | if type == "array" then . else error("expected paginated
   exit 1
 fi
 
-if ! jq --arg repo "$repo" --arg bot "$bot_login" --arg until "$until" '
+if ! jq --arg repo "$repo" --arg bot "$bot_login" --arg since "$since" --arg until "$until" '
   . as $all
   | [ $all[]
       | select(.in_reply_to_id == null
                and .user.login == $bot
+               and ($since == "" or (.created_at // "") >= $since)
                and ($until == "" or (.created_at // "") < $until)) as $comment
       | {
           repo: $repo,
@@ -360,7 +361,8 @@ if ! cp "$tmp_dir/final-comments.jsonl" "$out_dir/comments.jsonl"; then
   exit 1
 fi
 
-if ! jq -s --arg repo "$repo" --argjson classifier_failed "$classifier_failed_count" '
+if ! jq -s --arg repo "$repo" --arg since "$since" --arg until "$until" \
+  --argjson classifier_failed "$classifier_failed_count" '
   def counts($items): {
     accepted: [$items[] | select(.label == "accepted")] | length,
     rejected: [$items[] | select(.label == "rejected")] | length,
@@ -390,6 +392,10 @@ if ! jq -s --arg repo "$repo" --argjson classifier_failed "$classifier_failed_co
   . as $comments
   | {
       repo: $repo,
+      window: {
+        since: (if $since == "" then null else $since end),
+        until: (if $until == "" then null else $until end)
+      },
       total_comments: ($comments | length),
       classifier_failed: $classifier_failed,
       labels: counts($comments),

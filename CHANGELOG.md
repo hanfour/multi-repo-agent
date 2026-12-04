@@ -31,12 +31,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   later push rewrites or deletes that line; `position` stays non-null and a
   file-level comment reports a placeholder line 1, so neither can tell. A
   changed line counts only when the first commit after the last one the line
-  survived was made after the comment. File-level comments, intact lines on
-  open PRs, history rewritten by a force push, and PRs that cannot be read stay
-  `null`. A fix that adds code beside the commented line, or in another file,
+  survived was made after the comment. File-level comments, every comment on
+  an open PR, history rewritten by a force push, and PRs that cannot be read
+  stay `null`. A fix that adds code beside the commented line, or in another file,
   reads as unchanged, so the rate is a lower bound on acted-on comments.
   `--until YYYY-MM-DD` keeps only bot comments created before that date, so two
-  periods can be compared. Existing fields and sections are unchanged.
+  periods can be compared, and `summary.json` records the period as `window`.
+  `--since` now also filters by creation date: GitHub applies it to the last
+  update, so an older comment edited inside the period used to be counted.
+  Existing fields and sections are unchanged.
 
 ### Fixed
 - **Review findings no longer disappear into claude's own `ReportFindings`

@@ -308,6 +308,17 @@ eq "--until totals cover only the kept comments" \
   "5" "$(jq -r '.total_comments' "$UNTIL_OUT/summary.json")"
 eq "--until is not sent to the comments API" \
   "0" "$(grep -c 'until' "$MRA_TEST_GH_CALLS")"
+eq "a summary without --since records an open start" \
+  '{"since":null,"until":"2026-09-08"}' "$(jq -c '.window' "$UNTIL_OUT/summary.json")"
+
+# GitHub filters this endpoint's since by updated_at, so an older comment edited later still comes back.
+WINDOW_OUT="$TMP/window"
+"$SCRIPT" --repo acme/legacy-api --bot-login review-bot --since 2026-09-05 --until 2026-09-08 \
+  --out "$WINDOW_OUT" --no-classify >/dev/null 2>&1
+eq "--since keeps only bot comments created on or after the date" \
+  "103 104 105" "$(jq -s -r 'map(.comment_id) | sort | map(tostring) | join(" ")' "$WINDOW_OUT/comments.jsonl")"
+eq "the summary records the window it covers" \
+  '{"since":"2026-09-05","until":"2026-09-08"}' "$(jq -c '.window' "$WINDOW_OUT/summary.json")"
 if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --until 2026/09/08 2>&1)"; then
   fail "malformed --until is rejected"
 else
