@@ -340,10 +340,10 @@ lock_unit="$(mktemp "${TMPDIR:-/tmp}/corpus-lock-unit.XXXXXX")"
   echo 'set -uo pipefail'
   sed -n "${lock_start},${lock_end}p" "$MRA_DIR/scripts/build-corpus.sh"
   cat <<'DRIVER'
-mkdir -p "$RETENTION.lock"
+: > "$RETENTION.lock"
 _RETENTION_LOCK_HELD="$HELD"
 _retention_unlock
-if [[ -d "$RETENTION.lock" ]]; then echo STILL_THERE; else echo GONE; fi
+if [[ -e "$RETENTION.lock" ]]; then echo STILL_THERE; else echo GONE; fi
 DRIVER
 } > "$lock_unit"
 

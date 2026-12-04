@@ -98,10 +98,17 @@ _fetch_sem_release() {
   fi
 }
 
+# 建立鎖檔，已存在就失敗。不用 mkdir 當鎖：Ubuntu 26.04 預設的 mkdir 是
+# uutils 版，mkdirat 撞到 EEXIST 之後會再 stat 一次，看到是目錄就回 0，兩個
+# 行程同時 mkdir 會都拿到鎖（實測 8 個行程搶同一個路徑，300 次裡 72 次不只
+# 一個成功；GNU mkdir 0 次）。noclobber 的重導向由 bash 自己用 O_EXCL 開檔，
+# 不經過任何外部指令。
+_corpus_lock_create() { ( set -C; : > "$1" ) 2>/dev/null; }
+
 # --- 篩選預算排程：鎖保護的共用「在跑權重總量」檔案 ---
 #
-# 鎖的手法跟 build-corpus.sh 的 _retention_lock 一致：mkdir 在 POSIX 上是
-# 原子操作；陳舊判斷看鎖目錄本身的 mtime，不是自己等了多久，理由見那邊的
+# 鎖的手法跟 build-corpus.sh 的 _retention_lock 一致：用 _corpus_lock_create
+# 原子地建立鎖檔；陳舊判斷看鎖檔本身的 mtime，不是自己等了多久，理由見那邊的
 # 註解——後者是每個行程各自的計數器，一旦跨過門檻就會把別人剛拿到的合法鎖
 # 也當成陳舊砍掉。這裡是獨立的檔案與鎖，不會跟 retention.tsv.lock 互相卡：
 # 那把鎖保護 retention.tsv 的讀改寫，這把鎖保護排程用的權重總量，各管各的。
@@ -125,7 +132,7 @@ _filter_lock() {
   lock="$(_filter_lock_path)"
   retry_secs="$(_corpus_lock_retry_secs)"
   start_ts=$(date +%s)
-  while ! mkdir "$lock" 2>/dev/null; do
+  while ! _corpus_lock_create "$lock"; do
     # 逾時檢查放在迴圈開頭，不是尾端：放尾端的話，下面「清掉陳舊的鎖」那條
     # 分支的 continue 會把它整個跳過，鎖一直被判定為陳舊時這個迴圈就永遠不會
     # 放棄。build-corpus.sh 的 _retention_lock 是同一個形狀，一起修的。
@@ -313,33 +320,33 @@ _harvest_repo() {
 # 最大的那幾個 repo——而這個預算存在的唯一目的，就是不要讓好幾個 repo 的篩選
 # 峰值同時壓在同一台機器上。
 #
-# 判斷「另一個是不是還活著」用 pid 檔加 kill -0，不只看鎖目錄在不在：被 kill
-# 掉的上一輪會留下鎖，只看目錄存在的話，之後每一次執行都會被自己的殘骸擋住，
-# 而且看不出原因。
-_HARVEST_LOCK_DIR=""
+# 判斷「另一個是不是還活著」看鎖檔裡記的 pid 加 kill -0，不只看鎖檔在不在：
+# 被 kill 掉的上一輪會留下鎖，只看鎖存在的話，之後每一次執行都會被自己的殘骸
+# 擋住，而且看不出原因。舊版留下的鎖是目錄，讀不到 pid，會走殘骸接手那條路。
+_HARVEST_LOCK=""
 _harvest_instance_lock() {
-  local dir="$1/.harvest.lock" pid=""
-  if mkdir "$dir" 2>/dev/null; then
-    printf '%s' "$$" > "$dir/pid" || { rm -rf "$dir"; return 1; }
-    _HARVEST_LOCK_DIR="$dir"
+  local lock="$1/.harvest.lock" pid=""
+  if _corpus_lock_create "$lock"; then
+    printf '%s' "$$" > "$lock" || { rm -f "$lock"; return 1; }
+    _HARVEST_LOCK="$lock"
     return 0
   fi
-  [[ -r "$dir/pid" ]] && pid="$(cat "$dir/pid")"
+  [[ -f "$lock" ]] && pid="$(<"$lock")"
   if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
     printf 'HARVEST_ALREADY_RUNNING\t%s\tpid=%s\t同一個快取目錄一次只能跑一個 harvest\n' \
-      "$dir" "$pid" >&2
+      "$lock" "$pid" >&2
     return 1
   fi
-  printf 'HARVEST_STALE_LOCK\t%s\t前一次執行沒有正常結束，接手\n' "$dir" >&2
-  rm -rf "$dir"
-  mkdir "$dir" 2>/dev/null || { printf 'HARVEST_LOCK_FAILED\t%s\n' "$dir" >&2; return 1; }
-  printf '%s' "$$" > "$dir/pid" || { rm -rf "$dir"; return 1; }
-  _HARVEST_LOCK_DIR="$dir"
+  printf 'HARVEST_STALE_LOCK\t%s\t前一次執行沒有正常結束，接手\n' "$lock" >&2
+  rm -rf "$lock"
+  _corpus_lock_create "$lock" || { printf 'HARVEST_LOCK_FAILED\t%s\n' "$lock" >&2; return 1; }
+  printf '%s' "$$" > "$lock" || { rm -f "$lock"; return 1; }
+  _HARVEST_LOCK="$lock"
 }
 _harvest_instance_unlock() {
-  [[ -n "$_HARVEST_LOCK_DIR" ]] || return 0
-  rm -rf "$_HARVEST_LOCK_DIR"
-  _HARVEST_LOCK_DIR=""
+  [[ -n "$_HARVEST_LOCK" ]] || return 0
+  rm -f "$_HARVEST_LOCK"
+  _HARVEST_LOCK=""
 }
 
 _corpus_harvest_main() {

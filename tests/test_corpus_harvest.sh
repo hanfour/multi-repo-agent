@@ -126,6 +126,24 @@ case "$sem_init_err" in
   *) fail "init 寫入失敗缺 token：$sem_init_err" ;;
 esac
 
+# --- 鎖：同時搶同一把鎖，只能有一個拿到 ---
+#
+# 下面的預算排程測試要靠時間上剛好撞在一起才抓得到鎖失效，這裡直接讓 8 個
+# 行程同時建同一把鎖、重複 100 次。改回 mkdir 當鎖時，在 Ubuntu 26.04（uutils
+# mkdir）上實測每 100 輪有 8 到 15 輪出現兩個以上贏家。
+lock_race_dir="$TMP/lock-race"
+lock_race_bad=0
+for ((trial = 0; trial < 100; trial++)); do
+  rm -rf "$lock_race_dir"; mkdir -p "$lock_race_dir/won"
+  for i in 1 2 3 4 5 6 7 8; do
+    { _corpus_lock_create "$lock_race_dir/lock" && : > "$lock_race_dir/won/$i"; } &
+  done
+  wait
+  winners=$(find "$lock_race_dir/won" -type f | wc -l | tr -d ' ')
+  [[ "$winners" == 1 ]] || lock_race_bad=$((lock_race_bad + 1))
+done
+eq "8 個行程同時搶鎖，100 次都只有 1 個拿到" "0" "$lock_race_bad"
+
 # --- 篩選預算排程：兩個「加起來會超預算」的重 repo 不得同時在跑 ---
 #
 # 用真實的背景行程 + 真實的鎖去驗，不是純算術斷言：兩個 repo 各自搶到預算後
@@ -296,7 +314,7 @@ has "印出 HARVEST_ALREADY_RUNNING" "$second_out" "HARVEST_ALREADY_RUNNING"
 # 殘骸接手：pid 指向一個已經結束的行程。只看「鎖目錄在不在」的實作會把上一輪
 # 被 kill 掉留下的鎖當成有效，之後每次執行都被自己的殘骸擋住，而且看不出原因。
 dead_pid="$(bash -c 'echo $$')"
-printf '%s' "$dead_pid" > "$LOCK_CACHE/.harvest.lock/pid"
+printf '%s' "$dead_pid" > "$LOCK_CACHE/.harvest.lock"
 stale_out="$(_harvest_instance_lock "$LOCK_CACHE" 2>&1)"; stale_rc=$?
 if [[ "$stale_rc" -eq 0 ]]; then
   ok "上一輪的殘骸鎖可以接手"
