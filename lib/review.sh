@@ -378,14 +378,16 @@ $MRA_REVIEW_PR_DISCUSSION"
     fi
   fi
 
+  # --- Build focused context (changed files only) for lightweight agents ---
+  local claude_focused_dirs_str=""
+  claude_focused_dirs_str=$(build_focused_context "$project_dir" "$changed_files_for_strategy")
+
   # --- Build --add-dir args as a string shared by Claude and Codex providers ---
   local claude_add_dirs_str=""
 
   if [[ "$use_pkb" == "true" ]]; then
     # With PKB: only load changed-file directories (not full project)
-    local focused_dirs
-    focused_dirs=$(build_focused_context "$project_dir" "$changed_files_for_strategy")
-    claude_add_dirs_str="$focused_dirs"
+    claude_add_dirs_str="$claude_focused_dirs_str"
   else
     # Without PKB: load full project (original behavior)
     claude_add_dirs_str=$(build_add_dir_string "$project_dir")
@@ -398,10 +400,6 @@ $MRA_REVIEW_PR_DISCUSSION"
       append_add_dir_string claude_add_dirs_str "$repo_dir"
     fi
   done
-
-  # --- Build focused context (changed files only) for lightweight agents ---
-  local claude_focused_dirs_str=""
-  claude_focused_dirs_str=$(build_focused_context "$project_dir" "$changed_files_for_strategy")
 
   local mra_dir
   mra_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -27,7 +27,7 @@ append_add_dir_string() {
   local _var="$1"; local _path="$2"
   [[ -z "$_path" ]] && return
   local _piece
-  _piece="$(printf -- '--add-dir %q' "$_path")"
+  printf -v _piece -- '--add-dir %q' "$_path"
   if [[ -n "${!_var}" ]]; then
     printf -v "$_var" '%s %s' "${!_var}" "$_piece"
   else
