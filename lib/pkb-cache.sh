@@ -114,6 +114,7 @@ _pkb_valid_doc() {
       if (has_heading) {
         for (i = 1; i <= preface_count; i++) print preface[i]
       } else {
+        print "__MRA_PKB_NO_HEADING__"
         nonempty_count = 0
         for (i = 1; i <= preface_count; i++) {
           if (preface[i] ~ /[^[:space:]]/) {
@@ -125,6 +126,13 @@ _pkb_valid_doc() {
       }
     }
   ')
+  # Every PKB document is a markdown document under a heading; the prompts ask
+  # for one. Text with no heading at all is the model talking about something
+  # else (2026-10: a repo Stop hook's failure) and must not replace a build.
+  if [[ "$preface" == *"__MRA_PKB_NO_HEADING__"* ]]; then
+    [[ -n "$reason_var" ]] && printf -v "$reason_var" '%s' "no markdown heading"
+    return 1
+  fi
   for pattern in "${_PKB_META_CHATTER_PATTERNS[@]}"; do
     if printf '%s\n' "$preface" | grep -Eiq -- "$pattern"; then
       [[ -n "$reason_var" ]] && printf -v "$reason_var" '%s' "model meta-commentary before first heading"

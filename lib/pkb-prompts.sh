@@ -6,6 +6,15 @@ _PKB_DOCUMENT_OUTPUT_INSTRUCTION="Return the complete document as your final rep
 # ---------------------------------------------------------------------------
 # Internal: Agent calls for PKB generation
 # ---------------------------------------------------------------------------
+
+# PKB agents read the target repo with project settings (CLAUDE.md, rules), but
+# must not run its hooks. super-dsp-2.0 ships a Stop hook that fails outside its
+# dev shell; the agent's final message became a reply to that failure, and that
+# reply was saved as all four core documents (2026-10-03, 2026-11-20).
+# Verified with claude 2.1.333: a project Stop hook runs by default and does not
+# run with this setting.
+_PKB_CLAUDE_SETTINGS='{"disableAllHooks":true}'
+
 _pkb_generate_sitemap() {
   local project="$1" project_dir="$2" project_type="$3"
   local lang_directive="$4" model="$5"
@@ -42,7 +51,7 @@ ${lang_directive}
 
 Be concise. Each description should be under 20 words.
 PROMPT
-)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
+)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --settings "$_PKB_CLAUDE_SETTINGS" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
 }
 
 _pkb_generate_architecture() {
@@ -83,7 +92,7 @@ ${lang_directive}
 
 Focus on patterns that a new reviewer would need to understand to give accurate feedback.
 PROMPT
-)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
+)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --settings "$_PKB_CLAUDE_SETTINGS" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
 }
 
 _pkb_generate_conventions() {
@@ -135,7 +144,7 @@ ${lang_directive}
 Only document patterns actually used in the codebase. Don't assume or prescribe.
 Every line must start with [CONVENTION], [PATTERN], or [DECISION] tag.
 PROMPT
-)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
+)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --settings "$_PKB_CLAUDE_SETTINGS" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
 }
 
 _pkb_generate_api_surface() {
@@ -179,7 +188,7 @@ ${lang_directive}
 
 If a category has no entries, omit it entirely. Be precise with paths and signatures.
 PROMPT
-)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
+)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --settings "$_PKB_CLAUDE_SETTINGS" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
 }
 
 _pkb_generate_modules() {
@@ -312,7 +321,7 @@ ${lang_directive}
 
 Keep it concise — this will be used as context for code review and development agents.
 PROMPT
-)" --add-dir "$mod_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
+)" --add-dir "$mod_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --settings "$_PKB_CLAUDE_SETTINGS" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
 }
 
 # ---------------------------------------------------------------------------
@@ -348,7 +357,7 @@ ${lang_directive}
 
 Output the COMPLETE updated summary (not a diff).
 PROMPT
-)" --add-dir "$module_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
+)" --add-dir "$module_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --settings "$_PKB_CLAUDE_SETTINGS" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}"
 }
 
 # ---------------------------------------------------------------------------
@@ -557,7 +566,7 @@ ${lang_directive}
 
 Output the COMPLETE updated sitemap (not a diff).
 PROMPT
-)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}" 2>/dev/null)
+)" --add-dir "$project_dir" --model "$model" --max-turns "${MRA_PKB_AGENT_MAX_TURNS:-25}" --setting-sources "project" --settings "$_PKB_CLAUDE_SETTINGS" --disallowedTools "${MRA_CLAUDE_DISALLOWED_TOOLS:-Write,Edit,NotebookEdit,ReportFindings}" 2>/dev/null)
 
   if [[ -n "$updated" ]]; then
     echo "$updated" > "$sitemap_file"

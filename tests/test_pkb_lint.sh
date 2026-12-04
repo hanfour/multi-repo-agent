@@ -93,7 +93,9 @@ expect_valid "front matter before heading" "$FRONTMATTER_DOC"
 expect_valid "HTML comment before heading" "$HTML_COMMENT_DOC"
 expect_invalid "Chinese chatter before heading" "$CHINESE_CHATTER_DOC"
 expect_invalid "no-heading preface chatter" "$NO_HEADING_CHATTER"
-expect_valid "no-heading chatter after first five non-empty lines" "$NO_HEADING_LATE_CHATTER"
+# A document with no heading at all is rejected whatever its first lines say:
+# the five-line chatter window no longer decides it (see test_pkb_doc_integrity.sh).
+expect_invalid "no-heading document, chatter past line five" "$NO_HEADING_LATE_CHATTER"
 
 expect_invalid "existing agent error rejection" "Error: Reached max turns (5)"
 expect_invalid "existing API error rejection" "API Error from provider
