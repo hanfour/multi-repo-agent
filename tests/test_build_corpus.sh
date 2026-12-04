@@ -332,7 +332,7 @@ done
 # 鎖函式的定義抽出來（用固定的起訖字串當錨點，不是在測試裡另外抄一份）：抄一份
 # 的話正式碼被改壞，這裡不會變紅，等於白測。抽出來丟進一個全新的 bash 行程執行，
 # 用環境變數控制 RETENTION 路徑跟 _RETENTION_LOCK_HELD 的初始值。
-lock_start="$(grep -n '^_retention_lock_mtime() {' "$MRA_DIR/scripts/build-corpus.sh" | head -1 | cut -d: -f1)"
+lock_start="$(grep -n '^_retention_lock() {' "$MRA_DIR/scripts/build-corpus.sh" | head -1 | cut -d: -f1)"
 lock_end="$(grep -n "^trap '_retention_unlock' EXIT" "$MRA_DIR/scripts/build-corpus.sh" | head -1 | cut -d: -f1)"
 lock_end=$((lock_end - 1))
 lock_unit="$(mktemp "${TMPDIR:-/tmp}/corpus-lock-unit.XXXXXX")"

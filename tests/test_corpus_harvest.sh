@@ -136,7 +136,7 @@ lock_race_bad=0
 for ((trial = 0; trial < 100; trial++)); do
   rm -rf "$lock_race_dir"; mkdir -p "$lock_race_dir/won"
   for i in 1 2 3 4 5 6 7 8; do
-    { _corpus_lock_create "$lock_race_dir/lock" && : > "$lock_race_dir/won/$i"; } &
+    { mra_lock_create "$lock_race_dir/lock" && : > "$lock_race_dir/won/$i"; } &
   done
   wait
   winners=$(find "$lock_race_dir/won" -type f | wc -l | tr -d ' ')

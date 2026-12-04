@@ -114,54 +114,103 @@ pkb_generate() {
 }
 
 # ---------------------------------------------------------------------------
-# Incremental update — after review or development
-# Only updates modules affected by the diff
+# PKB build lock: <project>/.mra/pkb.lock, a regular file holding
+# "<pid> <epoch>". It is created with mra_lock_create (lib/lock.sh) because
+# mkdir is not exclusive under Ubuntu 26.04's uutils mkdir. mra used to keep
+# the lock as a directory with an owner file inside. That shape is still read,
+# so a lock left by an older mra is honored while its owner lives and is taken
+# over once it is stale.
 # ---------------------------------------------------------------------------
+_PKB_LOCK_MAX_AGE=21600
+# An mra killed between creating the lock and writing its owner leaves a lock
+# with no owner. Past this many seconds such a lock is treated as stale.
+_PKB_LOCK_OWNERLESS_GRACE=60
+
 _pkb_lock_create() {
   local lock="$1"
-  if ! mkdir "$lock" 2>/dev/null; then
-    return 1
-  fi
-  if ! printf '%s %s\n' "$BASHPID" "$(date +%s)" > "$lock/owner"; then
-    rmdir "$lock" 2>/dev/null || true
+  mra_lock_create "$lock" || return 1
+  if ! printf '%s %s\n' "$BASHPID" "$(date +%s)" > "$lock"; then
+    rm -f "$lock"
     return 2
   fi
 }
 
-_pkb_lock_acquire() {
-  local lock="$1" owner_pid="" owner_started="" now stale=false
-
-  if _pkb_lock_create "$lock"; then
-    return 0
+# Prints "<pid> <epoch>" from either lock shape, or nothing when no owner is recorded.
+_pkb_lock_owner() {
+  local lock="$1" owner_file="$1" pid="" started=""
+  [[ -d "$lock" ]] && owner_file="$lock/owner"
+  if [[ -f "$owner_file" && -r "$owner_file" ]]; then
+    read -r pid started < "$owner_file" || true
   fi
-
-  if [[ -r "$lock/owner" ]]; then
-    read -r owner_pid owner_started < "$lock/owner" || true
+  if [[ "$pid" =~ ^[0-9]+$ && "$started" =~ ^[0-9]+$ ]]; then
+    printf '%s %s' "$pid" "$started"
   fi
-  if [[ "$owner_pid" =~ ^[0-9]+$ && "$owner_started" =~ ^[0-9]+$ ]]; then
-    now=$(date +%s)
-    if ! kill -0 "$owner_pid" 2>/dev/null || (( now - owner_started > 21600 )); then
-      stale=true
-    fi
-  fi
+  return 0
+}
 
-  if [[ "$stale" == "true" ]] && rm -f "$lock/owner" && rmdir "$lock" 2>/dev/null; then
-    log_warn "removed stale PKB lock for pid $owner_pid" "pkb"
+_pkb_lock_is_stale() {
+  local lock="$1" owner pid started mtime now
+  [[ -e "$lock" ]] || return 1
+  now=$(date +%s)
+  owner=$(_pkb_lock_owner "$lock")
+  if [[ -n "$owner" ]]; then
+    read -r pid started <<< "$owner"
+    ! kill -0 "$pid" 2>/dev/null || (( now - started > _PKB_LOCK_MAX_AGE ))
+    return
+  fi
+  mtime=$(mra_lock_mtime "$lock") || return 1
+  (( now - mtime >= _PKB_LOCK_OWNERLESS_GRACE ))
+}
+
+_pkb_lock_remove() {
+  local lock="$1"
+  if [[ -d "$lock" ]]; then
+    rm -f "$lock/owner" && rmdir "$lock" 2>/dev/null
+  else
+    rm -f "$lock"
+  fi
+}
+
+# Two processes that both judge the lock stale must not both remove it: the
+# slower one would delete the lock the faster one just created, and both would
+# build. The takeover runs under "<lock>.reap" and judges the lock again there.
+_pkb_lock_take_over() {
+  local lock="$1" reap="$1.reap" owner mtime rc=1
+  if ! mra_lock_create "$reap"; then
+    mtime=$(mra_lock_mtime "$reap") || return 1
+    (( $(date +%s) - mtime >= _PKB_LOCK_OWNERLESS_GRACE )) || return 1
+    rm -f "$reap"
+    mra_lock_create "$reap" || return 1
+  fi
+  owner=$(_pkb_lock_owner "$lock")
+  if _pkb_lock_is_stale "$lock" && _pkb_lock_remove "$lock"; then
+    log_warn "removed stale PKB lock ${owner:+for pid ${owner%% *}}${owner:-with no recorded owner}" "pkb"
     _pkb_lock_create "$lock"
-    return $?
+    rc=$?
   fi
-  return 1
+  rm -f "$reap"
+  return "$rc"
+}
+
+_pkb_lock_acquire() {
+  local lock="$1"
+  _pkb_lock_create "$lock" && return 0
+  _pkb_lock_is_stale "$lock" || return 1
+  _pkb_lock_take_over "$lock"
 }
 
 _pkb_lock_release() {
   local lock="$1" owner_pid=""
-  [[ -r "$lock/owner" ]] || return 0
-  read -r owner_pid _ < "$lock/owner" || true
+  [[ -f "$lock" && -r "$lock" ]] || return 0
+  read -r owner_pid _ < "$lock" || true
   [[ "$owner_pid" == "$BASHPID" ]] || return 0
-  rm -f "$lock/owner"
-  rmdir "$lock" 2>/dev/null || true
+  rm -f "$lock"
 }
 
+# ---------------------------------------------------------------------------
+# Incremental update — after review or development
+# Only updates modules affected by the diff
+# ---------------------------------------------------------------------------
 pkb_incremental_update() {
   local project="$1"
   local project_dir="$2"

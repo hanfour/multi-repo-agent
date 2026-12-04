@@ -30,6 +30,7 @@ export MRA_CORPUS_DIR="${MRA_CORPUS_DIR:-$HOME/.cache/mra-review-corpus}"
 
 source "$MRA_DIR/lib/corpus-targets.sh"
 source "$MRA_DIR/lib/corpus-fetch.sh"
+source "$MRA_DIR/lib/lock.sh"
 
 # 測試用的替身入口：測試不想真的打 GitHub API，換成一個假的 build-corpus.sh。
 BUILD_CORPUS_BIN="${CORPUS_BUILD_CORPUS_BIN:-$MRA_DIR/scripts/build-corpus.sh}"
@@ -98,16 +99,9 @@ _fetch_sem_release() {
   fi
 }
 
-# 建立鎖檔，已存在就失敗。不用 mkdir 當鎖：Ubuntu 26.04 預設的 mkdir 是
-# uutils 版，mkdirat 撞到 EEXIST 之後會再 stat 一次，看到是目錄就回 0，兩個
-# 行程同時 mkdir 會都拿到鎖（實測 8 個行程搶同一個路徑，300 次裡 72 次不只
-# 一個成功；GNU mkdir 0 次）。noclobber 的重導向由 bash 自己用 O_EXCL 開檔，
-# 不經過任何外部指令。
-_corpus_lock_create() { ( set -C; : > "$1" ) 2>/dev/null; }
-
 # --- 篩選預算排程：鎖保護的共用「在跑權重總量」檔案 ---
 #
-# 鎖的手法跟 build-corpus.sh 的 _retention_lock 一致：用 _corpus_lock_create
+# 鎖的手法跟 build-corpus.sh 的 _retention_lock 一致：用 mra_lock_create
 # 原子地建立鎖檔；陳舊判斷看鎖檔本身的 mtime，不是自己等了多久，理由見那邊的
 # 註解——後者是每個行程各自的計數器，一旦跨過門檻就會把別人剛拿到的合法鎖
 # 也當成陳舊砍掉。這裡是獨立的檔案與鎖，不會跟 retention.tsv.lock 互相卡：
@@ -115,24 +109,12 @@ _corpus_lock_create() { ( set -C; : > "$1" ) 2>/dev/null; }
 _filter_state_file() { printf '%s/.filter-inflight-mb' "$(corpus_cache_dir)"; }
 _filter_lock_path()  { printf '%s.lock' "$(_filter_state_file)"; }
 
-# GNU 形式在前，並且驗過是純數字才採用。理由與 scripts/build-corpus.sh 的
-# _retention_lock_mtime 完全相同（BSD 形式在 Linux 上會先印一段檔案系統資訊到
-# stdout 才失敗，污染的值進到算術展開會讓 set -u 中止整個行程），那邊有完整說明。
-_filter_lock_mtime() {
-  local out
-  out="$(stat -c %Y "$1" 2>/dev/null)"
-  case "$out" in ""|*[!0-9]*) ;; *) printf '%s' "$out"; return 0 ;; esac
-  out="$(stat -f %m "$1" 2>/dev/null)"
-  case "$out" in ""|*[!0-9]*) ;; *) printf '%s' "$out"; return 0 ;; esac
-  return 1
-}
-
 _filter_lock() {
   local lock retry_secs start_ts mtime age elapsed
   lock="$(_filter_lock_path)"
   retry_secs="$(_corpus_lock_retry_secs)"
   start_ts=$(date +%s)
-  while ! _corpus_lock_create "$lock"; do
+  while ! mra_lock_create "$lock"; do
     # 逾時檢查放在迴圈開頭，不是尾端：放尾端的話，下面「清掉陳舊的鎖」那條
     # 分支的 continue 會把它整個跳過，鎖一直被判定為陳舊時這個迴圈就永遠不會
     # 放棄。build-corpus.sh 的 _retention_lock 是同一個形狀，一起修的。
@@ -141,7 +123,7 @@ _filter_lock() {
       printf 'FILTER_SCHED_LOCK_TIMEOUT\t%s\n' "$lock" >&2
       return 1
     fi
-    mtime="$(_filter_lock_mtime "$lock")"
+    mtime="$(mra_lock_mtime "$lock")"
     if [[ -n "${mtime:-}" ]]; then
       age=$(( $(date +%s) - mtime ))
       if [[ "$age" -ge 60 ]]; then
@@ -326,7 +308,7 @@ _harvest_repo() {
 _HARVEST_LOCK=""
 _harvest_instance_lock() {
   local lock="$1/.harvest.lock" pid=""
-  if _corpus_lock_create "$lock"; then
+  if mra_lock_create "$lock"; then
     printf '%s' "$$" > "$lock" || { rm -f "$lock"; return 1; }
     _HARVEST_LOCK="$lock"
     return 0
@@ -339,7 +321,7 @@ _harvest_instance_lock() {
   fi
   printf 'HARVEST_STALE_LOCK\t%s\t前一次執行沒有正常結束，接手\n' "$lock" >&2
   rm -rf "$lock"
-  _corpus_lock_create "$lock" || { printf 'HARVEST_LOCK_FAILED\t%s\n' "$lock" >&2; return 1; }
+  mra_lock_create "$lock" || { printf 'HARVEST_LOCK_FAILED\t%s\n' "$lock" >&2; return 1; }
   printf '%s' "$$" > "$lock" || { rm -f "$lock"; return 1; }
   _HARVEST_LOCK="$lock"
 }

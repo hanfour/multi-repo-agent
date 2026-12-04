@@ -9,6 +9,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$SCRIPT_DIR/lib/colors.sh"
 source "$SCRIPT_DIR/lib/config.sh"
+source "$SCRIPT_DIR/lib/lock.sh"
 source "$SCRIPT_DIR/lib/pkb.sh"
 source "$SCRIPT_DIR/lib/pkb-cache.sh"
 source "$SCRIPT_DIR/lib/pkb-query.sh"
