@@ -283,6 +283,13 @@ review_project() {
       "$changed_count" "$has_api_change")
   fi
 
+  # The single-pass codex call reads a sanitized snapshot of HEAD; it builds
+  # while the context and prompt below are assembled.
+  local snapshot_job="" snapshot_holder=""
+  if [[ "$review_provider" == "codex" && "$review_personas_flag" != "true" && "$strategy" != "debate" ]]; then
+    _review_snapshot_prefetch_start snapshot_job snapshot_holder "$project_dir"
+  fi
+
   # --- Log context ---
   _review_maybe_stderr_log log_progress "reviewing $project (type: $project_type, base: $base_ref, strategy: $strategy, provider: $(review_provider_label "$review_provider" "$model"))" "review"
   [[ "$has_api_change" == "true" ]] && _review_maybe_stderr_log log_warn "API change detected — loading consumer context" "review"
@@ -542,10 +549,13 @@ ${prompt}"
   local system_prompt_file="$mra_dir/agents/code-reviewer.md"
   _review_maybe_stderr_log log_progress "running $(review_provider_label "$review_provider" "$model")..." "review"
 
+  local prepared_snapshot=""
+  _review_snapshot_prefetch_take prepared_snapshot "$snapshot_job" "$snapshot_holder"
+
   if [[ "$output_mode" == "terminal" ]]; then
     # Terminal mode: Claude streams live; Codex prints its final response.
     local terminal_rc=0
-    review_call_model --stream review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file" || terminal_rc=$?
+    review_call_model --stream review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file" "$prepared_snapshot" || terminal_rc=$?
     if [[ "$terminal_rc" -eq 0 ]]; then
       _review_notify_complete "$workspace" "$project" "COMPLETED"
     else
@@ -557,7 +567,7 @@ ${prompt}"
     # Inline mode: get JSON, gate on the completion sentinel, post to GitHub.
     # `|| true` keeps a total provider failure from aborting under `set -e`.
     local review_json raw_review
-    raw_review=$(review_call_model review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file") || true
+    raw_review=$(review_call_model review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file" "$prepared_snapshot") || true
     # Missing sentinel / empty / unparseable => neutral REVIEW_INCOMPLETE (#8),
     # never a false APPROVE. _review_singlepass_body always yields valid JSON.
     review_json=$(_review_singlepass_body "$raw_review")
