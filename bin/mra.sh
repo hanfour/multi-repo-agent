@@ -96,6 +96,7 @@ Commands:
                                 Autonomous implement->review->fix->PR loop (headless)
   test-audit <project> [--model M]     Audit tests vs Kent Beck 11 principles
   analyze <project> [--ref R] [--model M]  Generate/update project knowledge base (PKB)
+  pkb-status <project> [--json]  PKB health: missing|incomplete|invalid|stale|fresh|unknown
   eval-review <project> --pr <N> [--baseline <file>] [--strategy S]  Score AI review against a human baseline
   eval-probe [--out <file>]            Deterministic PKB probe (no LLM): fixed cases, SHA-stamped report
   eval-ablation <project> [--base R] [--pr N] [--model M]  Run 2x2 PKB/structural ablation arms

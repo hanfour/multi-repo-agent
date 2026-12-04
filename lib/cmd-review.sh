@@ -71,6 +71,35 @@ mra_cmd_analyze() {
   fi
 }
 
+mra_cmd_pkb_status() {
+  shift
+  local project="" json=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) json=true; shift ;;
+      -*) log_error "unknown option: $1" "pkb-status"; exit 1 ;;
+      *)
+        if [[ -n "$project" ]]; then
+          log_error "usage: mra pkb-status <project> [--json]" "pkb-status"; exit 1
+        fi
+        project="$1"; shift ;;
+    esac
+  done
+  if [[ -z "$project" ]]; then
+    log_error "usage: mra pkb-status <project> [--json]" "pkb-status"; exit 1
+  fi
+  local workspace project_dir health
+  workspace=$(resolve_workspace)
+  project_dir=$(resolve_project_dir "$workspace" "$project") || exit 1
+  export -n MRA_GIT_FETCH_TOKEN
+  health=$(pkb_health "$project" "$project_dir") || exit 1
+  if [[ "$json" == true ]]; then
+    printf '%s\n' "$health"
+  else
+    jq -r '"\(.project): \(.state) (\(.reason))"' <<<"$health"
+  fi
+}
+
 mra_cmd_plan() {
   shift
   local plan_project="" plan_task="" plan_model="sonnet" plan_dual=false

@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **`mra pkb-status <project> [--json]` gives one verdict on whether a PKB can
+  be served.** Callers used to judge PKB health with their own rules, and those
+  rules disagreed: a nightly refresh that only looked for `Error:` at the top of
+  a document called a PKB "fresh + valid" for ten nights while all four core
+  documents had no heading, and another PKB with a `meta.json` and no documents
+  at all passed too. The command checks, in order, `missing` (no `meta.json`),
+  `incomplete` (a core document is absent), `invalid` (a core document fails the
+  same validation the generator uses), then `stale`, `fresh` or `unknown`. A PKB
+  built from `origin/<branch>` is compared with that branch on the remote
+  through `git ls-remote`, authenticated with `MRA_GIT_FETCH_TOKEN` as an HTTP
+  header that never reaches an argv or the output. When the remote cannot be
+  asked, it falls back to "a local commit is newer than `meta.json`" and says
+  so in `freshnessBasis`. A PKB built from a feature-branch checkout is always
+  `stale`. The command exits 0 whenever it can name a state.
+
 ### Fixed
 - **Review findings no longer disappear into claude's own `ReportFindings`
   tool.** Every headless call in this project reads the model's final text, so
