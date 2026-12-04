@@ -22,7 +22,8 @@ PROJ=$(mktemp -d)
 PKB="$PROJ/.mra/pkb"; mkdir -p "$PKB/modules" "$PROJ/services/chat" "$PROJ/services/chat-api"
 cat > "$PKB/meta.json" <<'EOF'
 {"version":2,"lastUpdated":"2026-01-01T00:00:00Z",
- "moduleMap":{"chat":"services/chat","chat-api":"services/chat-api"}}
+ "moduleMap":{"chat":"services/chat","chat-api":"services/chat-api","chat-ui":"services/chat/ui",
+              "pay-core":"services/pay/core","pay":"services/pay"}}
 EOF
 
 # --- 1. Non-standard layout resolves through the map (regex would miss) ---
@@ -44,6 +45,20 @@ out=$(pkb_modules_from_files "src/features/pay/y.ts" "$PROJ")
 # --- 5. No project_dir / no map: legacy behaviour unchanged ---
 out=$(pkb_modules_from_files "src/features/pay/y.ts")
 [[ "$out" == "pay" ]] && pass "legacy call without project_dir unchanged" || fail "legacy call: got '$out'"
+
+# --- 5b. A list resolves each file on its own: the longest prefix wins
+# whichever order the map lists the nested directories in, map hits and regex
+# fallbacks mix, first-seen order is kept, duplicates and generic or unmatched
+# paths are dropped ---
+files=$'services/chat-api/z.ts\nservices/chat/ui/b.ts\nservices/pay/core/c.ts\nservices/chat/x.ts\nsrc/features/billing/y.ts\nservices/chat-api/w.ts\nsrc/components/q.ts\ndocs/readme.md'
+out=$(pkb_modules_from_files "$files" "$PROJ")
+want="chat-api chat-ui pay-core chat billing"
+[[ "$out" == "$want" ]] && pass "multi-file list resolves per file" || fail "multi-file list: got '$out', want '$want'"
+for f in services/chat-api/z.ts services/chat/ui/b.ts services/pay/core/c.ts src/features/billing/y.ts src/components/q.ts; do
+  single=$(_pkb_file_to_module "$f" "$PROJ")
+  listed=$(pkb_modules_from_files "$f" "$PROJ")
+  [[ "$single" == "$listed" ]] && pass "single lookup agrees with list for $f" || fail "single '$single' != list '$listed' for $f"
+done
 rm -rf "$PROJ"
 
 # --- 6. Generation records the moduleMap ---
