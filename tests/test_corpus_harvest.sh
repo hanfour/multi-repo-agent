@@ -29,6 +29,7 @@ errors=0; pass=0
 ok()   { echo "PASS: $1"; pass=$((pass+1)); }
 fail() { echo "FAIL: $1"; errors=$((errors+1)); }
 eq()   { if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1 — expected [$2] got [$3]"; fi; }
+has()  { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1 — 沒看到「$3」：$2" ;; esac; }
 
 # --- 併發設定：預設值與環境變數覆寫 ---
 eq "CORPUS_FETCH_JOBS 預設 8"       "8"    "$(_corpus_fetch_jobs)"
