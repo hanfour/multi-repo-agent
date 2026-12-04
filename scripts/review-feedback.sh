@@ -202,8 +202,12 @@ if ! jq --arg repo "$repo" --arg bot "$bot_login" --arg since "$since" --arg unt
 fi
 
 classifier_bin="${MRA_CLAUDE_BIN:-claude}"
-classifier_args=(-p)
+# Replies are untrusted text, so the classifier gets no tools, MCP servers,
+# hooks, or GitHub token. Hooks also change what it sees from one month to the next.
+classifier_args=(-p --strict-mcp-config --settings '{"disableAllHooks":true}')
 if [[ -n "$model" ]]; then classifier_args+=(--model "$model"); fi
+# --tools takes a list, so "" goes last where it cannot swallow another option.
+classifier_args+=(--tools "")
 answered=()
 while IFS= read -r record; do
   answered+=("$record")
@@ -266,7 +270,8 @@ PROMPT
       : > "$stderr_file"
       response_ok=false
       if command -v "$classifier_bin" >/dev/null 2>&1; then
-        if "$classifier_bin" "${classifier_args[@]}" < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
+        if env -u GH_TOKEN -u GITHUB_TOKEN "$classifier_bin" "${classifier_args[@]}" \
+          < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
           _extract_json_array "$response_file" "$classifier_json"
           if jq -e 'type == "array"' "$classifier_json" >/dev/null 2>&1; then
             response_ok=true

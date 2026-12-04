@@ -52,8 +52,9 @@ exit 2
 SHIM
 cat > "$TMP/bin/claude" <<'SHIM'
 #!/usr/bin/env bash
-[[ "${1:-}" == "-p" && ( $# -eq 1 || ( $# -eq 3 && "$2" == "--model" ) ) ]] || exit 2
-printf '%s\n' "$*" >> "$MRA_TEST_CLASSIFIER_ARGS"
+[[ "${1:-}" == "-p" ]] || exit 2
+(IFS='|'; printf '%s\n' "$*") >> "$MRA_TEST_CLASSIFIER_ARGS"
+printf 'GH_TOKEN=%s GITHUB_TOKEN=%s\n' "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" >> "$MRA_TEST_CLASSIFIER_ENV"
 cat > "$MRA_TEST_CLASSIFIER_STDIN"
 printf 'called\n' >> "$MRA_TEST_CLASSIFIER_INVOCATIONS"
 printf 'classifier diagnostic from stub\n' >&2
@@ -66,6 +67,7 @@ export HOME="$TMP/home"
 export MRA_TEST_FIXTURES="$FIXTURE_DIR"
 export MRA_TEST_GH_CALLS="$TMP/gh-calls.log"
 export MRA_TEST_CLASSIFIER_ARGS="$TMP/classifier-args.log"
+export MRA_TEST_CLASSIFIER_ENV="$TMP/classifier-env.log"
 export MRA_TEST_CLASSIFIER_STDIN="$TMP/classifier-stdin.txt"
 export MRA_TEST_CLASSIFIER_INVOCATIONS="$TMP/classifier-invocations.log"
 unset MRA_REVIEW_FEEDBACK_DIR MRA_TEST_GH_MODE MRA_TEST_GH_UNAUTHENTICATED MRA_TEST_CLASSIFIER_RESPONSE
@@ -83,7 +85,8 @@ eq() {
 }
 
 DEFAULT_OUT="$HOME/.mra/review-feedback/acme__legacy-api"
-if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --since 2026-09-01 2>&1)"; then
+if output="$(GH_TOKEN=gh-secret GITHUB_TOKEN=github-secret \
+  "$SCRIPT" --repo acme/legacy-api --bot-login review-bot --since 2026-09-01 2>&1)"; then
   ok "collector handles concatenated paginated arrays"
 else
   fail "collector handles concatenated paginated arrays — $output"
@@ -99,8 +102,10 @@ eq "paginated API query includes since and per_page" \
   "1" "$(grep -F -c 'api --paginate repos/acme/legacy-api/pulls/comments?since=2026-09-01&per_page=100' "$MRA_TEST_GH_CALLS")"
 eq "classifier receives one batch for six answered comments" \
   "1" "$(wc -l < "$MRA_TEST_CLASSIFIER_INVOCATIONS" | tr -d ' ')"
-eq "classifier receives -p with no positional prompt" \
-  "-p" "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
+eq "classifier runs with no tools, MCP servers, hooks, or positional prompt" \
+  '-p|--strict-mcp-config|--settings|{"disableAllHooks":true}|--tools|' "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
+eq "classifier does not inherit a GitHub token" \
+  "GH_TOKEN= GITHUB_TOKEN=" "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ENV")"
 if grep -Fq 'BEGIN_UNTRUSTED_REVIEW_DATA' "$MRA_TEST_CLASSIFIER_STDIN" \
   && grep -Fq 'END_UNTRUSTED_REVIEW_DATA' "$MRA_TEST_CLASSIFIER_STDIN"; then
   ok "classifier prompt delimits untrusted review data"
@@ -323,7 +328,8 @@ eq "the summary records the window it covers" \
 MODEL_OUT="$TMP/model"
 : > "$MRA_TEST_CLASSIFIER_ARGS"
 "$SCRIPT" --repo acme/legacy-api --bot-login review-bot --model test-model --out "$MODEL_OUT" >/dev/null 2>&1
-eq "--model reaches the classifier" "-p --model test-model" "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
+eq "--model reaches the classifier" \
+  '-p|--strict-mcp-config|--settings|{"disableAllHooks":true}|--model|test-model|--tools|' "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
 eq "the summary records the classifier model" "test-model" "$(jq -r '.classifier_model' "$MODEL_OUT/summary.json")"
 eq "without --model the summary says the CLI default was used" "null" "$(jq -r '.classifier_model' "$DEFAULT_OUT/summary.json")"
 if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --until 2026/09/08 2>&1)"; then
