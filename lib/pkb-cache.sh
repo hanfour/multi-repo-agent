@@ -160,6 +160,128 @@ _pkb_keep_doc() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Health: the single verdict on whether a PKB can be served (`mra pkb-status`).
+# States are checked in order and the first that holds wins:
+# missing → incomplete → invalid → stale | fresh | unknown.
+# ---------------------------------------------------------------------------
+PKB_CORE_DOCS=(conventions architecture sitemap api-surface)
+
+# Sha of refs/heads/<branch> at a GitHub https url. MRA_GIT_FETCH_TOKEN goes to
+# git as an http.extraheader through GIT_CONFIG_* so neither the token nor its
+# encoding ever appears in an argv.
+_pkb_remote_head() {
+  local dir="$1" url="$2" branch="$3" listing auth
+  local -a ls_remote=(perl -e 'alarm shift; exec @ARGV' 15
+    git -C "$dir" ls-remote --exit-code --heads "$url" "refs/heads/$branch")
+  if [[ -n "${MRA_GIT_FETCH_TOKEN:-}" ]]; then
+    auth=$(printf 'x-access-token:%s' "$MRA_GIT_FETCH_TOKEN" | base64 | tr -d '\n')
+    listing=$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+      GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+      GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+      "${ls_remote[@]}" 2>/dev/null) || return 1
+  else
+    listing=$(GIT_TERMINAL_PROMPT=0 "${ls_remote[@]}" 2>/dev/null) || return 1
+  fi
+  [[ -n "$listing" ]] || return 1
+  printf '%s\n' "${listing%%[[:space:]]*}"
+}
+
+_pkb_verdict() {
+  local state="$1" basis="$2" remote_sha="$3" reason="$4"
+  jq -cn --arg state "$state" --arg basis "$basis" --arg remote "$remote_sha" --arg reason "$reason" \
+    '{state: $state, reason: $reason, freshnessBasis: $basis}
+     + (if $remote == "" then {} else {remoteSha: $remote} end)'
+}
+
+# A ref-built PKB is compared with the remote ref itself; the local clone may be
+# on another branch or unfetched. Without a usable remote answer, fall back to
+# "a local commit is newer than meta.json".
+_pkb_freshness() {
+  local project_dir="$1" meta_file="$2" source_ref="$3" source_sha="$4"
+  local url remote_sha note="" meta_mtime commit_time
+  if [[ "$source_ref" == checkout:* ]]; then
+    _pkb_verdict stale none "" "built from $source_ref, not from the default branch"
+    return
+  fi
+  if [[ "$source_ref" == origin/?* && -n "$source_sha" ]]; then
+    url=$(_pkb_source_https_url "$(git -C "$project_dir" remote get-url origin 2>/dev/null || true)")
+    if [[ -z "$url" ]]; then
+      note="origin is not on GitHub"
+    elif remote_sha=$(_pkb_remote_head "$project_dir" "$url" "${source_ref#origin/}"); then
+      if [[ "$remote_sha" == "$source_sha" ]]; then
+        _pkb_verdict fresh remote-ref "$remote_sha" "$source_ref is still at ${source_sha:0:7}"
+      else
+        _pkb_verdict stale remote-ref "$remote_sha" "$source_ref moved from ${source_sha:0:7} to ${remote_sha:0:7}"
+      fi
+      return
+    else
+      note="$source_ref ls-remote failed"
+    fi
+  fi
+  meta_mtime=$(stat "${_PKB_STAT_MTIME[@]}" "$meta_file" 2>/dev/null || true)
+  commit_time=$(git -C "$project_dir" log -1 --format=%ct 2>/dev/null || true)
+  if [[ ! "$meta_mtime" =~ ^[0-9]+$ || ! "$commit_time" =~ ^[0-9]+$ ]]; then
+    _pkb_verdict unknown none "" "no local commit time to compare with meta.json${note:+ ($note)}"
+  elif (( commit_time > meta_mtime )); then
+    _pkb_verdict stale local-commit "" "the latest local commit is newer than meta.json${note:+ ($note)}"
+  else
+    _pkb_verdict fresh local-commit "" "no local commit is newer than meta.json${note:+ ($note)}"
+  fi
+}
+
+# Prints one io.mra.pkb-status/v1 JSON object.
+pkb_health() {
+  local project="$1" project_dir="$2" pkb meta_file doc why verdict
+  local docs='{}' source_ref="" source_sha="" source_date=""
+  local -a missing=() invalid=()
+  pkb="$(pkb_dir "$project_dir")"
+  meta_file="$pkb/meta.json"
+
+  for doc in "${PKB_CORE_DOCS[@]}"; do
+    if [[ ! -f "$pkb/$doc.md" ]]; then
+      docs=$(jq -c --arg d "$doc" '.[$d] = {status: "missing"}' <<<"$docs")
+      missing+=("$doc")
+    elif _pkb_valid_doc "$(cat "$pkb/$doc.md")" why; then
+      docs=$(jq -c --arg d "$doc" '.[$d] = {status: "ok"}' <<<"$docs")
+    else
+      docs=$(jq -c --arg d "$doc" --arg r "$why" '.[$d] = {status: "invalid", reason: $r}' <<<"$docs")
+      invalid+=("$doc ($why)")
+    fi
+  done
+
+  if [[ -f "$meta_file" ]]; then
+    source_ref=$(jq -r '.sourceRef // empty | strings' "$meta_file" 2>/dev/null || true)
+    source_sha=$(jq -r '.sourceSha // empty | strings' "$meta_file" 2>/dev/null || true)
+    source_date=$(jq -r '.sourceCommitDate // empty | strings' "$meta_file" 2>/dev/null || true)
+  fi
+
+  if [[ ! -f "$meta_file" ]]; then
+    verdict=$(_pkb_verdict missing none "" "no PKB: .mra/pkb/meta.json does not exist")
+  elif [[ ${#missing[@]} -gt 0 ]]; then
+    verdict=$(_pkb_verdict incomplete none "" "core documents missing: $(_pkb_join "${missing[@]}")")
+  elif [[ ${#invalid[@]} -gt 0 ]]; then
+    verdict=$(_pkb_verdict invalid none "" "core documents invalid: $(_pkb_join "${invalid[@]}")")
+  else
+    verdict=$(_pkb_freshness "$project_dir" "$meta_file" "$source_ref" "$source_sha")
+  fi
+
+  jq -n --arg project "$project" --argjson docs "$docs" --argjson v "$verdict" \
+    --arg ref "$source_ref" --arg sha "$source_sha" --arg date "$source_date" '
+    def nullable: if . == "" then null else . end;
+    {schema: "io.mra.pkb-status/v1", project: $project, state: $v.state, reason: $v.reason,
+     docs: $docs, sourceRef: ($ref | nullable), sourceSha: ($sha | nullable),
+     sourceCommitDate: ($date | nullable)}
+    + ($v | if has("remoteSha") then {remoteSha} else {} end)
+    + {freshnessBasis: $v.freshnessBasis}'
+}
+
+_pkb_join() {
+  printf '%s' "$1"
+  shift
+  [[ $# -eq 0 ]] || printf ', %s' "$@"
+}
+
 pkb_age_hours() {
   local project_dir="$1"
   local meta_file

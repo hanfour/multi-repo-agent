@@ -522,6 +522,7 @@ Generate templates: `mra template`
 | `mra plan <project> "<task>" [--model M] [--dual]` | Multi-expert plan (`--dual`: claude + codex council) |
 | `mra test-audit <project> [--model M]` | Kent Beck 11-principles test audit |
 | `mra analyze <project> [--model M]` | Generate PKB |
+| `mra pkb-status <project> [--json]` | PKB health: `missing`, `incomplete`, `invalid`, `stale`, `fresh` or `unknown` |
 | `mra eval-review <project> --pr N [--baseline file]` | Evaluate review quality |
 
 ### Docker & Testing
