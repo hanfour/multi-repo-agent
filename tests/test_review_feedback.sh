@@ -221,6 +221,27 @@ fi
 eq "all-unanswered comments get unanswered label" \
   "unanswered" "$(jq -s -r '.[0].label' "$UNANSWERED_OUT/comments.jsonl")"
 
+UNTIL_OUT="$TMP/until"
+: > "$MRA_TEST_GH_CALLS"
+if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --until 2026-09-08 --out "$UNTIL_OUT" --no-classify 2>&1)"; then
+  ok "--until completes"
+else
+  fail "--until completes — $output"
+fi
+eq "--until keeps only bot comments created before the date" \
+  "101 102 103 104 105" "$(jq -s -r 'map(.comment_id) | sort | map(tostring) | join(" ")' "$UNTIL_OUT/comments.jsonl")"
+eq "--until keeps replies posted after the date" \
+  "1" "$(jq -s '[.[] | select(.comment_id == 105)][0].human_replies | length' "$UNTIL_OUT/comments.jsonl")"
+eq "--until totals cover only the kept comments" \
+  "5" "$(jq -r '.total_comments' "$UNTIL_OUT/summary.json")"
+eq "--until is not sent to the comments API" \
+  "0" "$(grep -c 'until' "$MRA_TEST_GH_CALLS")"
+if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --until 2026/09/08 2>&1)"; then
+  fail "malformed --until is rejected"
+else
+  case "$output" in *"--until must use YYYY-MM-DD"*) ok "malformed --until is rejected clearly" ;; *) fail "malformed --until is rejected clearly — $output" ;; esac
+fi
+
 if output="$("$SCRIPT" --repo acme/legacy-api 2>&1)"; then
   fail "missing bot login is rejected"
 else

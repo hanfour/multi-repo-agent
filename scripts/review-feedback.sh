@@ -3,7 +3,9 @@ set -uo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/review-feedback.sh --repo OWNER/NAME --bot-login LOGIN [--since YYYY-MM-DD] [--out DIR] [--no-classify]
+Usage: scripts/review-feedback.sh --repo OWNER/NAME --bot-login LOGIN [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out DIR] [--no-classify]
+
+--until keeps only bot comments created before that date; replies to them are kept whenever they were posted.
 USAGE
 }
 
@@ -46,18 +48,20 @@ _extract_json_array() {
 repo=""
 bot_login=""
 since=""
+until=""
 out_dir=""
 no_classify=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --repo|--bot-login|--since|--out)
+    --repo|--bot-login|--since|--until|--out)
       option="$1"
       [[ $# -ge 2 && -n "$2" ]] || { echo "${option} requires a value" >&2; exit 1; }
       case "$option" in
         --repo) repo="$2" ;;
         --bot-login) bot_login="$2" ;;
         --since) since="$2" ;;
+        --until) until="$2" ;;
         --out) out_dir="$2" ;;
       esac
       shift 2
@@ -86,6 +90,10 @@ done
 }
 if [[ -n "$since" && ! "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   echo "--since must use YYYY-MM-DD" >&2
+  exit 1
+fi
+if [[ -n "$until" && ! "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  echo "--until must use YYYY-MM-DD" >&2
   exit 1
 fi
 
@@ -129,10 +137,12 @@ if ! jq -s 'add // [] | if type == "array" then . else error("expected paginated
   exit 1
 fi
 
-if ! jq --arg repo "$repo" --arg bot "$bot_login" '
+if ! jq --arg repo "$repo" --arg bot "$bot_login" --arg until "$until" '
   . as $all
   | [ $all[]
-      | select(.in_reply_to_id == null and .user.login == $bot) as $comment
+      | select(.in_reply_to_id == null
+               and .user.login == $bot
+               and ($until == "" or (.created_at // "") < $until)) as $comment
       | {
           repo: $repo,
           pr: (try ($comment.pull_request_url | capture("/pulls/(?<number>[0-9]+)").number | tonumber) catch null),
