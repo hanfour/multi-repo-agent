@@ -430,6 +430,36 @@ _review_create_sanitized_snapshot() {
   printf '%s' "$snapshot"
 }
 
+# Building the snapshot is bound by file creation and takes about as long as
+# assembling the prompt, so the single-pass review starts it first. The job has
+# to be a child of the caller's shell for the take below to wait on it, which is
+# why results come back through namerefs instead of $(...).
+_review_snapshot_prefetch_start() {
+  local -n _rsps_job="$1" _rsps_holder="$2"
+  local project_dir="$3"
+  _rsps_job=""
+  _rsps_holder=$(mktemp -d "${TMPDIR:-/tmp}/mra-review-prefetch.XXXXXX") || { _rsps_holder=""; return 0; }
+  # set +e: the provider runs this inside $(...), where bash clears errexit; an
+  # async job would keep it and stop at the first failing find.
+  ( set +e; _review_create_sanitized_snapshot "$project_dir" ) >"$_rsps_holder/path" 2>"$_rsps_holder/stderr" &
+  _rsps_job=$!
+}
+
+# Waits for the prefetch and sets the out-var to the finished snapshot, or to ""
+# when building it failed; the provider then builds its own as before. The
+# provider removes a snapshot it is handed, like one it builds itself.
+_review_snapshot_prefetch_take() {
+  local -n _rspt_snapshot="$1"
+  local job="$2" holder="$3"
+  _rspt_snapshot=""
+  [[ -n "$job" ]] || return 0
+  if wait "$job"; then
+    _rspt_snapshot=$(cat "$holder/path")
+    cat "$holder/stderr" >&2
+  fi
+  rm -rf "$holder"
+}
+
 _review_toml_string_value() {
   local file="$1" section="$2" key="$3"
   [[ -f "$file" && ! -L "$file" ]] || return 0
@@ -509,7 +539,7 @@ _review_provider_codex_prompt() {
 
 _review_call_one_provider() {
   local stream="$1" tag="$2" provider="$3" prompt="$4" model="$5" project_dir="$6"
-  local add_dirs="$7" max_turns="${8:-6}" system_prompt_file="${9:-}"
+  local add_dirs="$7" max_turns="${8:-6}" system_prompt_file="${9:-}" prepared_snapshot="${10:-}"
   [[ -n "$model" ]] || model=$(review_provider_effective_model "$provider" "" false)
   case "$provider" in
     claude)
@@ -543,8 +573,12 @@ _review_call_one_provider() {
     codex)
       local trusted_cwd snapshot rc=0 codex_config provider_name base_url wire_api requires_openai_auth codex_last codex_stdout
       prompt=$(_review_provider_codex_prompt "$prompt" "$system_prompt_file")
-      trusted_cwd=$(mktemp -d "${TMPDIR:-/tmp}/mra-review-trusted.XXXXXX") || return 1
-      snapshot=$(_review_create_sanitized_snapshot "$project_dir") || { rm -rf "$trusted_cwd"; return 1; }
+      trusted_cwd=$(mktemp -d "${TMPDIR:-/tmp}/mra-review-trusted.XXXXXX") || {
+        [[ -z "$prepared_snapshot" ]] || { chmod -R u+w "$prepared_snapshot" 2>/dev/null || true; rm -rf "$prepared_snapshot"; }
+        return 1
+      }
+      snapshot="$prepared_snapshot"
+      [[ -n "$snapshot" ]] || snapshot=$(_review_create_sanitized_snapshot "$project_dir") || { rm -rf "$trusted_cwd"; return 1; }
       codex_last=$(mktemp "${TMPDIR:-/tmp}/mra-codex-last.XXXXXX") || { chmod -R u+w "$snapshot" 2>/dev/null || true; rm -rf "$snapshot" "$trusted_cwd"; return 1; }
       codex_stdout=$(mktemp "${TMPDIR:-/tmp}/mra-codex-stdout.XXXXXX") || { rm -f "$codex_last"; chmod -R u+w "$snapshot" 2>/dev/null || true; rm -rf "$snapshot" "$trusted_cwd"; return 1; }
       chmod 600 "$codex_last" "$codex_stdout"
@@ -682,11 +716,11 @@ review_call_model() {
   local stream=false
   if [[ "${1:-}" == "--stream" ]]; then stream=true; shift; fi
   local tag="$1" provider="$2" prompt="$3" model="$4" project_dir="$5"
-  local add_dirs="$6" max_turns="${7:-6}" system_prompt_file="${8:-}"
+  local add_dirs="$6" max_turns="${7:-6}" system_prompt_file="${8:-}" prepared_snapshot="${9:-}"
 
   case "$provider" in
     claude|codex)
-      _review_call_one_provider "$stream" "$tag" "$provider" "$prompt" "$model" "$project_dir" "$add_dirs" "$max_turns" "$system_prompt_file"
+      _review_call_one_provider "$stream" "$tag" "$provider" "$prompt" "$model" "$project_dir" "$add_dirs" "$max_turns" "$system_prompt_file" "$prepared_snapshot"
       ;;
     fallback)
       if [[ "$stream" == "true" ]]; then

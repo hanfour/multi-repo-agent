@@ -58,8 +58,10 @@ build_focused_context() {
 
   while IFS= read -r file; do
     [[ -z "$file" ]] && continue
-    local dir
-    dir=$(dirname "$project_dir/$file")
+    # dirname without the fork: project_dir is canonical and git paths carry
+    # no trailing or doubled slash, so stripping the last component is exact.
+    local dir="$project_dir/$file"
+    dir="${dir%/*}"
     [[ -d "$dir" ]] || continue
     if [[ -z "${seen_dirs[$dir]+x}" ]]; then
       seen_dirs["$dir"]=1

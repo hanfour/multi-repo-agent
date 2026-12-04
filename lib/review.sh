@@ -234,8 +234,7 @@ review_project() {
   [[ -n "$pr_number" || "${MRA_REVIEW_OUTPUT_MODE:-}" == "inline" || "${MRA_REVIEW_EMIT_JSON:-}" == "1" ]] && output_mode="inline"
 
   # --- Auto-select strategy based on diff size ---
-  local diff_for_strategy changed_files_for_strategy
-  diff_for_strategy=$(review_diff_text "$project_dir" "$mode" "$range_expr")
+  local changed_files_for_strategy
   changed_files_for_strategy=$(review_diff_files "$project_dir" "$mode" "$range_expr")
   local changed_count
   changed_count=$(printf '%s\n' "$changed_files_for_strategy" | { grep -c '[^[:space:]]' 2>/dev/null || true; } | tr -d '[:space:]')
@@ -280,7 +279,15 @@ review_project() {
   elif [[ "$debate" == "false" ]]; then
     strategy="standard"
   else
-    strategy=$(select_review_strategy "$diff_for_strategy" "$changed_count" "$has_api_change")
+    strategy=$(select_review_strategy "$(review_diff_text "$project_dir" "$mode" "$range_expr")" \
+      "$changed_count" "$has_api_change")
+  fi
+
+  # The single-pass codex call reads a sanitized snapshot of HEAD; it builds
+  # while the context and prompt below are assembled.
+  local snapshot_job="" snapshot_holder=""
+  if [[ "$review_provider" == "codex" && "$review_personas_flag" != "true" && "$strategy" != "debate" ]]; then
+    _review_snapshot_prefetch_start snapshot_job snapshot_holder "$project_dir"
   fi
 
   # --- Log context ---
@@ -378,14 +385,16 @@ $MRA_REVIEW_PR_DISCUSSION"
     fi
   fi
 
+  # --- Build focused context (changed files only) for lightweight agents ---
+  local claude_focused_dirs_str=""
+  claude_focused_dirs_str=$(build_focused_context "$project_dir" "$changed_files_for_strategy")
+
   # --- Build --add-dir args as a string shared by Claude and Codex providers ---
   local claude_add_dirs_str=""
 
   if [[ "$use_pkb" == "true" ]]; then
     # With PKB: only load changed-file directories (not full project)
-    local focused_dirs
-    focused_dirs=$(build_focused_context "$project_dir" "$changed_files_for_strategy")
-    claude_add_dirs_str="$focused_dirs"
+    claude_add_dirs_str="$claude_focused_dirs_str"
   else
     # Without PKB: load full project (original behavior)
     claude_add_dirs_str=$(build_add_dir_string "$project_dir")
@@ -398,10 +407,6 @@ $MRA_REVIEW_PR_DISCUSSION"
       append_add_dir_string claude_add_dirs_str "$repo_dir"
     fi
   done
-
-  # --- Build focused context (changed files only) for lightweight agents ---
-  local claude_focused_dirs_str=""
-  claude_focused_dirs_str=$(build_focused_context "$project_dir" "$changed_files_for_strategy")
 
   local mra_dir
   mra_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -544,10 +549,13 @@ ${prompt}"
   local system_prompt_file="$mra_dir/agents/code-reviewer.md"
   _review_maybe_stderr_log log_progress "running $(review_provider_label "$review_provider" "$model")..." "review"
 
+  local prepared_snapshot=""
+  _review_snapshot_prefetch_take prepared_snapshot "$snapshot_job" "$snapshot_holder"
+
   if [[ "$output_mode" == "terminal" ]]; then
     # Terminal mode: Claude streams live; Codex prints its final response.
     local terminal_rc=0
-    review_call_model --stream review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file" || terminal_rc=$?
+    review_call_model --stream review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file" "$prepared_snapshot" || terminal_rc=$?
     if [[ "$terminal_rc" -eq 0 ]]; then
       _review_notify_complete "$workspace" "$project" "COMPLETED"
     else
@@ -559,7 +567,7 @@ ${prompt}"
     # Inline mode: get JSON, gate on the completion sentinel, post to GitHub.
     # `|| true` keeps a total provider failure from aborting under `set -e`.
     local review_json raw_review
-    raw_review=$(review_call_model review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file") || true
+    raw_review=$(review_call_model review "$review_provider" "$prompt" "$model" "$project_dir" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file" "$prepared_snapshot") || true
     # Missing sentinel / empty / unparseable => neutral REVIEW_INCOMPLETE (#8),
     # never a false APPROVE. _review_singlepass_body always yields valid JSON.
     review_json=$(_review_singlepass_body "$raw_review")

@@ -189,12 +189,13 @@ PREAMBLE
 pkb_modules_from_files() {
   local changed_files="$1" project_dir="${2:-}"
   local -A seen=()
-  local result=""
+  local result="" file mod
+  local -a module_names=() module_dirs=()
+  _pkb_load_module_map module_names module_dirs "$project_dir"
 
   while IFS= read -r file; do
     [[ -z "$file" ]] && continue
-    local mod
-    mod=$(_pkb_file_to_module "$file" "$project_dir")
+    _pkb_match_module mod "$file" module_names module_dirs
     [[ -z "$mod" ]] && continue
     if [[ -z "${seen[$mod]+x}" ]]; then
       seen["$mod"]=1
@@ -214,24 +215,42 @@ pkb_modules_from_files() {
 # guesses remain as the fallback for map misses and pre-map PKBs.
 # ---------------------------------------------------------------------------
 _pkb_file_to_module() {
-  local file="$1" project_dir="${2:-}"
+  local file="$1" project_dir="${2:-}" module
+  # shellcheck disable=SC2034  # filled and read through namerefs
+  local -a module_names=() module_dirs=()
+  _pkb_load_module_map module_names module_dirs "$project_dir"
+  _pkb_match_module module "$file" module_names module_dirs
+  echo "$module"
+}
 
-  if [[ -n "$project_dir" ]]; then
-    local map
-    map=$(jq -c '.moduleMap // {}' "$(pkb_dir "$project_dir")/meta.json" 2>/dev/null || echo '{}')
-    if [[ -n "$map" && "$map" != "{}" ]]; then
-      local best="" best_len=0 mod dir
-      while IFS=$'\t' read -r mod dir; do
-        [[ -n "$mod" && -n "$dir" ]] || continue
-        if [[ "$file" == "$dir"/* && ${#dir} -gt $best_len ]]; then
-          best="$mod"; best_len=${#dir}
-        fi
-      done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$map" 2>/dev/null)
-      if [[ -n "$best" ]]; then
-        echo "$best"
-        return
-      fi
+# _pkb_load_module_map <names-array> <dirs-array> [project_dir]
+# Reads meta.json's moduleMap once into two parallel arrays, in map order.
+# A caller resolving many files loads it once instead of once per file.
+_pkb_load_module_map() {
+  local -n _lmm_names="$1" _lmm_dirs="$2"
+  local _lmm_project="${3:-}" _lmm_mod _lmm_dir
+  _lmm_names=(); _lmm_dirs=()
+  [[ -n "$_lmm_project" ]] || return 0
+  while IFS=$'\t' read -r _lmm_mod _lmm_dir; do
+    [[ -n "$_lmm_mod" && -n "$_lmm_dir" ]] || continue
+    _lmm_names+=("$_lmm_mod"); _lmm_dirs+=("$_lmm_dir")
+  done < <(jq -r '(.moduleMap // {}) | to_entries[] | "\(.key)\t\(.value)"' \
+    "$(pkb_dir "$_lmm_project")/meta.json" 2>/dev/null)
+}
+
+# _pkb_match_module <out-var> <file> <names-array> <dirs-array>
+# Sets out-var instead of printing, so a caller looping over files forks nothing.
+_pkb_match_module() {
+  local -n _mm_out="$1" _mm_names="$3" _mm_dirs="$4"
+  local _mm_file="$2" _mm_best="" _mm_best_len=0 _mm_i
+  for _mm_i in "${!_mm_dirs[@]}"; do
+    if [[ "$_mm_file" == "${_mm_dirs[_mm_i]}"/* && ${#_mm_dirs[_mm_i]} -gt $_mm_best_len ]]; then
+      _mm_best="${_mm_names[_mm_i]}"; _mm_best_len=${#_mm_dirs[_mm_i]}
     fi
+  done
+  if [[ -n "$_mm_best" ]]; then
+    _mm_out="$_mm_best"
+    return
   fi
 
   # Common patterns:
@@ -243,23 +262,21 @@ _pkb_file_to_module() {
   # frontend/src/features/<module>/... → module
   # backend/src/<module>/...   → module
 
-  local module=""
-  if [[ "$file" =~ (src|app|lib|packages)/(features|modules|domains|pages|routes)/([^/]+) ]]; then
-    module="${BASH_REMATCH[3]}"
-  elif [[ "$file" =~ (frontend|backend)/src/(features|modules|domains)/([^/]+) ]]; then
-    module="${BASH_REMATCH[3]}"
-  elif [[ "$file" =~ (frontend|backend)/src/([^/]+) ]]; then
-    module="${BASH_REMATCH[2]}"
-  elif [[ "$file" =~ src/([^/]+) ]]; then
-    module="${BASH_REMATCH[1]}"
+  _mm_out=""
+  if [[ "$_mm_file" =~ (src|app|lib|packages)/(features|modules|domains|pages|routes)/([^/]+) ]]; then
+    _mm_out="${BASH_REMATCH[3]}"
+  elif [[ "$_mm_file" =~ (frontend|backend)/src/(features|modules|domains)/([^/]+) ]]; then
+    _mm_out="${BASH_REMATCH[3]}"
+  elif [[ "$_mm_file" =~ (frontend|backend)/src/([^/]+) ]]; then
+    _mm_out="${BASH_REMATCH[2]}"
+  elif [[ "$_mm_file" =~ src/([^/]+) ]]; then
+    _mm_out="${BASH_REMATCH[1]}"
   fi
 
   # Skip generic dirs
-  case "$module" in
-    components|utils|helpers|types|styles|assets|public|__tests__|test|spec) module="" ;;
+  case "$_mm_out" in
+    components|utils|helpers|types|styles|assets|public|__tests__|test|spec) _mm_out="" ;;
   esac
-
-  echo "$module"
 }
 
 _pkb_module_to_dir() {
