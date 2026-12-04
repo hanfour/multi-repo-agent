@@ -78,6 +78,50 @@ else
   pass "protocol rejects providers without sanitized execution"
 fi
 
+# --- Why an analysis did not complete, as the caller needs to know it ---
+# Each stub stands in for one failure observed live. The caller decides from
+# errors[0] whether a retry can help and what to tell the user.
+run_with_codex() {
+  local name="$1" body="$2"
+  printf '#!/usr/bin/env bash\n%s\n' "$body" > "$TMP/bin/codex-$name"
+  chmod +x "$TMP/bin/codex-$name"
+  env HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CLAUDE_RETRY_DELAY=0 MRA_CODEX_MAX_RETRIES=0 \
+    MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-$name" \
+    "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-$name.json" >/dev/null 2>&1 || true
+}
+expect_error() {
+  local name="$1" code="$2" retryable="$3" got
+  got=$(jq -c '[.analysis.status, .errors[0].code, .errors[0].retryable]' "$TMP/result-$name.json" 2>/dev/null || echo missing)
+  [[ "$got" == "[\"partial\",\"$code\",$retryable]" ]] && pass "$name -> $code (retryable=$retryable)" || fail "$name: expected $code/$retryable, got $got"
+}
+
+run_with_codex too-large 'echo "Error: turn/start: turn/start failed: Input exceeds the maximum length of 1048576 characters" >&2; exit 1'
+expect_error too-large input_too_large false
+jq -r '.errors[0].message' "$TMP/result-too-large.json" | grep -q "1048576" \
+  && pass "input_too_large keeps the provider's own words" || fail "input_too_large message lost the provider detail"
+
+run_with_codex balance 'echo "ERROR: unexpected status 403 Forbidden: {\"code\":\"INSUFFICIENT_BALANCE\"}" >&2; exit 1'
+expect_error balance provider_account false
+run_with_codex group 'echo "ERROR: unexpected status 403 Forbidden: {\"code\":\"GROUP_NOT_ALLOWED\"}" >&2; exit 1'
+expect_error group provider_account false
+run_with_codex nokey 'echo "ERROR: unexpected status 401 Unauthorized: {\"code\":\"API_KEY_REQUIRED\"}" >&2; exit 1'
+expect_error nokey provider_account false
+
+run_with_codex unavailable 'echo "ERROR: unexpected status 503 Service Unavailable: Service temporarily unavailable" >&2; exit 1'
+expect_error unavailable provider_unavailable true
+
+run_with_codex garbage 'echo "I reviewed it and it looks fine."; echo "tokens used" >&2; echo "257,110" >&2'
+expect_error garbage invalid_output true
+
+# The blocker ledger decides, not the model's label: a HIGH finding blocks even
+# under "APPROVED", the same rule that already keeps CHANGES_REQUESTED:0 a pass.
+run_with_codex approved-with-blocker 'cat <<OUT
+{"status":"APPROVED","summary":"s","comments":[{"path":"app.txt","line":2,"body":"real bug","severity":"HIGH"}]}
+===MRA-REVIEW-COMPLETE: APPROVED===
+OUT'
+[[ "$(jq -c '[.analysis.status,.analysis.verdict,(.errors|length)]' "$TMP/result-approved-with-blocker.json")" == '["complete","block",0]' ]] \
+  && pass "APPROVED with a HIGH finding is a complete block" || fail "APPROVED with blocker: $(jq -c .analysis "$TMP/result-approved-with-blocker.json")"
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: review protocol tests passed"
 else

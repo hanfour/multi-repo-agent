@@ -99,6 +99,33 @@ _review_protocol_event() {
     "$request_id" "$phase" "$status" >> "$events_file"
 }
 
+# Why an analysis did not complete, as {code, retryable, message}. The caller
+# decides from this whether a retry can help and what to tell the person who
+# asked: every failure used to arrive as "analysis_incomplete, retryable", so an
+# exhausted account balance was retried and reported like a transient hiccup.
+#
+# The order matters: a size or account error can mention a 4xx/5xx status that
+# the transient matcher would otherwise claim.
+_review_protocol_failure() {
+  local err_file="$1" provider_output_valid="$2" line
+  line=$(grep -aiE 'input exceeds the maximum length|context.?length.?exceeded|maximum context length|prompt is too long' "$err_file" 2>/dev/null | tail -1)
+  if [[ -n "$line" ]]; then
+    jq -cn --arg m "$line" '{code:"input_too_large",retryable:false,message:$m}'; return
+  fi
+  line=$(grep -aiE 'INSUFFICIENT_BALANCE|GROUP_NOT_ALLOWED|API_KEY_REQUIRED|insufficient_quota|invalid.?api.?key|401 Unauthorized|403 Forbidden' "$err_file" 2>/dev/null | tail -1)
+  if [[ -n "$line" ]]; then
+    jq -cn --arg m "$line" '{code:"provider_account",retryable:false,message:$m}'; return
+  fi
+  line=$(grep -aiE 'overloaded|rate.?limit|internal server|service unavailable|unexpected status 5[0-9][0-9]|tim(e|ed).?out|connection (reset|refused|closed|error)|econnreset|temporarily' "$err_file" 2>/dev/null | tail -1)
+  if [[ -n "$line" ]]; then
+    jq -cn --arg m "$line" '{code:"provider_unavailable",retryable:true,message:$m}'; return
+  fi
+  if [[ "$provider_output_valid" != "1" ]]; then
+    jq -cn '{code:"invalid_output",retryable:true,message:"provider output was not a valid structured review"}'; return
+  fi
+  jq -cn '{code:"analysis_incomplete",retryable:true,message:"provider did not produce a complete review"}'
+}
+
 review_protocol_review() {
   local request_file="$1" result_file="$2" events_file="${3:-}"
   local request_id checkout project head base provider workspace raw_file request_hash raw status analysis_status verdict
@@ -134,24 +161,38 @@ review_protocol_review() {
   local supplied_discussion
   supplied_discussion=$(jq -c '.context.pr.discussion // empty' "$request_file" 2>/dev/null) || supplied_discussion=""
 
-  if ! MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
+  # stderr still streams to our caller as before; a copy is kept so a failure
+  # can be named instead of reported as a generic incomplete analysis.
+  local err_file analysis_rc
+  err_file=$(mktemp "${TMPDIR:-/tmp}/mra-review-stderr.XXXXXX") || { rm -f "$raw_file"; return 1; }
+  MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
       MRA_REVIEW_POST_MODE=none MRA_REVIEW_RESULT_FILE="$raw_file" \
       MRA_REVIEW_SUPPLIED_CONTEXT="$supplied_context" \
       MRA_REVIEW_SUPPLIED_DISCUSSION="$supplied_discussion" \
-      review_project "$workspace" "$project" --provider "$provider" --strategy standard --range "$base...$head" >/dev/null; then
+      review_project "$workspace" "$project" --provider "$provider" --strategy standard --range "$base...$head" \
+      2>&1 >/dev/null | tee "$err_file" >&2
+  analysis_rc=${PIPESTATUS[0]}
+  if [[ "$analysis_rc" -ne 0 ]]; then
     printf '{"status":"REVIEW_INCOMPLETE","summary":"analysis command failed","comments":[]}' > "$raw_file"
   fi
   raw=$(cat "$raw_file" 2>/dev/null || printf '{}')
   status=$(jq -r '.status // "REVIEW_INCOMPLETE"' <<<"$raw" 2>/dev/null || printf REVIEW_INCOMPLETE)
   local blocker_count
   blocker_count=$(jq '[.comments[]? | select(.severity == "CRITICAL" or .severity == "HIGH")] | length' <<<"$raw" 2>/dev/null || printf -1)
+  # A neutral COMMENT whose summary says REVIEW_INCOMPLETE is the placeholder
+  # mra writes when the model gave nothing usable; it is valid JSON, not a review.
+  local provider_output_valid=0
   if _validate_review_json "$raw"; then
+    [[ "$status" == "COMMENT" && "$(jq -r '.summary // ""' <<<"$raw")" == *REVIEW_INCOMPLETE* ]] || provider_output_valid=1
     case "$status:$blocker_count" in
       APPROVED:0) analysis_status=complete; verdict=pass ;;
       # MEDIUM/LOW findings are published as non-blocking review comments. The
       # model's CHANGES_REQUESTED label cannot promote them into blockers.
       CHANGES_REQUESTED:0) analysis_status=complete; verdict=pass ;;
-      CHANGES_REQUESTED:*) analysis_status=complete; verdict=block ;;
+      # Nor can an APPROVED label demote a HIGH/CRITICAL finding: the ledger
+      # decides. This used to fall through to "partial", discarding a finished
+      # analysis that had found a real blocker.
+      CHANGES_REQUESTED:*|APPROVED:*) analysis_status=complete; verdict=block ;;
       *) analysis_status=partial; verdict=inconclusive ;;
     esac
   else
@@ -159,12 +200,15 @@ review_protocol_review() {
     verdict=inconclusive
     raw='{"status":"REVIEW_INCOMPLETE","summary":"provider output failed strict validation","comments":[]}'
   fi
+  local failure='null'
+  [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid")
+  rm -f "$err_file"
   request_hash=$(_review_protocol_hash_file "$request_file")
   local result artifact_hash
   result=$(jq -cn \
     --arg requestId "$request_id" --arg requestSha256 "$request_hash" \
     --arg headSha "$head" --arg baseSha "$base" --arg provider "$provider" \
-    --arg analysisStatus "$analysis_status" --arg verdict "$verdict" --argjson raw "$raw" '{
+    --arg analysisStatus "$analysis_status" --arg verdict "$verdict" --argjson raw "$raw" --argjson failure "$failure" '{
       schema:"io.mra.integration.review-result/v1", protocolVersion:"1.0",
       requestId:$requestId, requestSha256:$requestSha256,
       subject:{headSha:$headSha,baseSha:$baseSha},
@@ -173,7 +217,7 @@ review_protocol_review() {
       providers:[{provider:$provider,status:$analysisStatus}],
       analysis:{status:$analysisStatus,verdict:$verdict},
       findings:($raw.comments // []), blockerLedger:[($raw.comments // [])[] | select(.severity=="CRITICAL" or .severity=="HIGH")],
-      summary:($raw.summary // "Review incomplete"), errors:(if $analysisStatus=="complete" then [] else [{category:"provider",code:"analysis_incomplete",retryable:true,phase:"analysis",message:"provider did not produce a complete review"}] end)
+      summary:($raw.summary // "Review incomplete"), errors:(if $analysisStatus=="complete" then [] else [{category:"provider",phase:"analysis"} + $failure] end)
     }')
   artifact_hash=$(_review_protocol_hash_text "$result")
   result=$(jq -c --arg digest "$artifact_hash" '. + {artifactSha256:$digest}' <<<"$result")
