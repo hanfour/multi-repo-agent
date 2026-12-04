@@ -141,9 +141,44 @@ id_count=$(printf '%s\n' "$ids" | awk 'NF { count++ } END { print count + 0 }')
   && ok "budgeted rendering selects from many candidate rules" \
   || fail "budgeted rendering did not select multiple candidate rules"
 
-grep -Fq 'review_rules_context_append' "$SCRIPT_DIR/lib/review.sh" \
-  && ok "review.sh appends selected rules to its context variable" \
-  || fail "review.sh does not append selected rules to review context"
+WS="$TMP/ws"; BIN="$TMP/bin"
+mkdir -p "$WS/.collab" "$WS/app/app/models" "$BIN" "$HOME/.codex"
+printf '{"auth_mode":"api_key","OPENAI_API_KEY":"test-only-key"}\n' > "$HOME/.codex/auth.json"
+echo '{"review":{"providerMode":"codex","allowUserOverride":false}}' > "$TMP/config.json"
+echo '{"gitOrg":"x","projects":{"app":{"type":"rails","deps":{},"consumedBy":[]}}}' > "$WS/.collab/dep-graph.json"
+git -C "$WS/app" init -q -b main
+git -C "$WS/app" config user.email t@t.t
+git -C "$WS/app" config user.name t
+printf 'class Item\nend\n' > "$WS/app/app/models/item.rb"
+git -C "$WS/app" add -A && git -C "$WS/app" commit -qm init
+printf 'class Item\n  def total; 1; end\nend\n' > "$WS/app/app/models/item.rb"
+cat > "$BIN/codex" <<'STUB'
+#!/usr/bin/env bash
+cat > "$PROMPT_OUT"
+echo '{"status":"APPROVED","summary":"ok","comments":[]}'
+echo "===MRA-REVIEW-COMPLETE: APPROVED==="
+STUB
+chmod +x "$BIN/codex"
+
+prompt_sent_to_codex() {
+  rm -f "$TMP/prompt"
+  env "$@" PROMPT_OUT="$TMP/prompt" MRA_REVIEW_SENTINEL_TOKEN=MRA-REVIEW-COMPLETE \
+    MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_WORKSPACE="$WS" MRA_CONFIG="$TMP/config.json" \
+    MRA_CODEX_BIN="$BIN/codex" bash "$SCRIPT_DIR/bin/mra.sh" review app --working --no-debate \
+    >/dev/null 2>&1 || true
+  cat "$TMP/prompt" 2>/dev/null || echo "codex-not-called"
+}
+
+unset MRA_REVIEW_RULES_DIR
+prompt=$(prompt_sent_to_codex)
+has "a review without a rules directory still reaches codex" "$prompt" "item.rb"
+lacks "a review without a rules directory sends no rules section" "$prompt" "## Team Review Rules"
+
+prompt=$(prompt_sent_to_codex MRA_REVIEW_RULES_DIR="$RULES")
+has "a review with a rules directory sends the rules section to codex" "$prompt" "## Team Review Rules"
+has "the rules codex receives match the changed Ruby file" "$prompt" "[rails-base]"
+has "the rules codex receives include common rules" "$prompt" "[common-base]"
+lacks "the rules codex receives omit layers no changed file selects" "$prompt" "[vue-base]"
 
 echo "---"
 echo "Passed: $pass"
