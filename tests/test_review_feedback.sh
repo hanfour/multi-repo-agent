@@ -14,17 +14,35 @@ if [[ "${1:-}" == "auth" && "${2:-}" == "status" ]]; then
   [[ "${MRA_TEST_GH_UNAUTHENTICATED:-0}" != "1" ]] || exit 1
   exit 0
 fi
+serve_pull_fixture() {
+  [[ -f "$1" ]] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+  cat "$1"
+}
 if [[ "${1:-}" == "api" ]]; then
-  [[ "$*" == *"--paginate"* ]] || exit 2
   printf '%s\n' "$*" >> "$MRA_TEST_GH_CALLS"
-  case "${MRA_TEST_GH_MODE:-sample}" in
-    sample)
-      first_page="$(cat "$MRA_TEST_FIXTURES/page-1.json")"
-      second_page="$(cat "$MRA_TEST_FIXTURES/page-2.json")"
-      printf '%s%s' "$first_page" "$second_page"
+  endpoint="${*: -1}"
+  case "$endpoint" in
+    repos/*/pulls/comments\?*)
+      [[ "$*" == *"--paginate"* ]] || exit 2
+      case "${MRA_TEST_GH_MODE:-sample}" in
+        sample)
+          first_page="$(cat "$MRA_TEST_FIXTURES/page-1.json")"
+          second_page="$(cat "$MRA_TEST_FIXTURES/page-2.json")"
+          printf '%s%s' "$first_page" "$second_page"
+          ;;
+        unanswered)
+          cat "$MRA_TEST_FIXTURES/unanswered.json"
+          ;;
+        *) exit 2 ;;
+      esac
       ;;
-    unanswered)
-      cat "$MRA_TEST_FIXTURES/unanswered.json"
+    repos/*/pulls/*/commits\?*)
+      [[ "$*" == *"--paginate"* ]] || exit 2
+      number="${endpoint#*/pulls/}"
+      serve_pull_fixture "$MRA_TEST_FIXTURES/pulls/${number%%/*}-commits.json"
+      ;;
+    repos/*/pulls/*)
+      serve_pull_fixture "$MRA_TEST_FIXTURES/pulls/${endpoint##*/}.json"
       ;;
     *) exit 2 ;;
   esac
@@ -134,6 +152,58 @@ if grep -Fq 'classified: 6, classifier-failed: 0' <<<"$output"; then
   ok "successful classifier totals are reported"
 else
   fail "successful classifier totals are reported"
+fi
+
+code_change_of() {
+  jq -s -r --argjson id "$1" \
+    '[.[] | select(.comment_id == $id)][0] | "\(.code_changed) \(.code_changed_reason)"' \
+    "$DEFAULT_OUT/comments.jsonl"
+}
+eq "a line still in place on a closed PR is unchanged" \
+  "false line-unchanged" "$(code_change_of 101)"
+eq "an outdated line whose next commit follows the comment is changed" \
+  "true line-outdated" "$(code_change_of 102)"
+eq "a line changed by a commit made before the comment is unknown" \
+  "null changed-before-comment" "$(code_change_of 103)"
+eq "an unchanged line on an open PR is unknown" \
+  "null pr-open" "$(code_change_of 104)"
+eq "an outdated comment whose commit left the PR history is unknown" \
+  "null outdating-push-unknown" "$(code_change_of 105)"
+eq "a file-level comment is unknown" \
+  "null file-level-comment" "$(code_change_of 106)"
+eq "an outdated line on a closed unmerged PR is changed" \
+  "true line-outdated" "$(code_change_of 107)"
+eq "a PR that cannot be read leaves its comments unknown" \
+  "null pr-unavailable" "$(code_change_of 108)"
+eq "an outdated comment keeps its original line in the line field" \
+  "29" "$(jq -s -r '[.[] | select(.comment_id == 102)][0].line' "$DEFAULT_OUT/comments.jsonl")"
+if grep -Fq 'Warning: could not read pull request #48' <<<"$output"; then
+  ok "an unreadable PR is reported"
+else
+  fail "an unreadable PR is reported — $output"
+fi
+eq "code_changed totals" "8 2 1 5" \
+  "$(jq -r '.code_changed | "\(.comments) \(.changed) \(.unchanged) \(.unknown)"' "$DEFAULT_OUT/summary.json")"
+eq "code_changed rate is changed over changed plus unchanged" \
+  "true" "$(jq '.code_changed.rate == (2 / 3)' "$DEFAULT_OUT/summary.json")"
+eq "code_changed counts each unknown reason" \
+  '{"changed-before-comment":1,"file-level-comment":1,"outdating-push-unknown":1,"pr-open":1,"pr-unavailable":1}' \
+  "$(jq -c -S '.code_changed.unknown_reasons' "$DEFAULT_OUT/summary.json")"
+eq "code_changed by severity" "1 1 0 0 1" \
+  "$(jq -r '.code_changed.by_severity.HIGH | "\(.comments) \(.changed) \(.unchanged) \(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
+eq "code_changed crosses rejected replies with code changes" "1 1 0 0 1" \
+  "$(jq -r '.code_changed.by_label.rejected | "\(.comments) \(.changed) \(.unchanged) \(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
+eq "code_changed crosses accepted replies with code changes" "3 1 1 1 0.5" \
+  "$(jq -r '.code_changed.by_label.accepted | "\(.comments) \(.changed) \(.unchanged) \(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
+eq "code_changed rate is null with nothing decided" "2 null" \
+  "$(jq -r '.code_changed.by_label.unanswered | "\(.unknown) \(.rate)"' "$DEFAULT_OUT/summary.json")"
+if grep -Fq 'Change rate: 0.6666666666666666 (2/3)' "$DEFAULT_OUT/summary.md" \
+  && grep -Fq '| rejected | 1 | 1 | 0 | 0 | 1 |' "$DEFAULT_OUT/summary.md" \
+  && grep -Fq '| HIGH | 1 | 1 | 0 | 0 | 1 |' "$DEFAULT_OUT/summary.md" \
+  && grep -Fq '| pr-unavailable | 1 |' "$DEFAULT_OUT/summary.md"; then
+  ok "summary markdown shows code_changed tables"
+else
+  fail "summary markdown shows code_changed tables"
 fi
 
 FENCED_OUT="$TMP/fenced"

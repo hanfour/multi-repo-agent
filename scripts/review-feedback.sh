@@ -45,6 +45,19 @@ _extract_json_array() {
   ' "$source" > "$destination"
 }
 
+_read_pr_facts() {
+  local pr="$1" needs_commits="$2" commits_json="null"
+  local pr_file="$tmp_dir/pr-${pr}.json" commits_file="$tmp_dir/pr-${pr}-commits.json"
+  gh api "repos/${repo}/pulls/${pr}" > "$pr_file" 2> "$tmp_dir/gh-pr.err" || return 1
+  if [[ "$needs_commits" == true ]]; then
+    gh api --paginate "repos/${repo}/pulls/${pr}/commits?per_page=100" \
+      > "$commits_file" 2> "$tmp_dir/gh-pr.err" || return 1
+    commits_json="$(jq -cs 'add // [] | map({sha, date: .commit.committer.date})' "$commits_file")" || return 1
+  fi
+  jq -c --arg pr "$pr" --argjson commits "$commits_json" \
+    '{key: $pr, value: {state, commits: $commits}}' "$pr_file"
+}
+
 repo=""
 bot_login=""
 since=""
@@ -163,7 +176,20 @@ if ! jq --arg repo "$repo" --arg bot "$bot_login" --arg until "$until" '
                 body: (.body // ""),
                 created_at: (.created_at // null)
               }
-          ]
+          ],
+          # GitHub marks a comment outdated by nulling `line` once a later push
+          # rewrites or deletes that line; `position` stays non-null, so it
+          # cannot tell. An outdated comment keeps `commit_id` on the last
+          # commit the line survived. A file-level comment reports a
+          # placeholder line 1, so only `subject_type` identifies it.
+          anchor: {
+            kind: (if $comment.subject_type == "file"
+                      or ($comment.line == null and $comment.original_line == null) then "file"
+                   elif $comment.line != null then "current"
+                   else "outdated"
+                   end),
+            commit_id: ($comment.commit_id // null)
+          }
         }
     ]
 ' "$tmp_dir/all-comments.json" > "$tmp_dir/base-comments.json"; then
@@ -286,16 +312,44 @@ PROMPT
   fi
 fi
 
+: > "$tmp_dir/pr-facts.jsonl"
+while IFS=$'\t' read -r pr needs_commits; do
+  if ! _read_pr_facts "$pr" "$needs_commits" >> "$tmp_dir/pr-facts.jsonl"; then
+    printf 'Warning: could not read pull request #%s (%s); its comments get code_changed null\n' \
+      "$pr" "$(tail -n 1 "$tmp_dir/gh-pr.err")" >&2
+  fi
+done < <(jq -r '
+  [.[] | select(.pr != null)]
+  | group_by(.pr)[]
+  | "\(.[0].pr)\t\(any(.[]; .anchor.kind == "outdated"))"
+' "$tmp_dir/base-comments.json")
+
 decisions="$(jq -s 'reduce .[] as $decision ({}; .[($decision.comment_id | tostring)] = {label: $decision.label, label_reason: $decision.label_reason})' \
   "$tmp_dir/decisions.jsonl")"
-if ! jq --argjson decisions "$decisions" '
-  .[]
-  | . as $comment
-  | if ($comment.human_replies | length) == 0 then
-      $comment + {label: "unanswered", label_reason: "no-human-reply"}
+if ! jq --argjson decisions "$decisions" --slurpfile pr_facts "$tmp_dir/pr-facts.jsonl" '
+  def verdict($changed; $reason): {code_changed: $changed, code_changed_reason: $reason};
+  def code_change($anchor; $pr; $created_at):
+    if $anchor.kind == "file" then verdict(null; "file-level-comment")
+    elif $pr == null then verdict(null; "pr-unavailable")
+    elif $anchor.kind == "current" then
+      if $pr.state == "open" then verdict(null; "pr-open") else verdict(false; "line-unchanged") end
     else
-      $comment + ($decisions[($comment.comment_id | tostring)] // {label: "other", label_reason: "classifier-failed"})
-    end
+      ([$pr.commits[].sha] | index($anchor.commit_id)) as $at
+      | if $at == null or $at + 1 >= ($pr.commits | length) then verdict(null; "outdating-push-unknown")
+        elif $pr.commits[$at + 1].date < $created_at then verdict(null; "changed-before-comment")
+        else verdict(true; "line-outdated")
+        end
+    end;
+  ($pr_facts | from_entries) as $prs
+  | .[]
+  | . as $comment
+  | ($comment | del(.anchor)) as $record
+  | (if ($comment.human_replies | length) == 0 then
+       $record + {label: "unanswered", label_reason: "no-human-reply"}
+     else
+       $record + ($decisions[($comment.comment_id | tostring)] // {label: "other", label_reason: "classifier-failed"})
+     end)
+    + code_change($comment.anchor; $prs[($comment.pr | tostring)]; $comment.created_at)
 ' "$tmp_dir/base-comments.json" > "$tmp_dir/final-comments.jsonl"; then
   echo "Could not assemble labeled review comments" >&2
   exit 1
@@ -323,6 +377,16 @@ if ! jq -s --arg repo "$repo" --argjson classifier_failed "$classifier_failed_co
         value: (if ($accepted + $rejected) == 0 then null else $accepted / ($accepted + $rejected) end)
       };
   def metrics($items): {counts: counts($items), precision: precision($items)};
+  def change_counts($items):
+    ([$items[] | select(.code_changed == true)] | length) as $changed
+    | ([$items[] | select(.code_changed == false)] | length) as $unchanged
+    | {
+        comments: ($items | length),
+        changed: $changed,
+        unchanged: $unchanged,
+        unknown: (($items | length) - $changed - $unchanged),
+        rate: (if ($changed + $unchanged) == 0 then null else $changed / ($changed + $unchanged) end)
+      };
   . as $comments
   | {
       repo: $repo,
@@ -346,7 +410,15 @@ if ! jq -s --arg repo "$repo" --argjson classifier_failed "$classifier_failed_co
             url: .html_url,
             label: .label
           }
-      ]
+      ],
+      code_changed: (change_counts($comments) + {
+        unknown_reasons: (reduce ($comments[] | select(.code_changed == null) | .code_changed_reason) as $reason
+          ({}; .[$reason] += 1)),
+        by_severity: (reduce ["CRITICAL", "HIGH", "MEDIUM", "LOW", "unknown"][] as $severity
+          ({}; .[$severity] = change_counts([$comments[] | select(.severity == $severity)]))),
+        by_label: (reduce ["accepted", "rejected", "disputed-scope", "other", "unanswered"][] as $label
+          ({}; .[$label] = change_counts([$comments[] | select(.label == $label)])))
+      })
     }
 ' "$tmp_dir/final-comments.jsonl" > "$out_dir/summary.json"; then
   echo "Could not write ${out_dir}/summary.json" >&2
@@ -373,8 +445,27 @@ fi
     jq -r '.rejected_comments[] | "- PR #\(.pr // "unknown"), \(.path // "unknown"):\(.line // "?") (\(.severity)); \(.label); \(.url // "")\n  Bot: \(.bot_body_preview | tojson)\n  Reply: \(.human_reply_preview | tojson)\n  Reason: \(.reason | tojson)"' \
       "$out_dir/summary.json"
   fi
+  printf '\n'
+  jq -r '
+    def table($title; $groups):
+      "| \($title) | Comments | Changed | Unchanged | Unknown | Rate |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |",
+      ($groups | to_entries[]
+        | "| \(.key) | \(.value.comments) | \(.value.changed) | \(.value.unchanged) | \(.value.unknown) | \(.value.rate // "n/a") |"),
+      "";
+    .code_changed
+    | "## Code changed after the comment", "",
+      "Changed: \(.changed), unchanged: \(.unchanged), unknown: \(.unknown)", "",
+      "Change rate: \(.rate // "n/a") (\(.changed)/\(.changed + .unchanged))", "",
+      "| Unknown reason | Count |", "| --- | ---: |",
+      (.unknown_reasons | to_entries[] | "| \(.key) | \(.value) |"), "",
+      table("Severity"; .by_severity),
+      table("Reply label"; .by_label)
+  ' "$out_dir/summary.json"
 } > "$out_dir/summary.md"
 
 printf 'Wrote review feedback for %s to %s\n' "$repo" "$out_dir"
 printf 'classified: %s, classifier-failed: %s\n' \
   "$classified_count" "$classifier_failed_count" >&2
+jq -r '.code_changed | "code_changed: changed \(.changed), unchanged \(.unchanged), unknown \(.unknown)"' \
+  "$out_dir/summary.json" >&2

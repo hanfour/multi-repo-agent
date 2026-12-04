@@ -21,6 +21,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   asked, it falls back to "a local commit is newer than `meta.json`" and says
   so in `freshnessBasis`. A PKB built from a feature-branch checkout is always
   `stale`. The command exits 0 whenever it can name a state.
+- **`scripts/review-feedback.sh` records whether each commented line changed
+  after the comment.** Reply-based precision only sees comments an engineer
+  answered, and most bot comments get no reply. Each comment now carries
+  `code_changed` (`true`, `false` or `null`) with a `code_changed_reason`, and
+  `summary.json` gains a `code_changed` block: counts, `rate` (changed over
+  changed plus unchanged), the reasons behind each `null`, and the same counts
+  by severity and by reply label. GitHub nulls a review comment's `line` once a
+  later push rewrites or deletes that line; `position` stays non-null and a
+  file-level comment reports a placeholder line 1, so neither can tell. A
+  changed line counts only when the first commit after the last one the line
+  survived was made after the comment. File-level comments, intact lines on
+  open PRs, history rewritten by a force push, and PRs that cannot be read stay
+  `null`. A fix that adds code beside the commented line, or in another file,
+  reads as unchanged, so the rate is a lower bound on acted-on comments.
+  `--until YYYY-MM-DD` keeps only bot comments created before that date, so two
+  periods can be compared. Existing fields and sections are unchanged.
 
 ### Fixed
 - **Review findings no longer disappear into claude's own `ReportFindings`
