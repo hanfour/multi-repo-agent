@@ -78,6 +78,24 @@ if [[ "$out" != *"api <- frontend (API)"* || "$out" != *"api -> mysql (infra)"* 
   echo "FAIL: 'mra deps' should list every project's edges, got: $out"; errors=$((errors+1))
 fi
 
+# A name that is not in the graph is an error that names it. A project that is
+# in the graph with no dependencies at all is a success.
+rc=0
+out=$(MRA_WORKSPACE="$TEST_DIR" bash "$SCRIPT_DIR/bin/mra.sh" deps nosuchproject 2>&1) || rc=$?
+if [[ $rc -eq 0 ]]; then
+  echo "FAIL: 'mra deps nosuchproject' exited 0: $out"; errors=$((errors+1))
+fi
+if [[ "$out" != *"nosuchproject"* || "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" != 1 ]]; then
+  echo "FAIL: 'mra deps nosuchproject' should print one line naming the project, got: $out"; errors=$((errors+1))
+fi
+mkdir -p "$TEST_DIR/lone/.collab"
+echo '{"projects":{"solo":{"deps":{},"consumedBy":[]}}}' > "$TEST_DIR/lone/.collab/dep-graph.json"
+rc=0
+out=$(MRA_WORKSPACE="$TEST_DIR/lone" bash "$SCRIPT_DIR/bin/mra.sh" deps solo 2>&1) || rc=$?
+if [[ $rc -ne 0 ]]; then
+  echo "FAIL: 'mra deps solo' (no dependencies) exited $rc: $out"; errors=$((errors+1))
+fi
+
 mkdir -p "$TEST_DIR/order/.collab"
 echo '{"projects":{"aaa":{"deps":{},"consumedBy":[]},"bbb":{"deps":{"infra":["mysql"]},"consumedBy":[]}}}' \
   > "$TEST_DIR/order/.collab/dep-graph.json"

@@ -135,10 +135,29 @@ rm -rf "$tmp_ws4"
 DOCTOR_TMP=$(mktemp -d)
 trap 'rm -rf "$DOCTOR_TMP"' EXIT
 mkdir -p "$DOCTOR_TMP/bin" "$DOCTOR_TMP/home"
-for tool in docker gh yq; do
+for tool in gh yq; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$DOCTOR_TMP/bin/$tool"
   chmod +x "$DOCTOR_TMP/bin/$tool"
 done
+# STUB_DOCKER_PS: container names `docker ps` lists. STUB_DOCKER_BG: a file to
+# record the pid of a process each call leaves running, as a daemon would.
+cat > "$DOCTOR_TMP/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+case "${1:-}" in
+  ps)   printf '%s\n' ${STUB_DOCKER_PS:-} ;;
+  exec) echo "one_table" ;;
+esac
+if [[ -n "${STUB_DOCKER_BG:-}" ]]; then
+  sleep 60 &
+  echo $! >> "$STUB_DOCKER_BG"
+fi
+exit 0
+STUB
+chmod +x "$DOCTOR_TMP/bin/docker"
+
+check() {
+  if [[ "$2" == "$3" ]]; then echo "PASS: $1"; else echo "FAIL: $1 (expected [$2] got [$3])"; errors=$((errors+1)); fi
+}
 
 # make_workspace <dir> <project>: one project in the graph, no directory yet.
 make_workspace() {
@@ -252,6 +271,64 @@ if (PATH="$DOCTOR_TMP/bin:$PATH" HOME="$DOCTOR_TMP/home" run_doctor "$DOCTOR_TMP
   echo "PASS: run_doctor returns 0 when every check passes"
 else
   echo "FAIL: run_doctor returned non-zero with no failed check"; errors=$((errors+1))
+fi
+
+# A URL in the report shows where, never the credentials: the report is read by
+# whoever ran doctor, by logs, and by a model through the MCP server.
+check "display url keeps scheme, host and path" \
+  "https://dumps.example.com/a/b.sql.gz" "$(_doctor_display_url "https://dumps.example.com/a/b.sql.gz")"
+check "display url drops userinfo" \
+  "https://dumps.example.com/a/b.sql.gz" "$(_doctor_display_url "https://alice:s3cret@dumps.example.com/a/b.sql.gz")"
+check "display url drops the query and says so" \
+  "https://dumps.example.com:8443/b.sql (query hidden)" "$(_doctor_display_url "https://dumps.example.com:8443/b.sql?X-Amz-Signature=abc&x=1")"
+check "display url drops a fragment" \
+  "https://dumps.example.com/b.sql" "$(_doctor_display_url "https://dumps.example.com/b.sql#token=abc")"
+check "display url with no path" \
+  "http://dumps.example.com (query hidden)" "$(_doctor_display_url "http://tok@dumps.example.com?sig=abc")"
+check "display url whose password holds a slash" \
+  "https://dumps.example.com/b.sql" "$(_doctor_display_url "https://alice:s3/cret@dumps.example.com/b.sql")"
+check "display url keeps an @ that belongs to the path" \
+  "https://registry.example.com/@scope/pkg" "$(_doctor_display_url "https://registry.example.com/@scope/pkg")"
+
+make_workspace "$DOCTOR_TMP/urls" api
+mkdir -p "$DOCTOR_TMP/urls/api" "$DOCTOR_TMP/urls/.collab/contracts"
+cat > "$DOCTOR_TMP/urls/.collab/db.json" <<'JSON'
+{"databases":{
+  "main":{"engine":"mysql","schemas":{"app":{"source":"https://dumpuser:dumpPASS1@dumps.example.com/app.sql.gz?X-Amz-Signature=SIGSECRET2"}}},
+  "legacy":{"engine":"mysql","schemas":{},"source":"https://dumps.example.com/legacy.sql?token=TOKSECRET3"}
+}}
+JSON
+echo '[{"name":"billing","url":"https://subuser:subPASS4@contracts.example.com/billing.json?access_token=TOKSECRET5"}]' \
+  > "$DOCTOR_TMP/urls/.collab/contracts/subscriptions.json"
+run_mra_doctor "$DOCTOR_TMP/urls" STUB_DOCKER_PS="mra-db-main mra-db-legacy"
+expect_stdout "a schema dump URL is shown without credentials" \
+  "main/app: source is a URL (https://dumps.example.com/app.sql.gz (query hidden))"
+expect_stdout "a database dump URL is shown without credentials" \
+  "legacy: source is a URL (https://dumps.example.com/legacy.sql (query hidden))"
+expect_stdout "a subscription URL is shown without credentials" \
+  "  - https://contracts.example.com/billing.json (query hidden)"
+if grep -qE 'dumpuser|dumpPASS1|SIGSECRET2|TOKSECRET3|subuser|subPASS4|TOKSECRET5' "$DOCTOR_TMP/out" "$DOCTOR_TMP/err"; then
+  echo "FAIL: doctor printed a credential from a URL"
+  grep -hE 'dumpuser|dumpPASS1|SIGSECRET2|TOKSECRET3|subuser|subPASS4|TOKSECRET5' "$DOCTOR_TMP/out" "$DOCTOR_TMP/err" | sed 's/^/    /'
+  errors=$((errors+1))
+else
+  echo "PASS: no URL credential in doctor's output"
+fi
+
+# Capturing the report must not wait for a process a check left running: only
+# doctor's own functions may hold the report's descriptor.
+: > "$DOCTOR_TMP/bg-pids"
+started=$SECONDS
+captured=$(PATH="$DOCTOR_TMP/bin:$PATH" HOME="$DOCTOR_TMP/home" STUB_DOCKER_BG="$DOCTOR_TMP/bg-pids" \
+  run_doctor "$DOCTOR_TMP/healthy" "" 2>/dev/null) || true
+elapsed=$((SECONDS - started))
+while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$DOCTOR_TMP/bg-pids"
+if [[ ! -s "$DOCTOR_TMP/bg-pids" ]]; then
+  echo "FAIL: the docker stub left no background process, so this proves nothing"; errors=$((errors+1))
+elif (( elapsed < 20 )) && [[ "$captured" == *"=== Summary ==="* ]]; then
+  echo "PASS: a captured run_doctor does not wait for a background process (${elapsed}s)"
+else
+  echo "FAIL: a captured run_doctor waited ${elapsed}s for a background process"; errors=$((errors+1))
 fi
 
 # The dashboard's [d] key runs doctor and then waits for a key. A failed check
