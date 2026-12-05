@@ -106,8 +106,23 @@ _review_protocol_event() {
 #
 # The order matters: a size or account error can mention a 4xx/5xx status that
 # the transient matcher would otherwise claim.
+#
+# Failures of the request itself come first: they name mra's own refusals, which
+# no retry changes, and their text could otherwise match a provider pattern.
 _review_protocol_failure() {
-  local err_file="$1" provider_output_valid="$2" line
+  local err_file="$1" provider_output_valid="$2" analysis_rc="${3:-0}" line
+  line=$(grep -aE '\[project-path\] ' "$err_file" 2>/dev/null | tail -1)
+  if [[ -n "$line" ]]; then
+    jq -cn --arg m "$line" '{code:"project_unresolved",retryable:false,message:$m}'; return
+  fi
+  line=$(grep -aE 'review: invalid range/ref' "$err_file" 2>/dev/null | tail -1)
+  if [[ -n "$line" ]]; then
+    jq -cn --arg m "$line" '{code:"invalid_range",retryable:false,message:$m}'; return
+  fi
+  line=$(grep -aE 'requires an owner-controlled ~/\.codex/auth\.json' "$err_file" 2>/dev/null | tail -1)
+  if [[ -n "$line" ]]; then
+    jq -cn --arg m "$line" '{code:"provider_auth_missing",retryable:false,message:$m}'; return
+  fi
   line=$(grep -aiE 'input exceeds the maximum length|context.?length.?exceeded|maximum context length|prompt is too long' "$err_file" 2>/dev/null | tail -1)
   if [[ -n "$line" ]]; then
     jq -cn --arg m "$line" '{code:"input_too_large",retryable:false,message:$m}'; return
@@ -119,6 +134,9 @@ _review_protocol_failure() {
   line=$(grep -aiE 'overloaded|rate.?limit|internal server|service unavailable|unexpected status 5[0-9][0-9]|tim(e|ed).?out|connection (reset|refused|closed|error)|econnreset|temporarily' "$err_file" 2>/dev/null | tail -1)
   if [[ -n "$line" ]]; then
     jq -cn --arg m "$line" '{code:"provider_unavailable",retryable:true,message:$m}'; return
+  fi
+  if [[ "$analysis_rc" -ne 0 ]]; then
+    jq -cn --arg rc "$analysis_rc" '{code:"analysis_incomplete",retryable:true,message:("analysis command exited with status " + $rc)}'; return
   fi
   if [[ "$provider_output_valid" != "1" ]]; then
     jq -cn '{code:"invalid_output",retryable:true,message:"provider output was not a valid structured review"}'; return
@@ -146,6 +164,16 @@ review_protocol_review() {
     : > "$events_file"; chmod 600 "$events_file"
   fi
   _review_protocol_event "$events_file" "$request_id" "analysis" "started"
+  # Nothing to review is a fact about the request, not a provider hiccup: the
+  # model is never called and a retry gets the same empty range. A git error is
+  # not an empty range; the review below reports it.
+  if git -C "$checkout" diff --quiet "$base...$head" -- 2>/dev/null; then
+    rm -f "$raw_file"
+    _review_protocol_emit "$request_file" "$result_file" "$events_file" "$request_id" "$head" "$base" "$provider" \
+      failed inconclusive "$(review_incomplete_json empty_diff "no changes between ${base:0:12} and ${head:0:12}; nothing to review")" \
+      "$(jq -cn --arg m "no changes in $base...$head; nothing to review" '{category:"request",code:"empty_diff",retryable:false,message:$m}')"
+    return
+  fi
   unset GH_TOKEN GITHUB_TOKEN
   local supplied_context
   supplied_context=$(jq -r '
@@ -163,17 +191,18 @@ review_protocol_review() {
 
   # stderr still streams to our caller as before; a copy is kept so a failure
   # can be named instead of reported as a generic incomplete analysis.
-  local err_file analysis_rc
+  # A failed review_project must reach the artifact below: as a plain pipeline
+  # under bin/mra.sh's `set -e` it ended this command with no result file.
+  local err_file analysis_rc=0
   err_file=$(mktemp "${TMPDIR:-/tmp}/mra-review-stderr.XXXXXX") || { rm -f "$raw_file"; return 1; }
   MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
       MRA_REVIEW_POST_MODE=none MRA_REVIEW_RESULT_FILE="$raw_file" \
       MRA_REVIEW_SUPPLIED_CONTEXT="$supplied_context" \
       MRA_REVIEW_SUPPLIED_DISCUSSION="$supplied_discussion" \
       review_project "$workspace" "$project" --provider "$provider" --strategy standard --range "$base...$head" \
-      2>&1 >/dev/null | tee "$err_file" >&2
-  analysis_rc=${PIPESTATUS[0]}
+      2>&1 >/dev/null | tee "$err_file" >&2 || analysis_rc=${PIPESTATUS[0]}
   if [[ "$analysis_rc" -ne 0 ]]; then
-    jq -cn '{status:"COMMENT",summary:"analysis command failed",comments:[],outcome:"incomplete",incompleteReason:"provider_failed"}' > "$raw_file"
+    review_incomplete_json provider_failed "analysis command failed (exit $analysis_rc)" > "$raw_file"
   fi
   raw=$(cat "$raw_file" 2>/dev/null || printf '{}')
   local blocker_count
@@ -195,10 +224,20 @@ review_protocol_review() {
       || raw='{"status":"COMMENT","summary":"provider output failed strict validation","comments":[],"outcome":"incomplete","incompleteReason":"invalid_output"}'
   fi
   local failure='null'
-  [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid")
-  rm -f "$err_file"
+  [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid" "$analysis_rc")
+  rm -f "$err_file" "$raw_file"
+  _review_protocol_emit "$request_file" "$result_file" "$events_file" "$request_id" "$head" "$base" "$provider" \
+    "$analysis_status" "$verdict" "$raw" "$failure"
+}
+
+# Signs and writes the result artifact, then closes the event stream. Returns 0
+# only for a complete analysis. A failure object may set its own category; the
+# default is the provider's analysis.
+_review_protocol_emit() {
+  local request_file="$1" result_file="$2" events_file="$3" request_id="$4" head="$5" base="$6"
+  local provider="$7" analysis_status="$8" verdict="$9" raw="${10}" failure="${11}"
+  local request_hash result artifact_hash
   request_hash=$(_review_protocol_hash_file "$request_file")
-  local result artifact_hash
   result=$(jq -cn \
     --arg requestId "$request_id" --arg requestSha256 "$request_hash" \
     --arg headSha "$head" --arg baseSha "$base" --arg provider "$provider" \
@@ -215,11 +254,7 @@ review_protocol_review() {
     }')
   artifact_hash=$(_review_protocol_hash_text "$result")
   result=$(jq -c --arg digest "$artifact_hash" '. + {artifactSha256:$digest}' <<<"$result")
-  if ! _review_protocol_write_atomic "$result_file" "$result"; then
-    rm -f "$raw_file"
-    return 1
-  fi
+  _review_protocol_write_atomic "$result_file" "$result" || return 1
   _review_protocol_event "$events_file" "$request_id" "analysis" "$analysis_status"
-  rm -f "$raw_file"
   [[ "$analysis_status" == "complete" ]]
 }

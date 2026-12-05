@@ -113,6 +113,83 @@ expect_error unavailable provider_unavailable true
 run_with_codex garbage 'echo "I reviewed it and it looks fine."; echo "tokens used" >&2; echo "257,110" >&2'
 expect_error garbage invalid_output true
 
+# --- Deterministic failures say a retry cannot help -------------------------
+# The caller stops retrying only on retryable:false. These used to arrive as
+# invalid_output, retryable, because the provider never ran and its empty
+# output failed validation.
+expect_failure() {
+  local name="$1" status="$2" code="$3" retryable="$4" got
+  got=$(jq -c '[.analysis.status, .errors[0].code, .errors[0].retryable]' "$TMP/result-$name.json" 2>/dev/null || echo missing)
+  [[ "$got" == "[\"$status\",\"$code\",$retryable]" ]] && pass "$name -> $code (retryable=$retryable)" || fail "$name: expected $status/$code/$retryable, got $got"
+}
+cat > "$TMP/bin/codex-marker" <<STUB
+#!/usr/bin/env bash
+: > "$TMP/codex-was-called"
+cat <<'OUT'
+{"status":"APPROVED","summary":"reviewed nothing","comments":[]}
+===MRA-REVIEW-COMPLETE: APPROVED===
+OUT
+STUB
+chmod +x "$TMP/bin/codex-marker"
+run_request() {
+  local name="$1" request="$2" home="${3:-$TMP/home}"
+  rm -f "$TMP/codex-was-called"
+  env HOME="$home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CLAUDE_RETRY_DELAY=0 MRA_CODEX_MAX_RETRIES=0 \
+    MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-marker" \
+    "$ROOT/bin/mra.sh" integration review --request "$request" --result "$TMP/result-$name.json" \
+    --events "$TMP/events-$name.jsonl" >/dev/null 2>"$TMP/stderr-$name" || true
+}
+
+jq --arg sha "$head" '.subject.baseSha=$sha' "$TMP/request.json" > "$TMP/empty-diff.json"
+run_request empty-diff "$TMP/empty-diff.json"
+expect_failure empty-diff failed empty_diff false
+[[ ! -e "$TMP/codex-was-called" ]] && pass "empty diff never reaches the model" || fail "empty diff reached the model"
+[[ "$(jq -r '.analysis.verdict' "$TMP/result-empty-diff.json")" == inconclusive ]] && pass "empty diff verdict is inconclusive" \
+  || fail "empty diff verdict: $(jq -c .analysis "$TMP/result-empty-diff.json")"
+[[ "$(jq -r '.errors[0].message' "$TMP/result-empty-diff.json")" == *"$head"* ]] && pass "empty diff message names the range" \
+  || fail "empty diff message: $(jq -r '.errors[0].message' "$TMP/result-empty-diff.json")"
+[[ "$(tail -1 "$TMP/events-empty-diff.jsonl" | jq -r .status)" == failed ]] && pass "empty diff closes its event stream" \
+  || fail "empty diff events: $(cat "$TMP/events-empty-diff.jsonl")"
+
+mkdir -p "$TMP/nokey-home/.codex"
+printf '{"auth_mode":"api_key"}\n' > "$TMP/nokey-home/.codex/auth.json"
+run_request missing-auth "$TMP/request.json" "$TMP/nokey-home"
+expect_failure missing-auth partial provider_auth_missing false
+[[ "$(jq -r '.errors[0].message' "$TMP/result-missing-auth.json")" == *auth.json* ]] && pass "missing auth message names auth.json" \
+  || fail "missing auth message: $(jq -r '.errors[0].message' "$TMP/result-missing-auth.json")"
+
+# A checkout that resolves outside its workspace is refused by the review itself.
+mkdir -p "$TMP/linked"
+ln -s "$TMP/work/project" "$TMP/linked/project"
+jq --arg c "$TMP/linked/project" '.subject.checkout=$c' "$TMP/request.json" > "$TMP/escape.json"
+run_request project-escape "$TMP/escape.json"
+expect_failure project-escape partial project_unresolved false
+[[ ! -e "$TMP/codex-was-called" ]] && pass "unresolvable project never reaches the model" || fail "unresolvable project reached the model"
+[[ "$(jq -r '.summary' "$TMP/result-project-escape.json")" == *"analysis command failed"* ]] \
+  && pass "a failed analysis command is reported as such, not as invalid output" \
+  || fail "summary: $(jq -r '.summary' "$TMP/result-project-escape.json")"
+
+# The classifier itself, for the cases no request can reach end to end.
+classify() {
+  local err="$1" valid="$2" rc="$3"
+  printf '%s\n' "$err" > "$TMP/classify.err"
+  (
+    for lib in colors review-protocol; do
+      # shellcheck source=/dev/null
+      source "$ROOT/lib/$lib.sh"
+    done
+    _review_protocol_failure "$TMP/classify.err" "$valid" "$rc" | jq -c '[.code, .retryable]'
+  )
+}
+[[ "$(classify "[review] review: invalid range/ref 'a...b'" 0 1)" == '["invalid_range",false]' ]] \
+  && pass "invalid range -> invalid_range (retryable=false)" || fail "invalid range: $(classify "[review] review: invalid range/ref 'a...b'" 0 1)"
+[[ "$(classify "[project-path] project directory does not exist: x" 0 1)" == '["project_unresolved",false]' ]] \
+  && pass "missing project directory -> project_unresolved (retryable=false)" || fail "missing project: $(classify "[project-path] project directory does not exist: x" 0 1)"
+[[ "$(classify "something nobody anticipated" 0 3)" == '["analysis_incomplete",true]' ]] \
+  && pass "an unrecognised failed command stays retryable" || fail "unrecognised rc: $(classify "something nobody anticipated" 0 3)"
+[[ "$(classify "" 0 0)" == '["invalid_output",true]' ]] \
+  && pass "invalid output from a command that succeeded stays invalid_output" || fail "invalid output: $(classify "" 0 0)"
+
 # The blocker ledger decides, not the model's label: a HIGH finding blocks even
 # under "APPROVED", the same rule that already keeps CHANGES_REQUESTED:0 a pass.
 run_with_codex approved-with-blocker 'cat <<OUT
