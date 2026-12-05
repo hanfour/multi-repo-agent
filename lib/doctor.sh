@@ -8,6 +8,35 @@
 # run_doctor is the report itself: it puts everything those functions say, and
 # its own lines, on stdout, and returns 1 when any check is an error.
 
+# _doctor_display_url <url>
+# The URL as the report may show it: scheme, host and path. Userinfo, the query
+# string and the fragment are where credentials travel (user:pass@, ?token=,
+# a pre-signed query), and the report is read by logs and by a model through
+# the MCP server, so they never reach it. A dropped query is announced.
+_doctor_display_url() {
+  local url="$1" scheme rest hidden="" authority path=""
+  scheme="${url%%://*}"
+  rest="${url#*://}"
+  rest="${rest%%#*}"
+  if [[ "$rest" == *\?* ]]; then
+    rest="${rest%%\?*}"
+    hidden=" (query hidden)"
+  fi
+  authority="${rest%%/*}"
+  [[ "$rest" == */* ]] && path="/${rest#*/}"
+  if [[ "$authority" == *@* ]]; then
+    authority="${authority##*@}"
+  elif [[ "$path" == *@* && "$authority" =~ :.*[^0-9] ]]; then
+    # "user:pa/ss@host/x": an unencoded slash in the password. What follows
+    # the colon is not a port, so everything up to the last @ is userinfo.
+    rest="${rest##*@}"
+    authority="${rest%%/*}"
+    path=""
+    [[ "$rest" == */* ]] && path="/${rest#*/}"
+  fi
+  printf '%s://%s%s%s\n' "$scheme" "$authority" "$path" "$hidden"
+}
+
 # ---------------------------------------------------------------------------
 # Level 1: Basic checks (preflight + docker daemon)
 # ---------------------------------------------------------------------------
@@ -207,7 +236,7 @@ doctor_databases() {
         # --- Dump file exists for this schema? ---
         if [[ -n "$schema_source" && "$schema_source" != "null" ]]; then
           if [[ "$schema_source" == http://* || "$schema_source" == https://* ]]; then
-            log_info "$db_name/$schema_name: source is a URL ($schema_source)" "check" >&2
+            log_info "$db_name/$schema_name: source is a URL ($(_doctor_display_url "$schema_source"))" "check" >&2
             ((pass++))
           else
             local resolved_source
@@ -258,7 +287,7 @@ doctor_databases() {
       # --- Dump file exists? ---
       if [[ -n "$source" && "$source" != "null" ]]; then
         if [[ "$source" == http://* || "$source" == https://* ]]; then
-          log_info "$db_name: source is a URL ($source)" "check" >&2
+          log_info "$db_name: source is a URL ($(_doctor_display_url "$source"))" "check" >&2
           ((pass++))
         else
           local resolved_source
@@ -479,7 +508,11 @@ doctor_security() {
     remote_subs=$(jq -r '[.[] | select(.url | startswith("http"))] | length' "$subs_file" 2>/dev/null || echo 0)
     if [[ "$remote_subs" -gt 0 ]]; then
       log_warn "federation subscriptions: $remote_subs remote URL(s); verify each is intentional (TM-008)" "security" >&2
-      jq -r '.[] | select(.url | startswith("http")) | "  - " + .url' "$subs_file" 2>/dev/null >&2 || true
+      local sub_url
+      while IFS= read -r sub_url; do
+        [[ -z "$sub_url" ]] && continue
+        printf '  - %s\n' "$(_doctor_display_url "$sub_url")" >&2
+      done < <(jq -r '.[] | select(.url | startswith("http")) | .url' "$subs_file" 2>/dev/null)
       ((warn++)) || true
     fi
   fi
@@ -594,10 +627,18 @@ _doctor_check_prd_allowlist() {
 }
 
 run_doctor() {
-  # fd 3 is the caller's stdout: the level functions report on stderr because
-  # their stdout is the captured counts, and `2>&3` puts that report back on
-  # stdout. `2>&1` does the same for lines written here.
-  _run_doctor_report "$@" 3>&1 2>&1
+  _run_doctor_report "$@" 2>&1
+}
+
+# _doctor_level <function> [args...]: print the level's counts.
+# The level functions report on stderr because their stdout is the counts the
+# caller captures. fd 3 is the stdout of whoever called this, and `2>&3` puts
+# the report there. `3>&-` then closes it for the function, and callers open
+# it only around the capture (`{ ...; } 3>&1`), so no command a check starts
+# inherits it: a process left running would otherwise hold a captured report
+# open and `$(run_doctor ...)` would wait for it.
+_doctor_level() {
+  "$@" 2>&3 3>&-
 }
 
 _run_doctor_report() {
@@ -608,7 +649,7 @@ _run_doctor_report() {
 
   # Level 1: Basic
   local basic_result
-  basic_result=$(doctor_basic 2>&3)
+  { basic_result=$(_doctor_level doctor_basic); } 3>&1
   local basic_pass basic_fail
   basic_pass=$(echo "$basic_result" | awk '{print $1}')
   basic_fail=$(echo "$basic_result" | awk '{print $2}')
@@ -627,7 +668,7 @@ _run_doctor_report() {
 
   # Level 2: Databases
   local db_result
-  db_result=$(doctor_databases "$workspace" 2>&3)
+  { db_result=$(_doctor_level doctor_databases "$workspace"); } 3>&1
   local db_pass db_fail db_warn
   db_pass=$(echo "$db_result" | awk '{print $1}')
   db_fail=$(echo "$db_result" | awk '{print $2}')
@@ -638,7 +679,7 @@ _run_doctor_report() {
 
   # Level 3: Projects
   local proj_result
-  proj_result=$(doctor_projects "$workspace" "$filter_project" 2>&3)
+  { proj_result=$(_doctor_level doctor_projects "$workspace" "$filter_project"); } 3>&1
   local proj_pass proj_fail proj_warn
   proj_pass=$(echo "$proj_result" | awk '{print $1}')
   proj_fail=$(echo "$proj_result" | awk '{print $2}')
@@ -649,7 +690,7 @@ _run_doctor_report() {
 
   # Level 4: Security audit (TM detection ideas)
   local sec_result
-  sec_result=$(doctor_security "$workspace" 2>&3)
+  { sec_result=$(_doctor_level doctor_security "$workspace"); } 3>&1
   local sec_pass sec_fail sec_warn
   sec_pass=$(echo "$sec_result" | awk '{print $1}')
   sec_fail=$(echo "$sec_result" | awk '{print $2}')
