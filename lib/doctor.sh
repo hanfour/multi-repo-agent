@@ -8,33 +8,29 @@
 # run_doctor is the report itself: it puts everything those functions say, and
 # its own lines, on stdout, and returns 1 when any check is an error.
 
-# _doctor_display_url <url>
-# The URL as the report may show it: scheme, host and path. Userinfo, the query
-# string and the fragment are where credentials travel (user:pass@, ?token=,
-# a pre-signed query), and the report is read by logs and by a model through
-# the MCP server, so they never reach it. A dropped query is announced.
-_doctor_display_url() {
-  local url="$1" scheme rest hidden="" authority path=""
-  scheme="${url%%://*}"
-  rest="${url#*://}"
-  rest="${rest%%#*}"
-  if [[ "$rest" == *\?* ]]; then
-    rest="${rest%%\?*}"
-    hidden=" (query hidden)"
+# A configured URL is never printed, not even in part. A credential can sit in
+# the userinfo, in a path segment or in the query, and no rule on the shape of
+# a URL finds all of them, so the report says that a source is a URL and stops.
+# The report is read by logs and by a model through the MCP server.
+#
+# _doctor_is_url <value>: scheme://, in any case. A value that is not one is a
+# path, and paths are still shown.
+_doctor_is_url() {
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]
+}
+
+# _doctor_report_url_source <label> <source>: prints "pass" or "warn".
+# mra downloads a source only when it starts with lower-case http:// or
+# https:// (lib/db.sh); any other URL is one it will look for on disk and miss.
+_doctor_report_url_source() {
+  local label="$1" source="$2"
+  if [[ "$source" == http://* || "$source" == https://* ]]; then
+    log_info "$label: source is a remote URL (not shown)" "check" >&2
+    echo pass
+  else
+    log_warn "$label: source is a URL mra does not download (not shown); only http and https sources are fetched" "check" >&2
+    echo warn
   fi
-  authority="${rest%%/*}"
-  [[ "$rest" == */* ]] && path="/${rest#*/}"
-  if [[ "$authority" == *@* ]]; then
-    authority="${authority##*@}"
-  elif [[ "$path" == *@* && "$authority" =~ :.*[^0-9] ]]; then
-    # "user:pa/ss@host/x": an unencoded slash in the password. What follows
-    # the colon is not a port, so everything up to the last @ is userinfo.
-    rest="${rest##*@}"
-    authority="${rest%%/*}"
-    path=""
-    [[ "$rest" == */* ]] && path="/${rest#*/}"
-  fi
-  printf '%s://%s%s%s\n' "$scheme" "$authority" "$path" "$hidden"
 }
 
 # ---------------------------------------------------------------------------
@@ -158,7 +154,12 @@ doctor_databases() {
     container_name="mra-db-$db_name"
 
     # --- Container running? ---
-    if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${container_name}$"; then
+    # Not `docker ps | grep -q`: grep leaves at the first match, and under
+    # pipefail a docker still writing its list fails the pipeline, so a
+    # running container was reported as stopped now and then.
+    local running_containers
+    running_containers=$(docker ps --format '{{.Names}}' 2>/dev/null || true)
+    if grep -qx -- "$container_name" <<<"$running_containers"; then
       log_success "$db_name ($engine:$version): running" "check" >&2
       ((pass++))
     else
@@ -235,9 +236,12 @@ doctor_databases() {
 
         # --- Dump file exists for this schema? ---
         if [[ -n "$schema_source" && "$schema_source" != "null" ]]; then
-          if [[ "$schema_source" == http://* || "$schema_source" == https://* ]]; then
-            log_info "$db_name/$schema_name: source is a URL ($(_doctor_display_url "$schema_source"))" "check" >&2
-            ((pass++))
+          if _doctor_is_url "$schema_source"; then
+            if [[ "$(_doctor_report_url_source "$db_name/$schema_name" "$schema_source")" == pass ]]; then
+              ((pass++))
+            else
+              ((warn++))
+            fi
           else
             local resolved_source
             if [[ "$schema_source" != /* ]]; then
@@ -286,9 +290,12 @@ doctor_databases() {
 
       # --- Dump file exists? ---
       if [[ -n "$source" && "$source" != "null" ]]; then
-        if [[ "$source" == http://* || "$source" == https://* ]]; then
-          log_info "$db_name: source is a URL ($(_doctor_display_url "$source"))" "check" >&2
-          ((pass++))
+        if _doctor_is_url "$source"; then
+          if [[ "$(_doctor_report_url_source "$db_name" "$source")" == pass ]]; then
+            ((pass++))
+          else
+            ((warn++))
+          fi
         else
           local resolved_source
           if [[ "$source" != /* ]]; then
@@ -505,14 +512,9 @@ doctor_security() {
   local subs_file="$workspace/.collab/contracts/subscriptions.json"
   if [[ -f "$subs_file" ]]; then
     local remote_subs
-    remote_subs=$(jq -r '[.[] | select(.url | startswith("http"))] | length' "$subs_file" 2>/dev/null || echo 0)
+    remote_subs=$(jq -r '[.[] | select(.url | test("^[a-z][a-z0-9+.-]*://"; "i"))] | length' "$subs_file" 2>/dev/null || echo 0)
     if [[ "$remote_subs" -gt 0 ]]; then
       log_warn "federation subscriptions: $remote_subs remote URL(s); verify each is intentional (TM-008)" "security" >&2
-      local sub_url
-      while IFS= read -r sub_url; do
-        [[ -z "$sub_url" ]] && continue
-        printf '  - %s\n' "$(_doctor_display_url "$sub_url")" >&2
-      done < <(jq -r '.[] | select(.url | startswith("http")) | .url' "$subs_file" 2>/dev/null)
       ((warn++)) || true
     fi
   fi
@@ -521,7 +523,7 @@ doctor_security() {
   local notify_file="$workspace/.collab/notify.json"
   if [[ -f "$notify_file" ]]; then
     local enabled_webhooks
-    enabled_webhooks=$(jq -r '[.webhooks // [] | .[] | select(.enabled == true and (.url | startswith("http")))] | length' "$notify_file" 2>/dev/null || echo 0)
+    enabled_webhooks=$(jq -r '[.webhooks // [] | .[] | select(.enabled == true and (.url | test("^[a-z][a-z0-9+.-]*://"; "i")))] | length' "$notify_file" 2>/dev/null || echo 0)
     if [[ "$enabled_webhooks" -gt 0 ]]; then
       log_warn "notify webhooks: $enabled_webhooks enabled remote URL(s); messages leave the host (TM-008)" "security" >&2
       ((warn++)) || true
@@ -537,7 +539,7 @@ doctor_security() {
        to_entries[] |
        .value as $db |
        ((($db.schemas // {}) | to_entries[] | .value.source) // $db.source // "") |
-       select(startswith("http"))
+       select(test("^[a-z][a-z0-9+.-]*://"; "i"))
       ] | length
     ' "$db_file" 2>/dev/null || echo 0)
     if [[ "$remote_dumps" -gt 0 ]]; then
