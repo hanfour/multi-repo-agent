@@ -3,7 +3,10 @@ set -uo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/review-feedback.sh --repo OWNER/NAME --bot-login LOGIN [--since YYYY-MM-DD] [--out DIR] [--no-classify]
+Usage: scripts/review-feedback.sh --repo OWNER/NAME --bot-login LOGIN [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--out DIR] [--model MODEL] [--no-classify]
+
+--since and --until keep only bot comments created on or after --since and before --until; replies to them are kept whenever they were posted.
+--model fixes the model that classifies replies; without it the claude CLI default is used, which can change between runs.
 USAGE
 }
 
@@ -43,22 +46,39 @@ _extract_json_array() {
   ' "$source" > "$destination"
 }
 
+_read_pr_facts() {
+  local pr="$1" needs_commits="$2" commits_json="null"
+  local pr_file="$tmp_dir/pr-${pr}.json" commits_file="$tmp_dir/pr-${pr}-commits.json"
+  gh api "repos/${repo}/pulls/${pr}" > "$pr_file" 2> "$tmp_dir/gh-pr.err" || return 1
+  if [[ "$needs_commits" == true ]]; then
+    gh api --paginate "repos/${repo}/pulls/${pr}/commits?per_page=100" \
+      > "$commits_file" 2> "$tmp_dir/gh-pr.err" || return 1
+    commits_json="$(jq -cs 'add // [] | map({sha, date: .commit.committer.date})' "$commits_file")" || return 1
+  fi
+  jq -c --arg pr "$pr" --argjson commits "$commits_json" \
+    '{key: $pr, value: {state, commits: $commits}}' "$pr_file"
+}
+
 repo=""
 bot_login=""
 since=""
+until=""
 out_dir=""
 no_classify=false
+model=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --repo|--bot-login|--since|--out)
+    --repo|--bot-login|--since|--until|--out|--model)
       option="$1"
       [[ $# -ge 2 && -n "$2" ]] || { echo "${option} requires a value" >&2; exit 1; }
       case "$option" in
         --repo) repo="$2" ;;
         --bot-login) bot_login="$2" ;;
         --since) since="$2" ;;
+        --until) until="$2" ;;
         --out) out_dir="$2" ;;
+        --model) model="$2" ;;
       esac
       shift 2
       ;;
@@ -88,6 +108,10 @@ if [[ -n "$since" && ! "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   echo "--since must use YYYY-MM-DD" >&2
   exit 1
 fi
+if [[ -n "$until" && ! "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  echo "--until must use YYYY-MM-DD" >&2
+  exit 1
+fi
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "jq is required to process GitHub review comments" >&2
@@ -112,6 +136,7 @@ umask 077
 tmp_dir="$(mktemp -d)" || { echo "Could not create temporary directory" >&2; exit 1; }
 trap 'rm -rf "$tmp_dir"' EXIT
 
+read_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 endpoint="repos/${repo}/pulls/comments?"
 if [[ -n "$since" ]]; then
   endpoint+="since=${since}&"
@@ -129,10 +154,13 @@ if ! jq -s 'add // [] | if type == "array" then . else error("expected paginated
   exit 1
 fi
 
-if ! jq --arg repo "$repo" --arg bot "$bot_login" '
+if ! jq --arg repo "$repo" --arg bot "$bot_login" --arg since "$since" --arg until "$until" '
   . as $all
   | [ $all[]
-      | select(.in_reply_to_id == null and .user.login == $bot) as $comment
+      | select(.in_reply_to_id == null
+               and .user.login == $bot
+               and ($since == "" or (.created_at // "") >= $since)
+               and ($until == "" or (.created_at // "") < $until)) as $comment
       | {
           repo: $repo,
           pr: (try ($comment.pull_request_url | capture("/pulls/(?<number>[0-9]+)").number | tonumber) catch null),
@@ -153,7 +181,20 @@ if ! jq --arg repo "$repo" --arg bot "$bot_login" '
                 body: (.body // ""),
                 created_at: (.created_at // null)
               }
-          ]
+          ],
+          # GitHub marks a comment outdated by nulling `line` once a later push
+          # rewrites or deletes that line; `position` stays non-null, so it
+          # cannot tell. An outdated comment keeps `commit_id` on the last
+          # commit the line survived. A file-level comment reports a
+          # placeholder line 1, so only `subject_type` identifies it.
+          anchor: {
+            kind: (if $comment.subject_type == "file"
+                      or ($comment.line == null and $comment.original_line == null) then "file"
+                   elif $comment.line != null then "current"
+                   else "outdated"
+                   end),
+            commit_id: ($comment.commit_id // null)
+          }
         }
     ]
 ' "$tmp_dir/all-comments.json" > "$tmp_dir/base-comments.json"; then
@@ -162,6 +203,14 @@ if ! jq --arg repo "$repo" --arg bot "$bot_login" '
 fi
 
 classifier_bin="${MRA_CLAUDE_BIN:-claude}"
+# Replies are untrusted text, so the classifier gets no tools, MCP servers,
+# hooks, or GitHub token. It also loads none of the user's settings (output
+# style, plugins, skills) and runs outside the caller's project, whose memory
+# it would otherwise read, so what it sees does not change between runs.
+classifier_args=(-p --setting-sources "" --strict-mcp-config --settings '{"disableAllHooks":true}')
+if [[ -n "$model" ]]; then classifier_args+=(--model "$model"); fi
+# --tools takes a list, so "" goes last where it cannot swallow another option.
+classifier_args+=(--tools "")
 answered=()
 while IFS= read -r record; do
   answered+=("$record")
@@ -223,8 +272,11 @@ PROMPT
       : > "$response_file"
       : > "$stderr_file"
       response_ok=false
-      if command -v "$classifier_bin" >/dev/null 2>&1; then
-        if "$classifier_bin" -p < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
+      if classifier_path="$(command -v "$classifier_bin")"; then
+        # It runs from $tmp_dir below, so a relative path has to be made absolute here.
+        [[ "$classifier_path" == /* ]] || classifier_path="$PWD/$classifier_path"
+        if (cd "$tmp_dir" && env -u GH_TOKEN -u GITHUB_TOKEN "$classifier_path" "${classifier_args[@]}") \
+          < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
           _extract_json_array "$response_file" "$classifier_json"
           if jq -e 'type == "array"' "$classifier_json" >/dev/null 2>&1; then
             response_ok=true
@@ -276,16 +328,44 @@ PROMPT
   fi
 fi
 
+: > "$tmp_dir/pr-facts.jsonl"
+while IFS=$'\t' read -r pr needs_commits; do
+  if ! _read_pr_facts "$pr" "$needs_commits" >> "$tmp_dir/pr-facts.jsonl"; then
+    printf 'Warning: could not read pull request #%s (%s); its comments get code_changed null\n' \
+      "$pr" "$(tail -n 1 "$tmp_dir/gh-pr.err")" >&2
+  fi
+done < <(jq -r '
+  [.[] | select(.pr != null)]
+  | group_by(.pr)[]
+  | "\(.[0].pr)\t\(any(.[]; .anchor.kind == "outdated"))"
+' "$tmp_dir/base-comments.json")
+
 decisions="$(jq -s 'reduce .[] as $decision ({}; .[($decision.comment_id | tostring)] = {label: $decision.label, label_reason: $decision.label_reason})' \
   "$tmp_dir/decisions.jsonl")"
-if ! jq --argjson decisions "$decisions" '
-  .[]
-  | . as $comment
-  | if ($comment.human_replies | length) == 0 then
-      $comment + {label: "unanswered", label_reason: "no-human-reply"}
+if ! jq --argjson decisions "$decisions" --slurpfile pr_facts "$tmp_dir/pr-facts.jsonl" '
+  def verdict($changed; $reason): {code_changed: $changed, code_changed_reason: $reason};
+  def code_change($anchor; $pr; $created_at):
+    if $anchor.kind == "file" then verdict(null; "file-level-comment")
+    elif $pr == null then verdict(null; "pr-unavailable")
+    elif $pr.state == "open" then verdict(null; "pr-open")
+    elif $anchor.kind == "current" then verdict(false; "line-unchanged")
     else
-      $comment + ($decisions[($comment.comment_id | tostring)] // {label: "other", label_reason: "classifier-failed"})
-    end
+      ([$pr.commits[].sha] | index($anchor.commit_id)) as $at
+      | if $at == null or $at + 1 >= ($pr.commits | length) then verdict(null; "outdating-push-unknown")
+        elif $pr.commits[$at + 1].date < $created_at then verdict(null; "changed-before-comment")
+        else verdict(true; "line-outdated")
+        end
+    end;
+  ($pr_facts | from_entries) as $prs
+  | .[]
+  | . as $comment
+  | ($comment | del(.anchor)) as $record
+  | (if ($comment.human_replies | length) == 0 then
+       $record + {label: "unanswered", label_reason: "no-human-reply"}
+     else
+       $record + ($decisions[($comment.comment_id | tostring)] // {label: "other", label_reason: "classifier-failed"})
+     end)
+    + code_change($comment.anchor; $prs[($comment.pr | tostring)]; $comment.created_at)
 ' "$tmp_dir/base-comments.json" > "$tmp_dir/final-comments.jsonl"; then
   echo "Could not assemble labeled review comments" >&2
   exit 1
@@ -296,7 +376,9 @@ if ! cp "$tmp_dir/final-comments.jsonl" "$out_dir/comments.jsonl"; then
   exit 1
 fi
 
-if ! jq -s --arg repo "$repo" --argjson classifier_failed "$classifier_failed_count" '
+if ! jq -s --arg repo "$repo" --arg since "$since" --arg until "$until" --arg model "$model" \
+  --arg read_at "$read_at" \
+  --argjson classifier_failed "$classifier_failed_count" '
   def counts($items): {
     accepted: [$items[] | select(.label == "accepted")] | length,
     rejected: [$items[] | select(.label == "rejected")] | length,
@@ -313,11 +395,27 @@ if ! jq -s --arg repo "$repo" --argjson classifier_failed "$classifier_failed_co
         value: (if ($accepted + $rejected) == 0 then null else $accepted / ($accepted + $rejected) end)
       };
   def metrics($items): {counts: counts($items), precision: precision($items)};
+  def change_counts($items):
+    ([$items[] | select(.code_changed == true)] | length) as $changed
+    | ([$items[] | select(.code_changed == false)] | length) as $unchanged
+    | {
+        comments: ($items | length),
+        changed: $changed,
+        unchanged: $unchanged,
+        unknown: (($items | length) - $changed - $unchanged),
+        rate: (if ($changed + $unchanged) == 0 then null else $changed / ($changed + $unchanged) end)
+      };
   . as $comments
   | {
       repo: $repo,
+      window: {
+        since: (if $since == "" then null else $since end),
+        until: (if $until == "" then null else $until end)
+      },
       total_comments: ($comments | length),
       classifier_failed: $classifier_failed,
+      classifier_model: (if $model == "" then null else $model end),
+      read_at: $read_at,
       labels: counts($comments),
       precision: precision($comments),
       by_severity: (reduce ["CRITICAL", "HIGH", "MEDIUM", "LOW", "unknown"][] as $severity
@@ -336,7 +434,15 @@ if ! jq -s --arg repo "$repo" --argjson classifier_failed "$classifier_failed_co
             url: .html_url,
             label: .label
           }
-      ]
+      ],
+      code_changed: (change_counts($comments) + {
+        unknown_reasons: (reduce ($comments[] | select(.code_changed == null) | .code_changed_reason) as $reason
+          ({}; .[$reason] += 1)),
+        by_severity: (reduce ["CRITICAL", "HIGH", "MEDIUM", "LOW", "unknown"][] as $severity
+          ({}; .[$severity] = change_counts([$comments[] | select(.severity == $severity)]))),
+        by_label: (reduce ["accepted", "rejected", "disputed-scope", "other", "unanswered"][] as $label
+          ({}; .[$label] = change_counts([$comments[] | select(.label == $label)])))
+      })
     }
 ' "$tmp_dir/final-comments.jsonl" > "$out_dir/summary.json"; then
   echo "Could not write ${out_dir}/summary.json" >&2
@@ -363,8 +469,27 @@ fi
     jq -r '.rejected_comments[] | "- PR #\(.pr // "unknown"), \(.path // "unknown"):\(.line // "?") (\(.severity)); \(.label); \(.url // "")\n  Bot: \(.bot_body_preview | tojson)\n  Reply: \(.human_reply_preview | tojson)\n  Reason: \(.reason | tojson)"' \
       "$out_dir/summary.json"
   fi
+  printf '\n'
+  jq -r '
+    def table($title; $groups):
+      "| \($title) | Comments | Changed | Unchanged | Unknown | Rate |",
+      "| --- | ---: | ---: | ---: | ---: | ---: |",
+      ($groups | to_entries[]
+        | "| \(.key) | \(.value.comments) | \(.value.changed) | \(.value.unchanged) | \(.value.unknown) | \(.value.rate // "n/a") |"),
+      "";
+    .code_changed
+    | "## Code changed after the comment", "",
+      "Changed: \(.changed), unchanged: \(.unchanged), unknown: \(.unknown)", "",
+      "Change rate: \(.rate // "n/a") (\(.changed)/\(.changed + .unchanged))", "",
+      "| Unknown reason | Count |", "| --- | ---: |",
+      (.unknown_reasons | to_entries[] | "| \(.key) | \(.value) |"), "",
+      table("Severity"; .by_severity),
+      table("Reply label"; .by_label)
+  ' "$out_dir/summary.json"
 } > "$out_dir/summary.md"
 
 printf 'Wrote review feedback for %s to %s\n' "$repo" "$out_dir"
 printf 'classified: %s, classifier-failed: %s\n' \
   "$classified_count" "$classifier_failed_count" >&2
+jq -r '.code_changed | "code_changed: changed \(.changed), unchanged \(.unchanged), unknown \(.unknown)"' \
+  "$out_dir/summary.json" >&2
