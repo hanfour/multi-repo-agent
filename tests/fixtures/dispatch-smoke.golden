@@ -16,8 +16,8 @@
 [cost] unknown option: --zz-unknown (usage: mra cost [--reset])
 === db (exit=1) ===
 [db] unknown db command: --zz-unknown (use: setup, status, import)
-=== deps (exit=0) ===
-[deps] 
+=== deps (exit=1) ===
+[deps] project '--zz-unknown' is not in the dependency graph
 === dev (exit=1) ===
 [dev] unknown option: --zz-unknown
 === diff (exit=1) ===

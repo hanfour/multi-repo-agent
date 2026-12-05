@@ -75,6 +75,11 @@ resolve_with_deps() {
 display_deps() {
   local project="$1" graph_file="$2"
 
+  if ! jq -e --arg p "$project" '.projects | has($p)' "$graph_file" >/dev/null 2>&1; then
+    log_error "project '$project' is not in the dependency graph" "deps"
+    return 1
+  fi
+
   log_info "" "deps"
 
   local consumers deps_infra deps_api
