@@ -22,7 +22,7 @@
 [dev] unknown option: --zz-unknown
 === diff (exit=1) ===
 [diff] unknown option: --zz-unknown (usage: mra diff)
-=== doctor (exit=0) ===
+=== doctor (exit=1) ===
 [doctor] === Basic Checks ===
 [check] git: ok
 [check] docker: ok

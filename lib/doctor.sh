@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Environment verification: tools, databases, projects
 #
-# Data-returning functions (doctor_basic, doctor_databases, doctor_projects)
-# send all human-readable log output to stderr and write only "pass fail [warn]"
-# counts to stdout so callers can capture them cleanly.
+# Data-returning functions (doctor_basic, doctor_databases, doctor_projects,
+# doctor_security) send all human-readable log output to stderr and write only
+# "pass fail [warn]" counts to stdout so callers can capture them cleanly.
+#
+# run_doctor is the report itself: it puts everything those functions say, and
+# its own lines, on stdout, and returns 1 when any check is an error.
 
 # ---------------------------------------------------------------------------
 # Level 1: Basic checks (preflight + docker daemon)
@@ -591,6 +594,13 @@ _doctor_check_prd_allowlist() {
 }
 
 run_doctor() {
+  # fd 3 is the caller's stdout: the level functions report on stderr because
+  # their stdout is the captured counts, and `2>&3` puts that report back on
+  # stdout. `2>&1` does the same for lines written here.
+  _run_doctor_report "$@" 3>&1 2>&1
+}
+
+_run_doctor_report() {
   local workspace="$1"
   local filter_project="${2:-}"
 
@@ -598,7 +608,7 @@ run_doctor() {
 
   # Level 1: Basic
   local basic_result
-  basic_result=$(doctor_basic)
+  basic_result=$(doctor_basic 2>&3)
   local basic_pass basic_fail
   basic_pass=$(echo "$basic_result" | awk '{print $1}')
   basic_fail=$(echo "$basic_result" | awk '{print $2}')
@@ -617,7 +627,7 @@ run_doctor() {
 
   # Level 2: Databases
   local db_result
-  db_result=$(doctor_databases "$workspace")
+  db_result=$(doctor_databases "$workspace" 2>&3)
   local db_pass db_fail db_warn
   db_pass=$(echo "$db_result" | awk '{print $1}')
   db_fail=$(echo "$db_result" | awk '{print $2}')
@@ -628,7 +638,7 @@ run_doctor() {
 
   # Level 3: Projects
   local proj_result
-  proj_result=$(doctor_projects "$workspace" "$filter_project")
+  proj_result=$(doctor_projects "$workspace" "$filter_project" 2>&3)
   local proj_pass proj_fail proj_warn
   proj_pass=$(echo "$proj_result" | awk '{print $1}')
   proj_fail=$(echo "$proj_result" | awk '{print $2}')
@@ -639,7 +649,7 @@ run_doctor() {
 
   # Level 4: Security audit (TM detection ideas)
   local sec_result
-  sec_result=$(doctor_security "$workspace")
+  sec_result=$(doctor_security "$workspace" 2>&3)
   local sec_pass sec_fail sec_warn
   sec_pass=$(echo "$sec_result" | awk '{print $1}')
   sec_fail=$(echo "$sec_result" | awk '{print $2}')
@@ -664,4 +674,6 @@ run_doctor() {
   else
     log_warn "$total_pass passed, $total_warn warnings, $total_fail errors" "doctor"
   fi
+
+  [[ $total_fail -eq 0 ]]
 }
