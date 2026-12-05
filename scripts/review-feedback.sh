@@ -273,6 +273,8 @@ PROMPT
       : > "$stderr_file"
       response_ok=false
       if classifier_path="$(command -v "$classifier_bin")"; then
+        # It runs from $tmp_dir below, so a relative path has to be made absolute here.
+        [[ "$classifier_path" == /* ]] || classifier_path="$PWD/$classifier_path"
         if (cd "$tmp_dir" && env -u GH_TOKEN -u GITHUB_TOKEN "$classifier_path" "${classifier_args[@]}") \
           < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
           _extract_json_array "$response_file" "$classifier_json"

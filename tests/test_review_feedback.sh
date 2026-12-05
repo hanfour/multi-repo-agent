@@ -256,6 +256,16 @@ else
   fail "rerunning overwrites outputs deterministically"
 fi
 
+# The classifier runs from a temporary directory, so a classifier named by a
+# relative path must be resolved against the caller's directory first.
+RELATIVE_OUT="$TMP/relative-classifier"
+mkdir -p "$TMP/relative-caller/tools"
+cp "$TMP/bin/claude" "$TMP/relative-caller/tools/claude"
+(cd "$TMP/relative-caller" && MRA_CLAUDE_BIN=tools/claude \
+  "$SCRIPT" --repo acme/legacy-api --bot-login review-bot --out "$RELATIVE_OUT" >/dev/null 2>&1)
+eq "a classifier given by a relative path still classifies every reply" \
+  "0" "$(jq -r '.classifier_failed' "$RELATIVE_OUT/summary.json")"
+
 NO_CLASSIFY_OUT="$TMP/no-classify"
 : > "$MRA_TEST_CLASSIFIER_INVOCATIONS"
 if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --out "$NO_CLASSIFY_OUT" --no-classify 2>&1)"; then
