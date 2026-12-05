@@ -77,6 +77,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   baseline run that inherited it can be told apart.
 
 ### Fixed
+- **Posting a review reports what reached the PR, and fails when nothing
+  did.** All four outcomes used to return 0 and log success. The plain-comment
+  fallback ignored gh's result, so a token without write access printed
+  `posted comment` while the PR stayed empty. The one-at-a-time retry after a
+  refused batch review counted against the comments inside the diff hunks but
+  read the unfiltered list by index, so it posted a comment outside the hunks
+  and dropped one inside them. Comments it could not post were lost. The retry
+  now posts the in-hunk comments, puts every comment GitHub refused into the
+  summary review (or the plain comment, which no longer repeats findings already
+  on the PR), and posting ends with one stdout line,
+  `review post: mode=batch|individual|comment|none inline=N/M`. `mode=none`
+  makes `mra review --pr` exit 1. The `status: ... | comments: ... | blockers:
+  ...` line is now printed for a summary review too, not only for a batch one.
+  `mra integration review` never posts, so it is unchanged.
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.
