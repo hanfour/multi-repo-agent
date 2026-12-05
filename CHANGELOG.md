@@ -97,7 +97,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dashboard's `[d]` key keeps the dashboard open after a failed check.
 - **`mra deps` prints the whole graph and exits 0.** It stopped with exit 1 at
   the first project that had no infra dependency, so every project after it was
-  missing from the output.
+  missing from the output. `mra deps <name>` for a name that is not in the
+  graph exits 1 with one line naming it; it printed an empty `[deps]` line.
+- **`mra doctor` shows URLs without their credentials.** A dump source or a
+  federation subscription was printed whole, including `user:pass@` and
+  pre-signed or token query strings. The report now shows scheme, host and
+  path, and says `(query hidden)` when a query was dropped. The MCP server also
+  redacts URL userinfo and token query parameters from both streams of every
+  tool, whatever printed them.
 - **Review findings no longer disappear into claude's own `ReportFindings`
   tool.** Every headless call in this project reads the model's final text, so
   a reviewer that reported through that built-in tool instead of writing its
