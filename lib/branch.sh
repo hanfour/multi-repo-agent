@@ -108,6 +108,24 @@ branch_state_json() {
     '{repo:$repo, branch:$branch, upstream:$upstream, ahead:$ahead, behind:$behind, dirty:$dirty, sync_action:$sync_action, on_default:$on_default, needs_attention:$needs_attention}'
 }
 
+# gh auth check for `branch pr|merge`; with --json its "ok" line goes to stderr
+# so stdout carries only the records.
+_branch_gh_auth() {
+  if [[ "$1" == "true" ]]; then check_gh_auth >&2; else check_gh_auth; fi
+}
+
+# Run a `branch pr|merge` driver with its per-repo outcomes collected, print
+# them as a JSON array of {repo, action, ok} on stdout (logs go to stderr), and
+# return the driver's exit code.
+_branch_run_json() {
+  local rf rc=0
+  rf=$(mktemp)
+  BRANCH_RESULT_FILE="$rf" "$@" 1>&2 || rc=$?
+  jq -Rn '[inputs | split("\t") | {repo: .[0], action: .[1], ok: (.[2] == "true")}]' < "$rf"
+  rm -f "$rf"
+  return "$rc"
+}
+
 # branch command handler (extracted from bin/mra.sh dispatch, #16)
 cmd_branch() {
       shift
@@ -185,11 +203,12 @@ cmd_branch() {
           exit $?
           ;;
         pr)
-          local base="" dry_run=false repos=()
+          local base="" dry_run=false json=false repos=()
           while [[ $# -gt 0 ]]; do
             case "$1" in
               --base) if [[ $# -lt 2 ]]; then log_error "--base requires a ref" "branch"; exit 1; fi; base="$2"; shift 2 ;;
               --dry-run) dry_run=true; shift ;;
+              --json) json=true; shift ;;
               -*) log_error "unknown option: $1" "branch"; exit 1 ;;
               *) repos+=("$1"); shift ;;
             esac
@@ -198,20 +217,25 @@ cmd_branch() {
           if [[ ${#repos[@]} -gt 0 ]]; then
             if ! validate_repo_subset "$workspace" "${repos[@]}"; then exit 1; fi
           fi
-          if ! check_gh_auth; then
+          if ! _branch_gh_auth "$json"; then
             log_error "branch pr requires gh authentication (run: gh auth login)" "branch"; exit 1
+          fi
+          if [[ "$json" == "true" ]]; then
+            _branch_run_json pr_workspace "$workspace" "$base" "$dry_run" ${repos[@]+"${repos[@]}"}
+            exit $?
           fi
           pr_workspace "$workspace" "$base" "$dry_run" ${repos[@]+"${repos[@]}"}
           exit $?
           ;;
         merge)
-          local strategy="merge" dry_run=false delete_branch=false wait_ci=false ci_timeout="" repos=()
+          local strategy="merge" dry_run=false delete_branch=false wait_ci=false ci_timeout="" json=false repos=()
           while [[ $# -gt 0 ]]; do
             case "$1" in
               --strategy) if [[ $# -lt 2 ]]; then log_error "--strategy requires merge|squash|rebase" "branch"; exit 1; fi; strategy="$2"; shift 2 ;;
               --dry-run) dry_run=true; shift ;;
               --delete-branch) delete_branch=true; shift ;;
               --wait-ci) wait_ci=true; shift ;;
+              --json) json=true; shift ;;
               --ci-timeout) if [[ $# -lt 2 ]]; then log_error "--ci-timeout requires a positive integer (seconds)" "branch"; exit 1; fi; ci_timeout="$2"; shift 2 ;;
               -*) log_error "unknown option: $1" "branch"; exit 1 ;;
               *) repos+=("$1"); shift ;;
@@ -234,8 +258,12 @@ cmd_branch() {
           if [[ ${#repos[@]} -gt 0 ]]; then
             if ! validate_repo_subset "$workspace" "${repos[@]}"; then exit 1; fi
           fi
-          if ! check_gh_auth; then
+          if ! _branch_gh_auth "$json"; then
             log_error "branch merge requires gh authentication (run: gh auth login)" "branch"; exit 1
+          fi
+          if [[ "$json" == "true" ]]; then
+            _branch_run_json merge_workspace "$workspace" "$strategy" "$dry_run" "$delete_branch" "$ci_wait_timeout" ${repos[@]+"${repos[@]}"}
+            exit $?
           fi
           merge_workspace "$workspace" "$strategy" "$dry_run" "$delete_branch" "$ci_wait_timeout" ${repos[@]+"${repos[@]}"}
           exit $?

@@ -1,6 +1,35 @@
 #!/usr/bin/env bash
 # Cross-repo PR operations (writes / gh). Pure ordering + per-repo PR + workspace driver.
 
+# GitHub computes a PR's mergeability lazily and answers UNKNOWN until it has,
+# typically for a few seconds after a push or after a dependency merged.
+MERGEABLE_POLL_ATTEMPTS="${MERGEABLE_POLL_ATTEMPTS:-4}"
+MERGEABLE_POLL_INTERVAL="${MERGEABLE_POLL_INTERVAL:-5}"
+
+# Every per-repo outcome of `branch pr` and `branch merge`, and whether it is an
+# acceptable end state for that repo. A false one makes the command exit 1.
+_branch_outcome_ok() {
+  case "$1" in
+    opened|exists|would_open|merged|would_merge \
+    |skipped_detached|skipped_on_base|skipped_no_commits|no_pr|pr_not_open) return 0 ;;
+    base_not_found|push_failed|not_published|create_failed \
+    |not_mergeable|mergeability_unknown|ci_pending|ci_failed|ci_none|ci_error|ci_timeout \
+    |merge_failed|not_reached) return 1 ;;
+  esac
+  log_error "internal: unknown branch outcome '$1'" "branch"
+  return 1
+}
+
+# Record one repo's outcome as "repo<TAB>action<TAB>ok" to BRANCH_RESULT_FILE
+# (when set), and return its ok status, so the record and the return code
+# cannot disagree. A file, not a variable, so records survive subshells.
+_branch_outcome() {
+  local repo="$1" action="$2" ok=true
+  _branch_outcome_ok "$action" || ok=false
+  [[ -z "${BRANCH_RESULT_FILE:-}" ]] || printf '%s\t%s\t%s\n' "$repo" "$action" "$ok" >> "$BRANCH_RESULT_FILE"
+  [[ "$ok" == "true" ]]
+}
+
 # Order the given repos dependency-first (Kahn best-effort) within the set.
 # Args: graph_file repo...  -> prints ordered repo names, one per line.
 order_repos_by_deps() {
@@ -83,6 +112,7 @@ warn_excluded_feature_deps() {
 # Open a PR for one repo. base="" -> repo's default branch. dry_run="true" -> preview only.
 # Skips detached/on-base/no-commits-vs-base. Pushes via push_repo (never force), then
 # verifies the branch is fully published before opening. Existing PR -> report URL (not a failure).
+# A base that does not exist, or a branch the push did not fully publish, is a failure.
 pr_repo() {
   local repo_dir="$1" base="$2" dry_run="${3:-false}"
   local repo_name; repo_name=$(basename "$repo_dir")
@@ -93,54 +123,69 @@ pr_repo() {
   if [[ -z "$base_ref" ]]; then base_ref=$(get_default_branch "$repo_dir"); fi
 
   if [[ "$branch" == "(detached)" ]]; then
-    log_warn "$repo_name: detached HEAD — skipping" "branch"; return 0
+    log_warn "$repo_name: detached HEAD — skipping" "branch"; _branch_outcome "$repo_name" skipped_detached; return
   fi
   if [[ "$branch" == "$base_ref" ]]; then
-    log_warn "$repo_name: on base branch '$base_ref' — skipping" "branch"; return 0
+    log_warn "$repo_name: on base branch '$base_ref' — skipping" "branch"; _branch_outcome "$repo_name" skipped_on_base; return
   fi
 
   if ! git -C "$repo_dir" rev-parse --verify --quiet "$base_ref" >/dev/null 2>&1 \
      && ! git -C "$repo_dir" rev-parse --verify --quiet "origin/$base_ref" >/dev/null 2>&1; then
-    log_warn "$repo_name: base '$base_ref' not found — skipping" "branch"; return 0
+    log_error "$repo_name: base '$base_ref' not found" "branch"; _branch_outcome "$repo_name" base_not_found; return
   fi
 
   local count
   count=$(git -C "$repo_dir" rev-list --count "${base_ref}..${branch}" 2>/dev/null || echo 0)
   if [[ "${count:-0}" -eq 0 ]]; then
-    log_info "$repo_name: no commits vs $base_ref — nothing to PR, skipping" "branch"; return 0
+    log_info "$repo_name: no commits vs $base_ref — nothing to PR, skipping" "branch"; _branch_outcome "$repo_name" skipped_no_commits; return
   fi
 
   if [[ "$dry_run" == "true" ]]; then
-    log_info "$repo_name: would open PR: $branch → $base_ref" "branch"; return 0
+    log_info "$repo_name: would open PR: $branch → $base_ref" "branch"; _branch_outcome "$repo_name" would_open; return
   fi
 
   if ! push_repo "$repo_dir" false; then
-    log_error "$repo_name: push failed — not opening PR" "branch"; return 1
+    log_error "$repo_name: push failed — not opening PR" "branch"; _branch_outcome "$repo_name" push_failed; return
   fi
   # verify branch fully published (guards against behind/diverged push-skip)
   local lref rref
   lref=$(git -C "$repo_dir" rev-parse "$branch" 2>/dev/null || echo "L")
   rref=$(git -C "$repo_dir" rev-parse "origin/$branch" 2>/dev/null || echo "R")
   if [[ "$lref" != "$rref" ]]; then
-    log_warn "$repo_name: branch not fully published (behind/diverged) — skipping PR" "branch"; return 0
+    log_error "$repo_name: branch not fully published (behind/diverged) — not opening PR" "branch"; _branch_outcome "$repo_name" not_published; return
   fi
 
   local existing
   existing=$(cd "$repo_dir" && gh pr view "$branch" --json url --jq '.url' 2>/dev/null || echo "")
   if [[ -n "$existing" ]]; then
-    log_success "$repo_name: PR already exists: $existing" "branch"; return 0
+    log_success "$repo_name: PR already exists: $existing" "branch"; _branch_outcome "$repo_name" exists; return
   fi
   local url
   if url=$(cd "$repo_dir" && gh pr create --base "$base_ref" --head "$branch" --fill 2>/dev/null); then
-    log_success "$repo_name: opened PR: $url" "branch"; return 0
+    log_success "$repo_name: opened PR: $url" "branch"; _branch_outcome "$repo_name" opened; return
   fi
-  log_error "$repo_name: gh pr create failed" "branch"; return 1
+  log_error "$repo_name: gh pr create failed" "branch"; _branch_outcome "$repo_name" create_failed
+}
+
+# Log why the CI gate stopped a merge and record it. state: pending | timeout |
+# failed | none | error (see pr_ci_state / wait_for_pr_checks).
+_merge_ci_stop() {
+  local repo_name="$1" number="$2" state="$3" timeout="${4:-}"
+  case "$state" in
+    pending) log_error "$repo_name: PR #$number CI still running — stopping (re-run with --wait-ci to wait for it)" "branch" ;;
+    timeout) log_error "$repo_name: PR #$number CI did not finish within ${timeout}s — stopping" "branch" ;;
+    failed)  log_error "$repo_name: PR #$number CI failed — stopping" "branch" ;;
+    none)    log_error "$repo_name: PR #$number has no CI checks reported — stopping" "branch" ;;
+    *)       log_error "$repo_name: PR #$number CI status could not be read — stopping" "branch"; state=error ;;
+  esac
+  _branch_outcome "$repo_name" "ci_$state"
 }
 
 # Merge one repo's open PR (for its current feature branch), gated on mergeable + CI.
 # strategy: merge|squash|rebase. dry_run="true" previews only.
-# ci_wait_timeout: empty (default) -> one-shot gh pr checks gate; non-empty -> poll via wait_for_pr_checks.
-# Returns 0 on success/skip; non-zero when a PR exists but cannot merge or the merge fails (stop signal).
+# ci_wait_timeout: empty (default) -> one-shot CI read; non-empty -> poll via wait_for_pr_checks.
+# Records one outcome (see _branch_outcome_ok). Returns 0 on success/skip; non-zero
+# when a PR exists but cannot merge or the merge fails (stop signal).
 merge_repo() {
   local repo_dir="$1" strategy="${2:-merge}" dry_run="${3:-false}" delete_branch="${4:-false}" ci_wait_timeout="${5:-}"
   local repo_name; repo_name=$(basename "$repo_dir")
@@ -148,17 +193,17 @@ merge_repo() {
 
   local branch; branch=$(git -C "$repo_dir" symbolic-ref --short -q HEAD 2>/dev/null || echo "(detached)")
   if [[ "$branch" == "(detached)" ]]; then
-    log_warn "$repo_name: detached HEAD — skipping" "branch"; return 0
+    log_warn "$repo_name: detached HEAD — skipping" "branch"; _branch_outcome "$repo_name" skipped_detached; return
   fi
   local def; def=$(get_default_branch "$repo_dir")
   if [[ "$branch" == "$def" ]]; then
-    log_warn "$repo_name: on default branch '$def' — skipping" "branch"; return 0
+    log_warn "$repo_name: on default branch '$def' — skipping" "branch"; _branch_outcome "$repo_name" skipped_on_base; return
   fi
 
   local pr_json
   pr_json=$(cd "$repo_dir" && gh pr view "$branch" --json number,state,mergeable 2>/dev/null || echo "")
   if [[ -z "$pr_json" ]]; then
-    log_info "$repo_name: no open PR for '$branch' — skipping" "branch"; return 0
+    log_info "$repo_name: no open PR for '$branch' — skipping" "branch"; _branch_outcome "$repo_name" no_pr; return
   fi
   local state number mergeable
   state=$(printf '%s' "$pr_json" | jq -r '.state' 2>/dev/null)
@@ -166,27 +211,45 @@ merge_repo() {
   mergeable=$(printf '%s' "$pr_json" | jq -r '.mergeable' 2>/dev/null)
 
   if [[ "$state" != "OPEN" ]]; then
-    log_info "$repo_name: PR #$number not open ($state) — skipping" "branch"; return 0
+    log_info "$repo_name: PR #$number not open ($state) — skipping" "branch"; _branch_outcome "$repo_name" pr_not_open; return
   fi
-  if [[ "$mergeable" != "MERGEABLE" ]]; then
-    log_error "$repo_name: PR #$number not mergeable ($mergeable) — stopping" "branch"; return 1
-  fi
+  local attempt=1
+  while [[ "$mergeable" == "UNKNOWN" && "$attempt" -lt "$MERGEABLE_POLL_ATTEMPTS" ]]; do
+    log_info "$repo_name: PR #$number mergeability not computed yet — asking again in ${MERGEABLE_POLL_INTERVAL}s" "branch"
+    sleep "$MERGEABLE_POLL_INTERVAL"
+    attempt=$((attempt + 1))
+    if pr_json=$(cd "$repo_dir" && gh pr view "$branch" --json mergeable 2>/dev/null) && [[ -n "$pr_json" ]]; then
+      mergeable=$(printf '%s' "$pr_json" | jq -r '.mergeable' 2>/dev/null)
+    fi
+  done
+  case "$mergeable" in
+    MERGEABLE) ;;
+    UNKNOWN)
+      log_error "$repo_name: PR #$number mergeability still not computed after $attempt checks — stopping; re-run shortly" "branch"
+      _branch_outcome "$repo_name" mergeability_unknown; return ;;
+    *)
+      log_error "$repo_name: PR #$number not mergeable ($mergeable) — stopping" "branch"
+      _branch_outcome "$repo_name" not_mergeable; return ;;
+  esac
 
-  # CI gate: poll when ci_wait_timeout is set (and not dry-run), else the one-shot
-  # check (unchanged). Dry-run with a wait skips polling — it is previewed below.
+  # CI gate: poll when ci_wait_timeout is set (and not dry-run), else one read.
+  # Dry-run with a wait skips polling — it is previewed below.
   if [[ -n "$ci_wait_timeout" ]]; then
     if [[ "$dry_run" != "true" ]]; then
       local crc=0
       wait_for_pr_checks "$repo_dir" "$branch" "$ci_wait_timeout" || crc=$?
-      if [[ "$crc" -eq 2 ]]; then
-        log_error "$repo_name: PR #$number CI did not finish within ${ci_wait_timeout}s — stopping" "branch"; return 1
-      elif [[ "$crc" -ne 0 ]]; then
-        log_error "$repo_name: PR #$number CI not green — stopping" "branch"; return 1
-      fi
+      case "$crc" in
+        0) ;;
+        1) _merge_ci_stop "$repo_name" "$number" failed; return ;;
+        2) _merge_ci_stop "$repo_name" "$number" timeout "$ci_wait_timeout"; return ;;
+        3) _merge_ci_stop "$repo_name" "$number" none; return ;;
+        *) _merge_ci_stop "$repo_name" "$number" error; return ;;
+      esac
     fi
   else
-    if ! (cd "$repo_dir" && gh pr checks "$branch" >/dev/null 2>&1); then
-      log_error "$repo_name: PR #$number CI not green — stopping" "branch"; return 1
+    local ci; ci=$(pr_ci_state "$repo_dir" "$branch")
+    if [[ "$ci" != "pass" ]]; then
+      _merge_ci_stop "$repo_name" "$number" "$ci"; return
     fi
   fi
 
@@ -200,12 +263,26 @@ merge_repo() {
     else
       log_info "$repo_name: would merge PR #$number ($strategy)$del_note" "branch"
     fi
-    return 0
+    _branch_outcome "$repo_name" would_merge; return
   fi
   if (cd "$repo_dir" && gh pr merge "$branch" "${merge_args[@]}" >/dev/null 2>&1); then
-    log_success "$repo_name: merged PR #$number ($strategy)$del_note" "branch"; return 0
+    log_success "$repo_name: merged PR #$number ($strategy)$del_note" "branch"; _branch_outcome "$repo_name" merged; return
   fi
-  log_error "$repo_name: gh pr merge failed for PR #$number" "branch"; return 1
+  log_error "$repo_name: gh pr merge failed for PR #$number" "branch"; _branch_outcome "$repo_name" merge_failed
+}
+
+# After a stop: record every repo not reached, and say what merged, where the
+# run stopped and why, and what was not reached. Reads the outcome records.
+# Args: results_file stopped_repo not_reached_repo...
+_merge_report_stop() {
+  local results="$1" stopped="$2"; shift 2
+  local r why merged
+  for r in "$@"; do _branch_outcome "$r" not_reached || true; done
+  why=$(awk -F'\t' -v r="$stopped" '$1 == r { a = $2 } END { print a }' "$results")
+  merged=$(awk -F'\t' '$2 == "merged" { printf "%s%s", sep, $1; sep = " " }' "$results")
+  log_error "merge stopped at $stopped (${why:-unknown})" "branch"
+  log_info "merged: ${merged:-none}" "branch"
+  log_info "not reached: ${*:-none}" "branch"
 }
 
 # Merge open PRs across feature-branch repos in dependency order (deps first).
@@ -241,12 +318,12 @@ merge_workspace() {
     def=$(get_default_branch "$dir")
     if [[ "$br" != "(detached)" && "$br" != "$def" ]]; then
       candidates+=("$name")
-    elif [[ ${#subset[@]} -gt 0 ]]; then
-      if [[ "$br" == "(detached)" ]]; then
-        log_warn "$name: detached HEAD — nothing to merge, skipping" "branch"
-      else
-        log_info "$name: on default branch '$def' — nothing to merge, skipping" "branch"
-      fi
+    elif [[ "$br" == "(detached)" ]]; then
+      [[ ${#subset[@]} -gt 0 ]] && log_warn "$name: detached HEAD — nothing to merge, skipping" "branch"
+      _branch_outcome "$name" skipped_detached
+    else
+      [[ ${#subset[@]} -gt 0 ]] && log_info "$name: on default branch '$def' — nothing to merge, skipping" "branch"
+      _branch_outcome "$name" skipped_on_base
     fi
   done
 
@@ -262,16 +339,27 @@ merge_workspace() {
   while IFS= read -r r; do
     [[ -n "$r" ]] && ordered+=("$r")
   done < <(order_repos_by_deps "$graph_file" "${candidates[@]}")
-  for r in "${ordered[@]}"; do
-    merge_repo "$workspace/$r" "$strategy" "$dry_run" "$delete_branch" "$ci_wait_timeout" || return 1
+  # The stop report reads the outcome records, so keep them even when the
+  # caller did not ask for them.
+  local own_results=""
+  [[ -n "${BRANCH_RESULT_FILE:-}" ]] || own_results=$(mktemp)
+  local BRANCH_RESULT_FILE="${BRANCH_RESULT_FILE:-$own_results}"
+  local i rc=0
+  for ((i = 0; i < ${#ordered[@]}; i++)); do
+    if ! merge_repo "$workspace/${ordered[$i]}" "$strategy" "$dry_run" "$delete_branch" "$ci_wait_timeout"; then
+      _merge_report_stop "$BRANCH_RESULT_FILE" "${ordered[$i]}" "${ordered[@]:i+1}"
+      rc=1; break
+    fi
   done
-  return 0
+  [[ -z "$own_results" ]] || rm -f "$own_results"
+  return "$rc"
 }
 
 # Open PRs across feature-branch repos in dependency order. Optional trailing
 # repo names restrict the operation to that subset (default-branch repos in the
 # subset are skipped with info; excluded feature-branch deps trigger a warning).
-# No subset args = full-workspace scan (unchanged). Returns non-zero if any failed.
+# No subset args = full-workspace scan (unchanged). Returns non-zero if any
+# repo's outcome is a failure (see _branch_outcome_ok).
 pr_workspace() {
   local workspace="$1" base="$2" dry_run="${3:-false}"
   local subset=("${@:4}")
@@ -301,12 +389,12 @@ pr_workspace() {
     [[ -z "$base_ref" ]] && base_ref=$(get_default_branch "$dir")
     if [[ "$br" != "(detached)" && "$br" != "$base_ref" ]]; then
       candidates+=("$name")
-    elif [[ ${#subset[@]} -gt 0 ]]; then
-      if [[ "$br" == "(detached)" ]]; then
-        log_warn "$name: detached HEAD — nothing to PR, skipping" "branch"
-      else
-        log_info "$name: on base branch '$base_ref' — nothing to PR, skipping" "branch"
-      fi
+    elif [[ "$br" == "(detached)" ]]; then
+      [[ ${#subset[@]} -gt 0 ]] && log_warn "$name: detached HEAD — nothing to PR, skipping" "branch"
+      _branch_outcome "$name" skipped_detached
+    else
+      [[ ${#subset[@]} -gt 0 ]] && log_info "$name: on base branch '$base_ref' — nothing to PR, skipping" "branch"
+      _branch_outcome "$name" skipped_on_base
     fi
   done
 

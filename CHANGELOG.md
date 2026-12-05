@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
+  outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code
+  unchanged. `action` is one of `opened`, `exists`, `would_open`,
+  `skipped_detached`, `skipped_on_base`, `skipped_no_commits`,
+  `base_not_found`, `push_failed`, `not_published`, `create_failed`, `merged`,
+  `would_merge`, `no_pr`, `pr_not_open`, `not_mergeable`,
+  `mergeability_unknown`, `ci_pending`, `ci_failed`, `ci_none`, `ci_error`,
+  `ci_timeout`, `merge_failed` or `not_reached`. A repo the scan passes over
+  (detached, or on its base) is listed too.
 - **`mra pkb-status <project> [--json]` gives one verdict on whether a PKB can
   be served.** Callers used to judge PKB health with their own rules, and those
   rules disagreed: a nightly refresh that only looked for `Error:` at the top of
@@ -91,6 +100,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   makes `mra review --pr` exit 1. The `status: ... | comments: ... | blockers:
   ...` line is now printed for a summary review too, not only for a batch one.
   `mra integration review` never posts, so it is unchanged.
+- **`mra branch pr` and `mra branch merge` record one outcome per repo and
+  tell the states apart.** A `--base` that does not exist and a branch the push
+  did not fully publish were "skipped" with exit 0; both now fail (`branch pr`
+  exits 1). A PR whose mergeability GitHub has not computed yet (`UNKNOWN`,
+  normal right after a push) is asked again up to 4 times, 5 s apart
+  (`MERGEABLE_POLL_ATTEMPTS`, `MERGEABLE_POLL_INTERVAL`), and stops as
+  `mergeability_unknown` instead of "not mergeable". CI reads as pending
+  (pointing at `--wait-ci`), failed, no checks, or unreadable instead of "CI not
+  green" for all four. A merge that stops prints what merged, where it stopped
+  and why, and what was not reached.
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.

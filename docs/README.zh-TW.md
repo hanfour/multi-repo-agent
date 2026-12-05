@@ -91,8 +91,8 @@ mra branch merge --wait-ci        # Merge open PRs once CI is green
 | `mra sync [--safe] [--push] [--review] [--json]` | 複製/拉取每個倉庫；`--safe` 僅 ff、`--push` 推送、`--review` 自動審查、`--json` 輸出每個倉庫的 `{repo, action, ok}` |
 | `mra branch status [--all] [--fetch] [--json]` | 跨倉庫分支總覽（預設：需要關注的倉庫；`--json`：每個倉庫） |
 | `mra branch new\|switch <name>` | 在所有倉庫上建立/切換同一個分支 |
-| `mra branch pr [--base <ref>] [--dry-run] [repos…]` | 推送功能分支並建立 PR（相依優先；可選的 `[repos…]` 子集） |
-| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [repos…]` | 合併開啟中的 PR，以 mergeable + CI 為條件；`--wait-ci` 會在合併前輪詢 CI |
+| `mra branch pr [--base <ref>] [--dry-run] [--json] [repos…]` | 推送功能分支並建立 PR（相依優先；可選的 `[repos…]` 子集） |
+| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [--json] [repos…]` | 合併開啟中的 PR，以 mergeable + CI 為條件；`--wait-ci` 會在合併前輪詢 CI |
 
 `--json`（用於 `sync` 與 `branch status`）是為了管線導向其他工具而設計的 — worker 日誌走 stderr，stdout 因而維持有效的 JSON。
 
@@ -470,8 +470,8 @@ mra doctor
 | `mra sync [--safe] [--push] [--review] [--json]` | 複製/拉取所有倉庫（`--json`：每個倉庫的 `{repo, action, ok}`） |
 | `mra branch status [--all] [--fetch] [--json]` | 跨倉庫分支總覽 |
 | `mra branch new\|switch <name>` | 在各倉庫上建立/切換同一個分支 |
-| `mra branch pr [--base <ref>] [--dry-run] [repos…]` | 推送分支並建立 PR（相依優先；可選子集） |
-| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [repos…]` | 合併開啟中的 PR（以 mergeable + CI 為條件） |
+| `mra branch pr [--base <ref>] [--dry-run] [--json] [repos…]` | 推送分支並建立 PR（相依優先；可選子集） |
+| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [--json] [repos…]` | 合併開啟中的 PR（以 mergeable + CI 為條件） |
 
 ### AI 與開發
 
