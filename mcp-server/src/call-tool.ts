@@ -29,6 +29,32 @@ const failure = (text: string): ToolResponse => ({
   isError: true,
 });
 
+const section = (label: string, body: string): string =>
+  body ? `--- ${label} ---\n${body}` : "";
+
+// An MCP client only sees this text and the isError flag, so both streams and
+// the exit code have to be in it: mra reports failed checks and failed tests on
+// stderr, and a failing command can still print progress on stdout.
+function describeOutcome(mraArgs: string[], result: MraResult): ToolResponse {
+  const stdout = stripAnsi(result.output);
+  const stderr = stripAnsi(result.error);
+
+  if (result.exitCode !== 0) {
+    return failure(
+      [
+        `mra ${mraArgs.join(" ")} failed (exit ${result.exitCode})`,
+        section("stdout", stdout),
+        section("stderr", stderr),
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    );
+  }
+
+  const text = [stdout, section("stderr", stderr)].filter(Boolean).join("\n\n");
+  return { content: [{ type: "text", text: text || "(no output)" }] };
+}
+
 export async function callTool(
   name: string,
   args: unknown,
@@ -63,15 +89,7 @@ export async function callTool(
 
   try {
     const result = await execute(mraArgs, resolvedWorkspace, toolTimeout(tool));
-    const cleanOutput = stripAnsi(result.output);
-
-    if (result.exitCode !== 0 && !cleanOutput) {
-      return failure(
-        `mra ${mraArgs.join(" ")} failed (exit ${result.exitCode}): ${stripAnsi(result.error)}`,
-      );
-    }
-
-    return { content: [{ type: "text", text: cleanOutput || "(no output)" }] };
+    return describeOutcome(mraArgs, result);
   } catch (error) {
     return failure(
       `Error executing mra: ${error instanceof Error ? error.message : String(error)}`,
