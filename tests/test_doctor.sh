@@ -8,6 +8,7 @@ source "$SCRIPT_DIR/lib/detect-type.sh"
 source "$SCRIPT_DIR/lib/deps.sh"
 source "$SCRIPT_DIR/lib/repos.sh"
 source "$SCRIPT_DIR/lib/db.sh"
+source "$SCRIPT_DIR/lib/validate.sh"
 source "$SCRIPT_DIR/lib/doctor.sh"
 
 errors=0
@@ -117,12 +118,151 @@ echo '{"databases":{}}' > "$tmp_ws4/.collab/db.json"
 jq -n '{version:1,workspace:"test",gitOrg:"git@github.com:test",lastScan:"2024-01-01T00:00:00Z",projects:{}}' \
   > "$tmp_ws4/.collab/dep-graph.json"
 
-if run_doctor "$tmp_ws4" "" 2>/dev/null; then
+if run_doctor "$tmp_ws4" "" >/dev/null 2>&1; then
   echo "PASS: run_doctor runs without crashing on minimal workspace"
 else
   echo "PASS: run_doctor exits non-zero on minimal workspace (acceptable)"
 fi
 rm -rf "$tmp_ws4"
+
+# ---------------------------------------------------------------------------
+# `mra doctor` as a script or an agent sees it: the exit code says whether a
+# check failed, and the report is on stdout.
+#
+# The tools doctor probes are stubbed so the result does not depend on whether
+# this machine has a docker daemon or gh.
+# ---------------------------------------------------------------------------
+DOCTOR_TMP=$(mktemp -d)
+trap 'rm -rf "$DOCTOR_TMP"' EXIT
+mkdir -p "$DOCTOR_TMP/bin" "$DOCTOR_TMP/home"
+for tool in docker gh yq; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$DOCTOR_TMP/bin/$tool"
+  chmod +x "$DOCTOR_TMP/bin/$tool"
+done
+
+# make_workspace <dir> <project>: one project in the graph, no directory yet.
+make_workspace() {
+  mkdir -p "$1/.collab"
+  jq -n --arg p "$2" '{version:1,workspace:"test",gitOrg:"git@github.com:test",
+    lastScan:"2024-01-01T00:00:00Z",
+    projects:{($p):{type:"unknown",deps:{},consumedBy:[],confidence:{}}}}' \
+    > "$1/.collab/dep-graph.json"
+}
+
+# run_mra_doctor <workspace> [env assignments...]: stdout, stderr and exit code
+# land in $DOCTOR_TMP/{out,err,rc}.
+run_mra_doctor() {
+  local ws="$1"; shift
+  local rc=0
+  env -u MRA_ALLOWED_WORKSPACES -u MRA_MCP_OPEN_MODE -u NO_COLOR \
+    HOME="$DOCTOR_TMP/home" PATH="$DOCTOR_TMP/bin:$PATH" MRA_WORKSPACE="$ws" "$@" \
+    bash "$SCRIPT_DIR/bin/mra.sh" doctor \
+    >"$DOCTOR_TMP/out" 2>"$DOCTOR_TMP/err" </dev/null || rc=$?
+  echo "$rc" > "$DOCTOR_TMP/rc"
+}
+
+expect_rc() {
+  local got; got=$(cat "$DOCTOR_TMP/rc")
+  if [[ "$got" == "$2" ]]; then
+    echo "PASS: $1"
+  else
+    echo "FAIL: $1 (exit $got, expected $2)"
+    sed 's/^/    out: /' "$DOCTOR_TMP/out"; sed 's/^/    err: /' "$DOCTOR_TMP/err"
+    errors=$((errors+1))
+  fi
+}
+
+expect_stdout() {
+  if grep -qF -- "$2" "$DOCTOR_TMP/out"; then
+    echo "PASS: $1"
+  else
+    echo "FAIL: $1 (stdout lacks '$2')"
+    sed 's/^/    out: /' "$DOCTOR_TMP/out"; sed 's/^/    err: /' "$DOCTOR_TMP/err"
+    errors=$((errors+1))
+  fi
+}
+
+# A failed check: the project is in the graph but has no directory.
+make_workspace "$DOCTOR_TMP/broken" ghost
+run_mra_doctor "$DOCTOR_TMP/broken"
+expect_rc "doctor exits 1 when a check is an error" 1
+expect_stdout "the failed check is on stdout" "[check] ghost: directory not found"
+expect_stdout "passing checks are on stdout" "[check] git: ok"
+expect_stdout "section headings are on stdout" "[doctor] === Project Checks ==="
+expect_stdout "the error summary is on stdout" "warnings, 1 errors"
+if [[ -s "$DOCTOR_TMP/err" ]]; then
+  echo "FAIL: doctor's report leaked to stderr"; sed 's/^/    err: /' "$DOCTOR_TMP/err"
+  errors=$((errors+1))
+else
+  echo "PASS: nothing from the report is left on stderr"
+fi
+if grep -q $'\033' "$DOCTOR_TMP/out"; then
+  echo "FAIL: doctor wrote colour codes to a file"; errors=$((errors+1))
+else
+  echo "PASS: doctor writes no colour codes to a file"
+fi
+
+# The layout a person reads: headings, then checks, then the summary last.
+layout=$(grep -nE '=== (Basic Checks|Schema Checks|Database Checks|Project Checks|Security Audit|Summary) ===' \
+  "$DOCTOR_TMP/out" | sed -E 's/.*=== (.*) ===/\1/' | tr '\n' ',')
+if [[ "$layout" == "Basic Checks,Schema Checks,Database Checks,Project Checks,Security Audit,Summary," ]]; then
+  echo "PASS: sections keep their order"
+else
+  echo "FAIL: section order changed: $layout"; errors=$((errors+1))
+fi
+if [[ "$(tail -1 "$DOCTOR_TMP/out")" =~ ^\[doctor\]\ [0-9]+\ passed,\ [0-9]+\ warnings,\ 1\ errors$ ]]; then
+  echo "PASS: the summary is the last line"
+else
+  echo "FAIL: last line is not the summary: $(tail -1 "$DOCTOR_TMP/out")"; errors=$((errors+1))
+fi
+
+# A schema failure is an error too.
+mkdir -p "$DOCTOR_TMP/badschema/.collab"
+echo '{"version":"one"}' > "$DOCTOR_TMP/badschema/.collab/dep-graph.json"
+run_mra_doctor "$DOCTOR_TMP/badschema"
+expect_rc "doctor exits 1 when schema validation fails" 1
+expect_stdout "the schema failure is on stdout" "schema validation failed"
+
+# Every check passes.
+make_workspace "$DOCTOR_TMP/healthy" api
+mkdir -p "$DOCTOR_TMP/healthy/api"
+echo '{"databases":{}}' > "$DOCTOR_TMP/healthy/.collab/db.json"
+run_mra_doctor "$DOCTOR_TMP/healthy"
+expect_rc "doctor exits 0 when every check passes" 0
+expect_stdout "a clean run reports no errors" "warnings, 0 errors"
+
+# Warnings only: MCP open mode is a warning, never an error.
+run_mra_doctor "$DOCTOR_TMP/healthy" MRA_MCP_OPEN_MODE=1
+expect_rc "doctor exits 0 when there are only warnings" 0
+expect_stdout "the warning is on stdout" "[security] MCP open mode"
+if grep -qE '[1-9][0-9]* warnings, 0 errors' "$DOCTOR_TMP/out"; then
+  echo "PASS: warnings are counted without becoming errors"
+else
+  echo "FAIL: expected a warning count above zero and no errors"; cat "$DOCTOR_TMP/out"
+  errors=$((errors+1))
+fi
+
+# run_doctor's own return value, for callers that source the library.
+if (PATH="$DOCTOR_TMP/bin:$PATH" run_doctor "$DOCTOR_TMP/broken" "" >/dev/null 2>&1); then
+  echo "FAIL: run_doctor returned 0 with a failed check"; errors=$((errors+1))
+else
+  echo "PASS: run_doctor returns non-zero with a failed check"
+fi
+if (PATH="$DOCTOR_TMP/bin:$PATH" HOME="$DOCTOR_TMP/home" run_doctor "$DOCTOR_TMP/healthy" "" >/dev/null 2>&1); then
+  echo "PASS: run_doctor returns 0 when every check passes"
+else
+  echo "FAIL: run_doctor returned non-zero with no failed check"; errors=$((errors+1))
+fi
+
+# The dashboard's [d] key runs doctor and then waits for a key. A failed check
+# must not end the dashboard: keys are d, any key to return, q to quit.
+rc=0
+printf 'dxq' | env HOME="$DOCTOR_TMP/home" PATH="$DOCTOR_TMP/bin:$PATH" MRA_WORKSPACE="$DOCTOR_TMP/broken" \
+  bash "$SCRIPT_DIR/bin/mra.sh" dashboard >"$DOCTOR_TMP/out" 2>"$DOCTOR_TMP/err" || rc=$?
+echo "$rc" > "$DOCTOR_TMP/rc"
+expect_rc "the dashboard survives a doctor run with a failed check" 0
+expect_stdout "the dashboard shows the failed check" "ghost: directory not found"
+expect_stdout "the dashboard waits for a key after doctor" "Press any key to return to dashboard..."
 
 # ---------------------------------------------------------------------------
 # Summary
