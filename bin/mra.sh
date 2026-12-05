@@ -11,7 +11,7 @@ MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # what pushed this file over the project's 800-line ceiling (#39).
 # tests/test_lib_loader.sh fails if a lib/*.sh exists that this list omits.
 MRA_LIBS=(
-  colors lock claude-invoke review-verdict args security-log backtest-hunks
+  colors usage lock claude-invoke review-verdict args security-log backtest-hunks
   backtest-groundtruth backtest-blame backtest-metrics
   project-path url-policy validate config project-memory
   preflight detect-type sync branch branch-ops
@@ -42,76 +42,6 @@ done
 unset _mra_lib
 
 
-usage() {
-  cat <<'USAGE'
-Usage: mra <command|project...> [options]
-
-Commands:
-  init <path> --git-org <url>   Initialize a workspace
-  scan [path]                   Re-scan dependency graph
-  deps [project]                Show dependency graph
-  config <key> <value>          Set configuration
-  config project-memory on|off  Load each project's CLAUDE.md/AGENTS.md/.claude/rules (default on)
-  alias <name> <path>           Create workspace alias
-  clean [--logs-older-than Nd]  Clean orphan containers and old logs
-  db [setup|status|import]      Manage databases
-  doctor [project]              Verify environment health
-  ask <project> "<question>"   Query codebase via Claude
-  export [project]              Export project context files
-  test <project> [--integration|--mock]  Run tests in Docker
-  status                        Show workspace status overview
-  log [project]                 View operation history
-  diff                          Show cross-repo diff summary
-  open <project> [--with-deps]  Open project in IDE
-  watch <project|--all>         Watch files and auto-test on change
-  setup <project|--all>         Auto-install dependencies
-  graph [--mermaid|--dot]       Visualize dependency graph
-  cost [--reset]                Show Claude API usage
-  template [repos|db|deps|all]  Generate config templates
-  ci <project> [--with-review] Generate GitHub Actions workflow
-  snapshot [name]               Create a state snapshot
-  snapshots                     List all snapshots
-  rollback <project> [name] [--force] [--ignore-integrity]
-                                Rollback project to snapshot (asks before destroying)
-  rollback --all [name] [--force] [--ignore-integrity]
-                                Rollback all projects (single confirmation for the batch)
-  trust <project>               Grant Docker trust for project (records in .collab/trusted-projects.json)
-  dashboard                    Interactive terminal dashboard
-  federation <subcommand>       Multi-workspace contract management
-  notify [setup|status|test]    Manage notifications
-  lint <project|--all>          Check JS/TS BLOCKER rules
-  sync [--safe] [--push] [--dry-run] [--review] [--json]  Clone/pull; --safe ff-only; --push pushes; --review auto-reviews; --json per-repo {repo,action,ok} array (not with --review)
-  branch status [--all] [--fetch] [--json]  Cross-repo branch overview (default: repos needing attention; --json: machine-readable array of all repos)
-  branch new <name> [repos...]  Create+checkout a branch across repos
-  branch switch <name>          Switch repos that have <name> to it
-  branch pr [--base <ref>] [--dry-run] [repos...]  Push feature branches and open PRs across repos (deps first; repos... = subset)
-  branch merge [--strategy S] [--dry-run] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [repos...]  Merge open PRs across repos (deps first; mergeable+CI gated; --wait-ci polls CI; repos... = subset)
-  review <project> [--pr N] [--provider claude|codex|fallback|dual] [--working] [--range A..B] [--head <ref>] [--no-debate]  Code review
-  integration describe|doctor|review  Versioned machine integration protocol
-  plan <project> "<task>" [--model M] [--dual]  Multi-expert plan; --dual = claude+codex council
-  prd [projects…] [--no-sync]      Interactive cross-repo PRD/spec planner (writes .collab/, opens no issues)
-  prd-issues --req <ID> [--confirm] [--dry-run]   Apply: open the planned issues (operator-run, TTY-gated)
-  prd-scaffold --req <ID> [--confirm] [--dry-run]   Apply: create the greenfield-planned repos (operator-run, TTY-gated)
-  prd-render <path>                 Render a .collab markdown file to .html
-  dev <project> "<task>" [--base R] [--max-rounds N] [--no-pr] [--auto-approve] [--resume] [--dry-run]
-                                Autonomous implement->review->fix->PR loop (headless)
-  test-audit <project> [--model M]     Audit tests vs Kent Beck 11 principles
-  analyze <project> [--ref R] [--model M]  Generate/update project knowledge base (PKB)
-  pkb-status <project> [--json]  PKB health: missing|incomplete|invalid|stale|fresh|unknown
-  eval-review <project> --pr <N> [--baseline <file>] [--strategy S]  Score AI review against a human baseline
-  eval-probe [--out <file>]            Deterministic PKB probe (no LLM): fixed cases, SHA-stamped report
-  eval-ablation <project> [--base R] [--pr N] [--model M]  Run 2x2 PKB/structural ablation arms
-  --all                         Load all projects
-  <project...>                  Load specific projects
-
-Options:
-  --with-deps                   Include upstream/downstream dependencies
-  --depth N                     Dependency traversal depth (default: 1)
-  --no-sync                     Skip git sync
-  --help                        Show this help
-USAGE
-}
-
 resolve_workspace() {
   local workspace=""
 
@@ -139,9 +69,10 @@ resolve_workspace() {
 }
 
 # Commands dispatch by convention: `mra <name>` runs mra_cmd_<name>, with dashes
-# in the name turned into underscores. Anything with no handler is treated as
-# project names — what the old catch-all branch did. Adding a command means
-# adding mra_cmd_<name> to a lib/cmd-*.sh; nothing here changes (#39).
+# in the name turned into underscores. Anything with no handler goes to the
+# launch path, which refuses a name that is not a project in the workspace.
+# Adding a command means adding mra_cmd_<name> to a lib/cmd-*.sh and its usage
+# to lib/usage.sh; nothing here changes (#39).
 #
 # The `declare -F` gate means only a defined function is ever invoked, so a
 # crafted argument cannot reach anything else. (A function exported into the
@@ -157,12 +88,20 @@ _mra_handler_for() {
 main() {
   local command="${1:-}"
 
-  apply_project_memory_env
-
   if [[ -z "$command" || "$command" == "--help" || "$command" == "-h" ]]; then
     usage
     exit 0
   fi
+
+  # Help is answered here, before any handler parses the arguments, so no
+  # command can act on `--help` or need a config or a workspace to explain
+  # itself.
+  if mra_help_requested "$@"; then
+    mra_usage_for "$command" || usage
+    exit 0
+  fi
+
+  apply_project_memory_env || { config_explain_unreadable; exit 2; }
 
   local handler
   handler=$(_mra_handler_for "$command")

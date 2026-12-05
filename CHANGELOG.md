@@ -77,6 +77,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   baseline run that inherited it can be told apart.
 
 ### Fixed
+- **A missing or unreadable `config.json` says so.** Every command, `--help`
+  included, exited 2 with no output. The exit code is still 2, with
+  `config file not found: <path>` or `config file is not readable as JSON`.
 - **Review findings no longer disappear into claude's own `ReportFindings`
   tool.** Every headless call in this project reads the model's final text, so
   a reviewer that reported through that built-in tool instead of writing its
@@ -89,6 +92,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ten call sites, where a site that fell behind showed no symptom.
 
 ### Changed
+- **A name `mra` does not know is refused instead of launched.** `mra stauts`,
+  `mra help` and `mra version` used to be taken as project names: the whole
+  workspace was synced and an interactive session started, which hangs an
+  agent. A name is now launched only when the workspace knows it as a project:
+  a key in `dep-graph.json`, a repo that `repos.json` marks to clone, or a git
+  checkout in the workspace (a linked worktree or a submodule included) that
+  no scan has recorded yet. Anything else
+  prints `unknown command or project: <name>` with the closest command and
+  exits 2, before the preflight and the sync. Outside a workspace an unknown
+  name now exits 2 as well (it was 1, "not in a workspace").
+- **`--help` and `-h` on any command print that command's usage and exit 0.**
+  The dispatcher answers before the command sees its arguments, so nothing
+  acts: `mra snapshot --help` used to create a snapshot named `--help`,
+  `mra scan --help` scanned a workspace of that name, and `mra review --help`
+  exited 1. Where a command takes free text or arbitrary values (`ask`,
+  `config`, `alias`, `integration`), only a leading `--help` is help, so
+  `mra ask api explain -h` still asks the question. Help needs neither a
+  workspace nor a `config.json`. The usage of
+  every command lives in `lib/usage.sh`, which also renders the top-level
+  table and the usage line a command prints on an argument error. In
+  `mra --help`, three entries changed: `review` lists every flag it accepts,
+  `dev` lists `--model`, and `prd --new <name>` has a line.
+- **An argument a command does not understand is an error, before the command
+  acts.** These used to be ignored or misread and now exit 1 with one line:
+  an unknown flag or a second path to `init`; any unknown argument to `clean`,
+  `--all`, `graph`, `cost`, `scan`, `status`, `diff`, `snapshots` and
+  `dashboard`; an unknown flag or a third positional to `rollback`; a second
+  name to `snapshot`; a non-numeric `clean --logs-older-than`; and
+  `review --strategy` with anything other than `light`, `standard` or `debate`
+  (a typo used to run `standard` while the progress line printed the typo).
+  `--depth` takes a non-negative integer, so `--all --depth --no-sync` no
+  longer reads `--no-sync` as the depth and syncs. `config` takes exactly a
+  key and a value, `alias` at most a name, a path and a git org, and a git org
+  (`init --git-org`, the third argument of `alias`) may not start with `-`.
+  A snapshot name may no longer start with `-`. `prd-issues` and
+  `prd-scaffold` check `--req` against the id pattern before it is used in a
+  path, and say `--req requires a value` when it is missing. `config` and
+  `alias` print their usage when a value is missing. Each of the last three
+  used to stop on a shell "unbound variable" error.
 - **The scanner's port and host maps are a workspace's own configuration, not a
   built-in list of somebody's services.** `PORT_TO_SERVICE` and
   `HOST_TO_SERVICE` carried entries that only ever meant anything in one

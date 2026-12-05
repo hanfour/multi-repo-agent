@@ -408,7 +408,7 @@ if [[ $rc -eq 0 ]]; then echo "FAIL: unknown flag should exit non-zero"; errors=
 case "$out" in *"unknown option"*) : ;; *) echo "FAIL: unknown flag should error: $out"; errors=$((errors+1)) ;; esac
 rm -rf "$DP"
 # usage line advertises [repos...]
-grep -q 'branch pr .*\[repos\.\.\.\]' "$SCRIPT_DIR/bin/mra.sh" || { echo "FAIL: usage should advertise 'branch pr ... [repos...]'"; errors=$((errors+1)); }
+bash "$SCRIPT_DIR/bin/mra.sh" --help | grep -q 'branch pr .*\[repos\.\.\.\]' || { echo "FAIL: usage should advertise 'branch pr ... [repos...]'"; errors=$((errors+1)); }
 
 # --- branch merge dispatch: subset validation runs BEFORE gh-auth; strategy still checked ---
 DM=$(mktemp -d); mkdir -p "$DM/.collab"; echo '{"gitOrg":"x","projects":{}}' > "$DM/.collab/dep-graph.json"
@@ -427,7 +427,7 @@ if [[ $rc -eq 0 ]]; then echo "FAIL: unknown flag should exit non-zero"; errors=
 case "$out" in *"unknown option"*) : ;; *) echo "FAIL: unknown flag should error: $out"; errors=$((errors+1)) ;; esac
 rm -rf "$DM"
 # usage line advertises [repos...]
-grep -q 'branch merge .*\[repos\.\.\.\]' "$SCRIPT_DIR/bin/mra.sh" || { echo "FAIL: usage should advertise 'branch merge ... [repos...]'"; errors=$((errors+1)); }
+bash "$SCRIPT_DIR/bin/mra.sh" --help | grep -q 'branch merge .*\[repos\.\.\.\]' || { echo "FAIL: usage should advertise 'branch merge ... [repos...]'"; errors=$((errors+1)); }
 
 # --- pr_workspace subset: dependency order respected within the subset (spec §17.5 #6) ---
 PO=$(mktemp -d); mkdir -p "$PO/.collab"
@@ -548,7 +548,7 @@ case "$out" in *"not a git repo"*) : ;; *) echo "FAIL: expected 'not a git repo'
 case "$out" in *"gh authentication"*) echo "FAIL: subset validation must precede gh-auth: $out"; errors=$((errors+1)) ;; *) : ;; esac
 rm -rf "$DC"
 # usage advertises --wait-ci / --ci-timeout
-grep -q 'branch merge .*--wait-ci' "$SCRIPT_DIR/bin/mra.sh" || { echo "FAIL: usage should advertise --wait-ci"; errors=$((errors+1)); }
+bash "$SCRIPT_DIR/bin/mra.sh" --help | grep -q 'branch merge .*--wait-ci' || { echo "FAIL: usage should advertise --wait-ci"; errors=$((errors+1)); }
 
 if [[ $errors -eq 0 ]]; then
   echo "PASS: pr-ops ordering tests passed"

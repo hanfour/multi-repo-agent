@@ -32,6 +32,10 @@ assert_eq "dry-run" "true" "$DEV_DRY_RUN"
 
 # 3. missing task -> nonzero.
 reset; _dev_parse_args api >/dev/null 2>&1; assert_eq "missing task fails" "1" "$?"
+# 3b. the failure says how to call it, with only this file sourced.
+reset; msg=$(_dev_parse_args api 2>&1)
+case "$msg" in *'usage: mra dev <project> "<task>"'*) ok "missing task prints the usage" ;; *) fail "missing task did not print the usage: $msg" ;; esac
+case "$msg" in *"command not found"*) fail "usage depends on a file that was not loaded: $msg" ;; *) ok "usage needs no other file loaded first" ;; esac
 # 4. missing project+task -> nonzero.
 reset; _dev_parse_args >/dev/null 2>&1; assert_eq "missing all fails" "1" "$?"
 # 5. non-positive max-rounds rejected.
