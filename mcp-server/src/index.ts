@@ -5,18 +5,9 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { TOOLS, findTool } from "./tools.js";
-import { executeMra, stripAnsi } from "./mra-executor.js";
-import {
-  validateToolInput,
-  toolTimeout,
-  InputValidationError,
-} from "./input-validation.js";
-import {
-  loadWorkspacePolicy,
-  resolveAllowedWorkspace,
-  WorkspaceNotAllowedError,
-} from "./workspace-policy.js";
+import { TOOLS } from "./tools.js";
+import { callTool } from "./call-tool.js";
+import { loadWorkspacePolicy } from "./workspace-policy.js";
 
 const policy = loadWorkspacePolicy();
 
@@ -44,87 +35,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 });
 
 // Handle tool calls
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-  const tool = findTool(name);
-
-  if (!tool) {
-    return {
-      content: [{ type: "text", text: `Unknown tool: ${name}` }],
-      isError: true,
-    };
-  }
-
-  let input: Record<string, string>;
-  try {
-    input = validateToolInput(tool, args);
-  } catch (error) {
-    if (error instanceof InputValidationError) {
-      return {
-        content: [{ type: "text", text: error.message }],
-        isError: true,
-      };
-    }
-    throw error;
-  }
-
-  const workspace = input.workspace;
-  if (!workspace) {
-    return {
-      content: [{ type: "text", text: "workspace parameter is required" }],
-      isError: true,
-    };
-  }
-
-  // Use the path the policy authorised, never the caller's string — see
-  // resolveAllowedWorkspace (#40).
-  let resolvedWorkspace: string;
-  try {
-    resolvedWorkspace = resolveAllowedWorkspace(workspace, policy);
-  } catch (error) {
-    if (error instanceof WorkspaceNotAllowedError) {
-      return {
-        content: [{ type: "text", text: error.message }],
-        isError: true,
-      };
-    }
-    throw error;
-  }
-
-  const mraArgs = tool.mraArgs(input);
-  const timeout = toolTimeout(tool);
-
-  try {
-    const result = await executeMra(mraArgs, resolvedWorkspace, timeout);
-    const cleanOutput = stripAnsi(result.output);
-
-    if (result.exitCode !== 0 && !cleanOutput) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `mra ${mraArgs.join(" ")} failed (exit ${result.exitCode}): ${stripAnsi(result.error)}`,
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    return {
-      content: [{ type: "text", text: cleanOutput || "(no output)" }],
-    };
-  } catch (error) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: `Error executing mra: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      ],
-      isError: true,
-    };
-  }
-});
+server.setRequestHandler(CallToolRequestSchema, async (request) =>
+  callTool(request.params.name, request.params.arguments, policy),
+);
 
 // Start server
 async function main(): Promise<void> {
