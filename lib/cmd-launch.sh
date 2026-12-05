@@ -45,14 +45,16 @@ _launch_closest_name() {
 # A name is a project when the workspace says so, in any of the three places
 # a launch has always drawn projects from: the dependency graph, the repo
 # manifest (a repo marked to clone is cloned by the sync that precedes the
-# launch, so it need not be on disk or in the graph yet), or a git repository
-# sitting in the workspace that no scan has recorded yet. All three are reads.
+# launch, so it need not be on disk or in the graph yet), or a git checkout
+# sitting in the workspace that no scan has recorded yet. A linked worktree's
+# or a submodule's .git is a file, so the test is that .git exists. All three
+# are reads.
 _launch_is_project() {
   local workspace="$1" graph_file="$2" name="$3"
   jq -e --arg p "$name" '(.projects // {}) | has($p)' "$graph_file" >/dev/null 2>&1 && return 0
   jq -e --arg p "$name" 'any(.repos[]?; .name == $p and .clone == true)' \
     "$(get_repos_json_path "$workspace")" >/dev/null 2>&1 && return 0
-  [[ -d "$workspace/$name/.git" ]]
+  [[ -e "$workspace/$name/.git" ]]
 }
 
 # Exits 2: the name is neither a command nor a project. $2 says why no project
@@ -78,7 +80,7 @@ mra_cmd_launch_projects() {
     case "$1" in
       --with-deps) with_deps=true; shift ;;
       --depth)
-        if [[ $# -lt 2 ]]; then log_error "--depth requires a value" "mra"; exit 1; fi
+        mra_require_depth "${2-}"
         depth="$2"; shift 2 ;;
       --no-sync) no_sync=true; shift ;;
       -*) log_error "unknown option: $1" "mra"; exit 1 ;;

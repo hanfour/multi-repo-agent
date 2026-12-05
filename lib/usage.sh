@@ -7,6 +7,11 @@
 # is never printed, so the table reads as written with it removed. A command
 # with several forms (branch, rollback) has one entry per form.
 #
+# A synopsis ended by `~~` marks a command whose arguments are free text or
+# arbitrary values (a question, a config value, a file path handed to the
+# protocol). There `--help` is help only as the first argument; later it is
+# the user's text. Every other command answers `--help` anywhere before `--`.
+#
 # tests/test_dispatch_args.sh fails if a command has no entry here.
 
 # shellcheck shell=bash
@@ -19,13 +24,13 @@ Commands:
   init <path> --git-org <url>~   Initialize a workspace
   scan [path]~                   Re-scan dependency graph
   deps [project]~                Show dependency graph
-  config <key> <value>~          Set configuration
-  config project-memory on|off~  Load each project's CLAUDE.md/AGENTS.md/.claude/rules (default on)
-  alias <name> <path>~           Create workspace alias
+  config <key> <value>~~          Set configuration
+  config project-memory on|off~~  Load each project's CLAUDE.md/AGENTS.md/.claude/rules (default on)
+  alias <name> <path>~~           Create workspace alias
   clean [--logs-older-than Nd]~  Clean orphan containers and old logs
   db [setup|status|import]~      Manage databases
   doctor [project]~              Verify environment health
-  ask <project> "<question>"~   Query codebase via Claude
+  ask <project> "<question>"~~   Query codebase via Claude
   export [project]~              Export project context files
   test <project> [--integration|--mock]~  Run tests in Docker
   status~                        Show workspace status overview
@@ -56,7 +61,7 @@ Commands:
   branch pr [--base <ref>] [--dry-run] [repos...]~  Push feature branches and open PRs across repos (deps first; repos... = subset)
   branch merge [--strategy S] [--dry-run] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [repos...]~  Merge open PRs across repos (deps first; mergeable+CI gated; --wait-ci polls CI; repos... = subset)
   review <project> [--pr N] [--base <ref>] [--range A..B] [--head <ref>] [--working] [--provider claude|codex|fallback|dual] [--model M] [--strategy light|standard|debate] [--no-debate] [--personas]~  Code review
-  integration describe|doctor|review~  Versioned machine integration protocol
+  integration describe|doctor|review~~  Versioned machine integration protocol
   plan <project> "<task>" [--model M] [--dual]~  Multi-expert plan; --dual = claude+codex council
   prd [projects…] [--no-sync]~      Interactive cross-repo PRD/spec planner (writes .collab/, opens no issues)
   prd --new <name>~              Plan a new (greenfield) project the same way
@@ -102,7 +107,7 @@ mra_usage_for() {
     {
       cut = index($0, "~")
       syn = substr($0, 3, cut - 3)
-      desc = substr($0, cut + 1); sub(/^ +/, "", desc)
+      desc = substr($0, cut + 1); sub(/^~? */, "", desc)
       split(syn, word, " ")
       hit = (word[1] == cmd)
       if (hit) {
@@ -135,14 +140,46 @@ mra_reject_args() {
   exit 1
 }
 
-# True when the arguments ask for help. Stops at `--`, after which everything
-# is a value.
+# mra_require_depth <value-or-empty>: the value after --depth. Exits 1 unless
+# it is a non-negative integer, so a flag that follows a forgotten value is
+# not consumed as the depth.
+mra_require_depth() {
+  [[ "${1-}" =~ ^[0-9]+$ ]] && return 0
+  log_error "--depth requires a non-negative integer${1:+, got: $1}" "mra"
+  exit 1
+}
+
+# True when the command's table entry ends its synopsis with `~~`.
+mra_usage_takes_free_text() {
+  _mra_usage_source | awk -v cmd="$1" '
+    /^Commands:/ { sec = 1; next }
+    sec && /^$/  { sec = 0 }
+    !sec || /^~/ { next }
+    {
+      cut = index($0, "~")
+      split(substr($0, 3, cut - 3), word, " ")
+      if (word[1] == cmd && substr($0, cut, 2) == "~~") found = 1
+    }
+    END { exit found ? 0 : 1 }
+  '
+}
+
+# mra_help_requested <command> [args...]: true when the arguments ask for
+# help. A leading --help always does. A later one does up to `--`, unless the
+# command takes free text. The table is read only when a later one is found,
+# so an ordinary call pays nothing for it.
 mra_help_requested() {
-  local arg
+  local command="$1" arg
+  shift
+  case "${1-}" in
+    --help|-h) return 0 ;;
+  esac
   for arg in "$@"; do
     case "$arg" in
       --) return 1 ;;
-      --help|-h) return 0 ;;
+      --help|-h)
+        if mra_usage_takes_free_text "$command"; then return 1; fi
+        return 0 ;;
     esac
   done
   return 1

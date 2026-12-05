@@ -97,7 +97,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   workspace was synced and an interactive session started, which hangs an
   agent. A name is now launched only when the workspace knows it as a project:
   a key in `dep-graph.json`, a repo that `repos.json` marks to clone, or a git
-  repository in the workspace that no scan has recorded yet. Anything else
+  checkout in the workspace (a linked worktree or a submodule included) that
+  no scan has recorded yet. Anything else
   prints `unknown command or project: <name>` with the closest command and
   exits 2, before the preflight and the sync. Outside a workspace an unknown
   name now exits 2 as well (it was 1, "not in a workspace").
@@ -105,7 +106,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The dispatcher answers before the command sees its arguments, so nothing
   acts: `mra snapshot --help` used to create a snapshot named `--help`,
   `mra scan --help` scanned a workspace of that name, and `mra review --help`
-  exited 1. Help needs neither a workspace nor a `config.json`. The usage of
+  exited 1. Where a command takes free text or arbitrary values (`ask`,
+  `config`, `alias`, `integration`), only a leading `--help` is help, so
+  `mra ask api explain -h` still asks the question. Help needs neither a
+  workspace nor a `config.json`. The usage of
   every command lives in `lib/usage.sh`, which also renders the top-level
   table and the usage line a command prints on an argument error. In
   `mra --help`, three entries changed: `review` lists every flag it accepts,
@@ -118,6 +122,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   name to `snapshot`; a non-numeric `clean --logs-older-than`; and
   `review --strategy` with anything other than `light`, `standard` or `debate`
   (a typo used to run `standard` while the progress line printed the typo).
+  `--depth` takes a non-negative integer, so `--all --depth --no-sync` no
+  longer reads `--no-sync` as the depth and syncs. `config` takes exactly a
+  key and a value, `alias` at most a name, a path and a git org, and a git org
+  (`init --git-org`, the third argument of `alias`) may not start with `-`.
   A snapshot name may no longer start with `-`. `prd-issues` and
   `prd-scaffold` check `--req` against the id pattern before it is used in a
   path, and say `--req requires a value` when it is missing. `config` and

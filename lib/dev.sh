@@ -168,6 +168,13 @@ _dev_pr_loop() {
   rm -f "$_pr_rv_tmp"
 }
 
+# The parser prints the usage from lib/usage.sh. Load it when this file is
+# sourced on its own, as its tests do.
+if ! declare -F mra_usage_line >/dev/null; then
+  # shellcheck source=lib/usage.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/usage.sh"
+fi
+
 _dev_parse_args() {
   DEV_PROJECT=""; DEV_TASK=""; DEV_BASE="${DEV_BASE:-}"; DEV_MODEL="sonnet"; DEV_MAX_ROUNDS="3"
   DEV_NO_PR=false; DEV_AUTO_APPROVE=false; DEV_RESUME=false; DEV_DRY_RUN=false

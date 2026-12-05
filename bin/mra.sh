@@ -96,7 +96,7 @@ main() {
   # Help is answered here, before any handler parses the arguments, so no
   # command can act on `--help` or need a config or a workspace to explain
   # itself.
-  if mra_help_requested "${@:2}"; then
+  if mra_help_requested "$@"; then
     mra_usage_for "$command" || usage
     exit 0
   fi

@@ -9,6 +9,15 @@
 # the case branch it replaced did, so the `shift` each body opens with means
 # the same thing.
 
+# A git org is the remote base repos are cloned from (git@host:org, a URL, or
+# a path), and reaches git as the start of an argument. Nothing of that kind
+# starts with a dash, so one that does is a flag in the wrong place.
+_mra_require_git_org() {
+  case "$1" in
+    -*) log_error "git org cannot start with '-': $1" "$2"; exit 1 ;;
+  esac
+}
+
 mra_cmd_init() {
   shift
   local path="" git_org=""
@@ -16,6 +25,7 @@ mra_cmd_init() {
     case "$1" in
       --git-org)
         if [[ $# -lt 2 ]]; then log_error "--git-org requires a value" "mra"; exit 1; fi
+        _mra_require_git_org "$2" "mra"
         git_org="$2"; shift 2 ;;
       -*) log_error "unknown option: $1 ($(mra_usage_line init))" "mra"; exit 1 ;;
       *)
@@ -61,13 +71,23 @@ mra_cmd_deps() {
 
 mra_cmd_config() {
   shift
+  # config reads exactly a key and a value. The value is free text (a language
+  # name, a JSON object), so it is told apart by position, not by its shape.
   if [[ $# -lt 2 ]]; then log_error "$(mra_usage_line config)" "config"; exit 1; fi
+  if [[ $# -gt 2 ]]; then
+    log_error "unexpected argument: $3 ($(mra_usage_line config))" "config"; exit 1
+  fi
   config_handle "$@"
 }
 
 mra_cmd_alias() {
   shift
+  # alias reads a name, a workspace path and an optional git org.
   if [[ $# -lt 2 ]]; then log_error "$(mra_usage_line alias)" "alias"; exit 1; fi
+  if [[ $# -gt 3 ]]; then
+    log_error "unexpected argument: $4 ($(mra_usage_line alias))" "alias"; exit 1
+  fi
+  if [[ $# -eq 3 ]]; then _mra_require_git_org "$3" "alias"; fi
   handle_alias "$@"
 }
 
@@ -105,7 +125,7 @@ mra_cmd_all() {
       # Launch options that change nothing when every project is loaded.
       --with-deps) shift ;;
       --depth)
-        if [[ $# -lt 2 ]]; then log_error "--depth requires a value" "mra"; exit 1; fi
+        mra_require_depth "${2-}"
         shift 2 ;;
       -*) log_error "unknown option: $1 ($(mra_usage_line --all))" "mra"; exit 1 ;;
       *)  log_error "unexpected argument: $1 ($(mra_usage_line --all))" "mra"; exit 1 ;;

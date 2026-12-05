@@ -47,6 +47,18 @@ run() {
   out=$(printf '%s' "$out" | sed -E $'s/\x1b\\[[0-9;]*m//g')
 }
 
+# run_cfg <config> <args...>: the same, against a config and a HOME of the
+# test's own, for commands that write to either.
+run_cfg() {
+  out=$(cd "$WS" && PATH="$STUB:$PATH" MRA_WORKSPACE="$WS" MRA_CONFIG="$1" HOME="$HOME_DIR" \
+        MRA_CLAUDE_BIN="$STUB/claude" MRA_CODEX_BIN="$STUB/codex" \
+        perl -e 'alarm 30; exec @ARGV' bash "$MRA" "${@:2}" </dev/null 2>&1); rc=$?
+  out=$(printf '%s' "$out" | sed -E $'s/\x1b\\[[0-9;]*m//g')
+}
+CFG="$ROOT/config.json"; HOME_DIR=$(mktemp -d "$ROOT/home.XXXXXX")
+fresh_cfg()  { cp "$MRA_DIR/config.json" "$CFG"; HOME_DIR=$(mktemp -d "$ROOT/home.XXXXXX"); }
+home_files() { find "$HOME_DIR" -type f | wc -l | tr -d ' '; }
+
 reset_calls() { rm -f "$CALLS"/*; }
 called()      { [[ -s "$CALLS/$1" ]]; }
 synced()      { grep -Eq '(^| )(clone|pull|fetch)( |$)' "$CALLS/git" 2>/dev/null; }
@@ -95,6 +107,13 @@ for project in api loose pending; do
   expect_rc "'$project' launches" 0
   called claude && ok "'$project' reaches claude" || fail "'$project' did not reach claude: $out"
 done
+# A linked worktree's or a submodule's .git is a file, not a directory.
+"$REAL_GIT" -C "$WS/api" worktree add -q "$WS/wt" -b wt-branch
+[[ -f "$WS/wt/.git" ]] || fail "fixture: the worktree's .git should be a file"
+reset_calls; run wt --no-sync
+expect_rc "a git worktree in the workspace launches" 0
+called claude && ok "the worktree reaches claude" || fail "the worktree did not reach claude: $out"
+
 reset_calls; run api --no-sync
 grep -q -- "--add-dir $WS/api" "$CALLS/claude" 2>/dev/null && ok "the project directory is passed to claude" \
   || fail "claude was not given the project directory"
@@ -134,6 +153,23 @@ run review api --help;  expect_rc "--help after other arguments still exits 0" 0
 run stauts --help;      expect_rc "--help on an unknown name shows the general usage" 0
 expect_has "general usage lists commands" "Commands:"
 
+# Where a command takes free text or arbitrary values, only a leading --help
+# is a request for help. Anything later is the user's text.
+reset_calls; run ask api explain -h
+expect_not "a question containing -h is not a request for help" "Usage: mra ask"
+grep -q -- 'explain -h' "$CALLS/claude" 2>/dev/null && ok "the question reaches the model whole" \
+  || fail "the question did not reach the model: $out"
+run ask -h;            expect_has "ask -h is still help" "Usage: mra ask"
+fresh_cfg; run_cfg "$CFG" config output-language --help
+expect_rc "a config value that looks like --help is a value" 0
+[[ "$(jq -r .outputLanguage "$CFG")" == "--help" ]] && ok "and is stored" || fail "the value was not stored: $out"
+run config --help;     expect_has "config --help is still help" "Usage: mra config"
+run alias -h;          expect_has "alias -h is still help" "Usage: mra alias"
+run integration --help; expect_rc "integration --help is help" 0
+run integration review --help
+expect_rc  "integration passes later arguments to the protocol parser" 2
+expect_has "which answers as it always did" "unknown integration review option: --help"
+
 run dev --help;  expect_has "dev usage lists --model" "--model"
 run prd --help;  expect_has "prd usage lists --new" "--new"
 run review --help; review_usage=$(printf '%s\n' "$out" | head -1)
@@ -172,6 +208,43 @@ reset_calls; run --all --bogus
 expect_fail "--all rejects an unknown argument"
 called claude && fail "--all launched despite the unknown argument" || ok "--all did not launch"
 synced && fail "--all synced despite the unknown argument" || ok "--all did not sync"
+
+for bad in "--depth --no-sync" "--depth deep --no-sync" "--depth -1 --no-sync"; do
+  for target in --all api; do
+    reset_calls
+    # shellcheck disable=SC2086  # $bad is a list of arguments
+    run "$target" $bad
+    expect_rc "'$target $bad' exits 1" 1
+    called claude && fail "'$target $bad' launched" || ok "'$target $bad' did not launch"
+    synced && fail "'$target $bad' synced" || ok "'$target $bad' did not sync"
+  done
+done
+reset_calls; run api --with-deps --depth 2 --no-sync
+expect_rc "a numeric --depth still launches" 0
+
+run init "$ROOT/orgws" --git-org --bogus
+expect_fail "init rejects a flag where the git org should be"
+[[ ! -e "$ROOT/orgws" ]] && ok "and created nothing" || fail "init created a workspace"
+
+fresh_cfg; before_cfg=$(cksum < "$CFG")
+run_cfg "$CFG" config auto-scan off --dry-run
+expect_fail "config rejects an argument after the value"
+[[ "$(cksum < "$CFG")" == "$before_cfg" ]] && ok "and wrote nothing" || fail "config wrote despite the extra argument"
+run_cfg "$CFG" config output-language zh-TW
+expect_rc "a value with a dash inside is still a value" 0
+[[ "$(jq -r .outputLanguage "$CFG")" == "zh-TW" ]] && ok "and is stored" || fail "zh-TW was not stored"
+
+fresh_cfg; before_cfg=$(cksum < "$CFG")
+run_cfg "$CFG" alias work "$WS" --dry-run
+expect_fail "alias rejects a flag where the git org should be"
+[[ "$(cksum < "$CFG")" == "$before_cfg" && "$(home_files)" == 0 ]] && ok "and wrote neither the config nor a shell rc" \
+  || fail "alias wrote despite the flag"
+run_cfg "$CFG" alias work "$WS" git@example.com:org extra
+expect_fail "alias rejects a fourth argument"
+[[ "$(cksum < "$CFG")" == "$before_cfg" && "$(home_files)" == 0 ]] && ok "and wrote nothing" || fail "alias wrote despite the extra argument"
+run_cfg "$CFG" alias work "$WS"
+expect_rc "a plain alias still works" 0
+[[ "$(jq -r .aliases.work.workspace "$CFG")" == *"/ws" ]] && ok "and is recorded" || fail "the alias was not recorded: $out"
 
 run graph --foo;      expect_fail "graph rejects an unknown flag"
 expect_one_line       "graph says so in one line"
@@ -223,11 +296,6 @@ run review api --strategy standard --range HEAD..HEAD
 expect_rc "a valid strategy still runs" 0
 
 # --- 4. a missing config file says so ----------------------------------------
-run_cfg() {
-  out=$(cd "$WS" && PATH="$STUB:$PATH" MRA_WORKSPACE="$WS" MRA_CONFIG="$1" \
-        perl -e 'alarm 30; exec @ARGV' bash "$MRA" "${@:2}" </dev/null 2>&1); rc=$?
-  out=$(printf '%s' "$out" | sed -E $'s/\x1b\\[[0-9;]*m//g')
-}
 run_cfg "$ROOT/no-config.json" status
 expect_rc  "a missing config still exits 2" 2
 expect_has "and names the file" "config file not found: $ROOT/no-config.json"
