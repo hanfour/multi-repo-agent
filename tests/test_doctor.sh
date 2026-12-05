@@ -273,47 +273,80 @@ else
   echo "FAIL: run_doctor returned non-zero with no failed check"; errors=$((errors+1))
 fi
 
-# A URL in the report shows where, never the credentials: the report is read by
-# whoever ran doctor, by logs, and by a model through the MCP server.
-check "display url keeps scheme, host and path" \
-  "https://dumps.example.com/a/b.sql.gz" "$(_doctor_display_url "https://dumps.example.com/a/b.sql.gz")"
-check "display url drops userinfo" \
-  "https://dumps.example.com/a/b.sql.gz" "$(_doctor_display_url "https://alice:s3cret@dumps.example.com/a/b.sql.gz")"
-check "display url drops the query and says so" \
-  "https://dumps.example.com:8443/b.sql (query hidden)" "$(_doctor_display_url "https://dumps.example.com:8443/b.sql?X-Amz-Signature=abc&x=1")"
-check "display url drops a fragment" \
-  "https://dumps.example.com/b.sql" "$(_doctor_display_url "https://dumps.example.com/b.sql#token=abc")"
-check "display url with no path" \
-  "http://dumps.example.com (query hidden)" "$(_doctor_display_url "http://tok@dumps.example.com?sig=abc")"
-check "display url whose password holds a slash" \
-  "https://dumps.example.com/b.sql" "$(_doctor_display_url "https://alice:s3/cret@dumps.example.com/b.sql")"
-check "display url keeps an @ that belongs to the path" \
-  "https://registry.example.com/@scope/pkg" "$(_doctor_display_url "https://registry.example.com/@scope/pkg")"
+# A configured URL is never printed, in whole or in part. Where a credential
+# sits in one cannot be told from its shape (userinfo, a path segment, a query,
+# a password with a slash in it), and the report is read by logs and by a model
+# through the MCP server. Doctor says that the source is a URL and stops there.
+url_shapes=(
+  'https://u:12/SECa@hosta.invalid/x'
+  'https://u:pa@ss/SECb@hostb.invalid/x'
+  'https://hostc.invalid/api/SECc/dump.sql'
+  'https://[::1]:443/a/@SECd/pkg'
+  'https://u:SECe@hoste.invalid/x?token=SECf'
+)
+# Every shape three ways: as mra downloads it, and with a scheme it does not
+# download (upper case, another protocol), which is the warning branch.
+url_cases=()
+for shape in "${url_shapes[@]}"; do
+  url_cases+=("$shape" "HTTPS://${shape#https://}" "ftp://${shape#https://}")
+done
 
 make_workspace "$DOCTOR_TMP/urls" api
 mkdir -p "$DOCTOR_TMP/urls/api" "$DOCTOR_TMP/urls/.collab/contracts"
-cat > "$DOCTOR_TMP/urls/.collab/db.json" <<'JSON'
-{"databases":{
-  "main":{"engine":"mysql","schemas":{"app":{"source":"https://dumpuser:dumpPASS1@dumps.example.com/app.sql.gz?X-Amz-Signature=SIGSECRET2"}}},
-  "legacy":{"engine":"mysql","schemas":{},"source":"https://dumps.example.com/legacy.sql?token=TOKSECRET3"}
-}}
-JSON
-echo '[{"name":"billing","url":"https://subuser:subPASS4@contracts.example.com/billing.json?access_token=TOKSECRET5"}]' \
-  > "$DOCTOR_TMP/urls/.collab/contracts/subscriptions.json"
-run_mra_doctor "$DOCTOR_TMP/urls" STUB_DOCKER_PS="mra-db-main mra-db-legacy"
-expect_stdout "a schema dump URL is shown without credentials" \
-  "main/app: source is a URL (https://dumps.example.com/app.sql.gz (query hidden))"
-expect_stdout "a database dump URL is shown without credentials" \
-  "legacy: source is a URL (https://dumps.example.com/legacy.sql (query hidden))"
-expect_stdout "a subscription URL is shown without credentials" \
-  "  - https://contracts.example.com/billing.json (query hidden)"
-if grep -qE 'dumpuser|dumpPASS1|SIGSECRET2|TOKSECRET3|subuser|subPASS4|TOKSECRET5' "$DOCTOR_TMP/out" "$DOCTOR_TMP/err"; then
-  echo "FAIL: doctor printed a credential from a URL"
-  grep -hE 'dumpuser|dumpPASS1|SIGSECRET2|TOKSECRET3|subuser|subPASS4|TOKSECRET5' "$DOCTOR_TMP/out" "$DOCTOR_TMP/err" | sed 's/^/    /'
+db_json='{"databases":{"main":{"engine":"mysql","schemas":{}}}}'
+subs_json='[]'
+containers="mra-db-main"
+i=0
+for url in "${url_cases[@]}"; do
+  i=$((i+1))
+  db_json=$(jq -c --arg u "$url" --arg s "s$i" --arg d "single$i" \
+    '.databases.main.schemas[$s]={source:$u} | .databases[$d]={engine:"mysql",schemas:{},source:$u}' <<<"$db_json")
+  subs_json=$(jq -c --arg u "$url" '. + [{url:$u,subscribedAt:"2024-01-01T00:00:00Z",lastFetched:null}]' <<<"$subs_json")
+  containers="$containers mra-db-single$i"
+done
+printf '%s\n' "$db_json" > "$DOCTOR_TMP/urls/.collab/db.json"
+printf '%s\n' "$subs_json" > "$DOCTOR_TMP/urls/.collab/contracts/subscriptions.json"
+jq -n --arg u "${url_shapes[4]}" '{webhooks:[{enabled:true,url:$u}]}' > "$DOCTOR_TMP/urls/.collab/notify.json"
+
+run_mra_doctor "$DOCTOR_TMP/urls" STUB_DOCKER_PS="$containers"
+# `docker ps | grep -q` under pipefail reported a running container as stopped
+# whenever grep matched and left before docker had finished writing its list.
+count=$(grep -cE '^\[check\] [a-z0-9]+ \(mysql:latest\): running$' "$DOCTOR_TMP/out" || true)
+check "every listed container is seen as running" "16" "$count"
+expect_stdout "a schema source mra downloads is named as a URL, not shown" \
+  "[check] main/s1: source is a remote URL (not shown)"
+expect_stdout "a database source mra downloads is named as a URL, not shown" \
+  "[check] single1: source is a remote URL (not shown)"
+expect_stdout "a schema source with a scheme mra does not download is a warning, not shown" \
+  "[check] main/s2: source is a URL mra does not download (not shown); only http and https sources are fetched"
+expect_stdout "a database source with a scheme mra does not download is a warning, not shown" \
+  "[check] single3: source is a URL mra does not download (not shown); only http and https sources are fetched"
+expect_stdout "subscriptions are reported as a count" \
+  "[security] federation subscriptions: 15 remote URL(s); verify each is intentional (TM-008)"
+expect_stdout "remote dump sources are counted whatever the case of the scheme" \
+  "[security] db.json: 30 remote dump source(s)"
+count=$(grep -c "source is a remote URL (not shown)" "$DOCTOR_TMP/out" || true)
+check "every downloadable source takes the not-shown line" "10" "$count"
+count=$(grep -c "source is a URL mra does not download (not shown)" "$DOCTOR_TMP/out" || true)
+check "every other URL takes the not-shown warning" "20" "$count"
+if grep -qE 'SEC[a-f]|\.invalid|::1|://|@' "$DOCTOR_TMP/out" "$DOCTOR_TMP/err"; then
+  echo "FAIL: doctor printed part of a configured URL"
+  grep -hE 'SEC[a-f]|\.invalid|::1|://|@' "$DOCTOR_TMP/out" "$DOCTOR_TMP/err" | head -8 | sed 's/^/    /'
   errors=$((errors+1))
 else
-  echo "PASS: no URL credential in doctor's output"
+  echo "PASS: no part of a configured URL in doctor's stdout or stderr"
 fi
+if declare -F _doctor_display_url >/dev/null; then
+  echo "FAIL: _doctor_display_url should be gone"; errors=$((errors+1))
+fi
+
+# A source that is a path is still shown as a path.
+make_workspace "$DOCTOR_TMP/paths" api
+mkdir -p "$DOCTOR_TMP/paths/api"
+echo '{"databases":{"main":{"engine":"mysql","schemas":{"app":{"source":"dumps/app.sql"}}}}}' > "$DOCTOR_TMP/paths/.collab/db.json"
+run_mra_doctor "$DOCTOR_TMP/paths" STUB_DOCKER_PS="mra-db-main"
+expect_stdout "a missing local dump still names its path" \
+  "[check] main/app: dump file not found ($DOCTOR_TMP/paths/dumps/app.sql)"
 
 # Capturing the report must not wait for a process a check left running: only
 # doctor's own functions may hold the report's descriptor.
