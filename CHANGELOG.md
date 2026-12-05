@@ -80,6 +80,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.
+- **A failed `mra` command is now a failed MCP tool call.** The MCP server
+  reported an error only when the command exited non-zero and printed nothing on
+  stdout; otherwise it returned stdout alone and dropped stderr and the exit
+  code. `mra_test` with failing tests came back as progress text with no error
+  marker, and `mra_doctor` came back as three summary lines with no failing
+  check. A non-zero exit now always sets `isError`, and the text carries the
+  exit code, stdout and stderr. When a command exits 0 and wrote to stderr, that
+  text follows stdout under a `--- stderr ---` label. A call that exits 0 with
+  nothing on stderr returns exactly what it returned before.
+- **`mra doctor` exits 1 when a check is an error, and prints its report on
+  stdout.** It exited 0 whatever it found, and every check result and the error
+  summary went to stderr, so `mra doctor | grep` and `mra doctor && deploy` both
+  saw a healthy run. Warnings still exit 0. The layout is unchanged, and in a
+  pipe the sections now arrive in the order a terminal shows them. The
+  dashboard's `[d]` key keeps the dashboard open after a failed check.
+- **`mra deps` prints the whole graph and exits 0.** It stopped with exit 1 at
+  the first project that had no infra dependency, so every project after it was
+  missing from the output.
 - **Review findings no longer disappear into claude's own `ReportFindings`
   tool.** Every headless call in this project reads the model's final text, so
   a reviewer that reported through that built-in tool instead of writing its
@@ -131,6 +149,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   path, and say `--req requires a value` when it is missing. `config` and
   `alias` print their usage when a value is missing. Each of the last three
   used to stop on a shell "unbound variable" error.
+- **Colour codes are written only to a terminal.** Log lines sent to a pipe, a
+  file or a command substitution are plain text, and `NO_COLOR` (any non-empty
+  value) turns colour off on a terminal too. The text of every line is the same
+  as before, so a caller that already stripped the codes sees no difference.
+  The interactive dashboard draws with its own escape codes and is unchanged.
 - **The scanner's port and host maps are a workspace's own configuration, not a
   built-in list of somebody's services.** `PORT_TO_SERVICE` and
   `HOST_TO_SERVICE` carried entries that only ever meant anything in one
