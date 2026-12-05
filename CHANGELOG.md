@@ -99,12 +99,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the first project that had no infra dependency, so every project after it was
   missing from the output. `mra deps <name>` for a name that is not in the
   graph exits 1 with one line naming it; it printed an empty `[deps]` line.
-- **`mra doctor` shows URLs without their credentials.** A dump source or a
+- **`mra doctor` no longer prints configured URLs.** A dump source or a
   federation subscription was printed whole, including `user:pass@` and
-  pre-signed or token query strings. The report now shows scheme, host and
-  path, and says `(query hidden)` when a query was dropped. The MCP server also
-  redacts URL userinfo and token query parameters from both streams of every
-  tool, whatever printed them.
+  pre-signed or token query strings, and a credential can also sit in a path
+  segment where no rule on the URL's shape finds it. Doctor now reports a
+  source as `source is a remote URL (not shown)`, or as `source is a URL mra
+  does not download (not shown)` when its scheme is not lower-case `http://` or
+  `https://` (it used to print that one as a missing file path), and reports
+  subscriptions as a count. Sources that are paths are still shown. The security
+  audit counts a URL of any scheme and case as remote. As a best-effort second
+  layer, the MCP server redacts URL userinfo and token query parameters inside
+  URLs in both streams of every tool; text outside a URL is never changed.
+- **`mra doctor` no longer reports a running database container as stopped now
+  and then.** `docker ps | grep -q` under `pipefail` failed whenever grep
+  matched before docker had finished writing its list.
 - **Review findings no longer disappear into claude's own `ReportFindings`
   tool.** Every headless call in this project reads the model's final text, so
   a reviewer that reported through that built-in tool instead of writing its
