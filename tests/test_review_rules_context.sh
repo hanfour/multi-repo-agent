@@ -27,6 +27,9 @@ lacks() {
 eq() {
   if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1 — expected [$2] got [$3]"; fi
 }
+line_count() { awk 'END { print NR }' "$1"; }
+
+RULES_HEADING="## Supplementary Review Rules"
 
 write_rule() {
   local layer="$1" id="$2"
@@ -68,13 +71,44 @@ out=$(review_rules_context_append "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb
 eq "unset rules directory preserves context byte-for-byte" "$BASE_CONTEXT" "$out"
 
 out=$(MRA_REVIEW_RULES_DIR="$TMP/missing" review_rules_context_append \
-  "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb")
-eq "non-directory rules setting is disabled" "$BASE_CONTEXT" "$out"
+  "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb" 2>"$TMP/missing.log")
+eq "a rules setting that is not a directory leaves the context unchanged" "$BASE_CONTEXT" "$out"
+eq "a rules setting that is not a directory warns once" "1" "$(line_count "$TMP/missing.log")"
+has "the warning names the setting" "$(<"$TMP/missing.log")" "MRA_REVIEW_RULES_DIR"
+has "the warning names the path that is not a directory" "$(<"$TMP/missing.log")" "$TMP/missing"
+
+cwd=$(cd "$TMP" && pwd)
+out=$(cd "$TMP" && MRA_REVIEW_RULES_DIR="rules-typo" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "README.md" 2>"$TMP/relative.log")
+eq "a relative rules setting that resolves to nothing leaves the context unchanged" "$BASE_CONTEXT" "$out"
+eq "a relative rules setting warns once even when no changed file selects rules" \
+  "1" "$(line_count "$TMP/relative.log")"
+has "the warning names the directory a relative setting resolved from" "$(<"$TMP/relative.log")" "$cwd"
+
+mkdir -p "$TMP/rules-parent/taxonomy"
+cp "$RULES"/*.md "$TMP/rules-parent/taxonomy/"
+out=$(MRA_REVIEW_RULES_DIR="$TMP/rules-parent" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb" 2>"$TMP/parent.log")
+eq "a rules directory with no rule files leaves the context unchanged" "$BASE_CONTEXT" "$out"
+eq "a rules directory with no rule files warns once" "1" "$(line_count "$TMP/parent.log")"
+has "the warning names the directory with no rules" "$(<"$TMP/parent.log")" "$TMP/rules-parent"
+has "the warning names the layers it looked for" "$(<"$TMP/parent.log")" "rails,common"
 
 out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
   "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb" 2>"$TMP/rails.log")
-has "Rails changes add the rules heading" "$out" "## Team Review Rules"
-has "Rails changes include the framing paragraph" "$out" "past review history"
+section=${out#"$BASE_CONTEXT"}
+has "Rails changes add the rules heading" "$section" "$RULES_HEADING"
+has "the rules section says its categories come from defects past reviews missed" \
+  "$section" "past reviews missed"
+has "the rules section says the rules were written from open-source pull requests" \
+  "$section" "open-source projects' pull requests"
+has "the rules section says the rules are not team policy" "$section" "not team policy"
+lacks "the rules section does not claim the rules come from the team's review history" \
+  "$section" "past review history"
+lacks "the rules section does not name the persona ruleset as the team's" "$section" "團隊規則集"
+lacks "the rules section does not point at a FOCUS block the prompt lacks" "$section" "FOCUS"
+lacks "the rules section carries no persona injection marker" "$section" "RULESET"
+lacks "the rules section carries no do-not-edit marker" "$section" "do not edit"
 has "Rails changes include the Rails rule" "$out" "[rails-base]"
 has "Rails changes include the common rule" "$out" "[common-base]"
 lacks "Rails changes omit Vue rules" "$out" "[vue-base]"
@@ -89,8 +123,9 @@ has "mixed Rails and Vue changes include common rules" "$out" "[common-base]"
 lacks "mixed Rails and Vue changes omit React rules" "$out" "[react-base]"
 
 out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
-  "$BASE_CONTEXT" "$PROJECT" "README.md")
+  "$BASE_CONTEXT" "$PROJECT" "README.md" 2>"$TMP/readme.log")
 eq "README-only changes add no rules section" "$BASE_CONTEXT" "$out"
+eq "README-only changes with a valid rules directory log nothing" "" "$(<"$TMP/readme.log")"
 
 out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
   "$BASE_CONTEXT" "$PROJECT" "src/users.controller.ts")
@@ -165,17 +200,20 @@ prompt_sent_to_codex() {
   env "$@" PROMPT_OUT="$TMP/prompt" MRA_REVIEW_SENTINEL_TOKEN=MRA-REVIEW-COMPLETE \
     MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_WORKSPACE="$WS" MRA_CONFIG="$TMP/config.json" \
     MRA_CODEX_BIN="$BIN/codex" bash "$SCRIPT_DIR/bin/mra.sh" review app --working --no-debate \
-    >/dev/null 2>&1 || true
+    >"$TMP/review.log" 2>&1 || true
   cat "$TMP/prompt" 2>/dev/null || echo "codex-not-called"
 }
 
 unset MRA_REVIEW_RULES_DIR
 prompt=$(prompt_sent_to_codex)
 has "a review without a rules directory still reaches codex" "$prompt" "item.rb"
-lacks "a review without a rules directory sends no rules section" "$prompt" "## Team Review Rules"
+lacks "a review without a rules directory sends no rules section" "$prompt" "$RULES_HEADING"
 
 prompt=$(prompt_sent_to_codex MRA_REVIEW_RULES_DIR="$RULES")
-has "a review with a rules directory sends the rules section to codex" "$prompt" "## Team Review Rules"
+has "a review with a rules directory sends the rules section to codex" "$prompt" "$RULES_HEADING"
+lacks "rules alone are not logged as untrusted repository guidance" \
+  "$(<"$TMP/review.log")" "untrusted repository review guidance loaded"
+has "rules alone are logged as rules" "$(<"$TMP/review.log")" "review rules injected"
 has "the rules codex receives match the changed Ruby file" "$prompt" "[rails-base]"
 has "the rules codex receives include common rules" "$prompt" "[common-base]"
 lacks "the rules codex receives omit layers no changed file selects" "$prompt" "[vue-base]"

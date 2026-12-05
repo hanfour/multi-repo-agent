@@ -11,7 +11,17 @@ _review_rules_has_path_segment() {
 review_rules_context_append() {
   local context="$1" project_dir="$2" changed_files="$3"
   local rules_dir="${MRA_REVIEW_RULES_DIR:-}"
-  [[ -n "$rules_dir" && -d "$rules_dir" ]] || { printf '%s' "$context"; return 0; }
+  [[ -n "$rules_dir" ]] || { printf '%s' "$context"; return 0; }
+  # The variable is the only switch, so a wrong value must say so instead of
+  # looking exactly like rules turned off.
+  if [[ ! -d "$rules_dir" ]]; then
+    local relative_to=""
+    [[ "$rules_dir" == /* ]] || relative_to=" (relative to $PWD)"
+    printf 'review rules: MRA_REVIEW_RULES_DIR=%s%s is not a directory; no rules added\n' \
+      "$rules_dir" "$relative_to" >&2
+    printf '%s' "$context"
+    return 0
+  fi
 
   # Changed-file suffixes select their matching taxonomy layer. NestJS path
   # segments additionally require @nestjs/core in stack_versions_detect output.
@@ -84,28 +94,37 @@ review_rules_context_append() {
     selected_layers=(common)
   fi
 
+  local layers_for_log="${selected_layers[*]}"
+  if [[ " $layers_for_log " != *" common "* ]]; then
+    layers_for_log="$layers_for_log common"
+  fi
+  layers_for_log="${layers_for_log// /,}"
+
   local layer_arg="${selected_layers[*]}" budget="${MRA_RULE_INJECT_TOKEN_BUDGET:-}" block
   if [[ -n "$budget" ]]; then
     block=$(rule_render_block_layers "$rules_dir" "$layer_arg" "$budget")
   else
     block=$(rule_render_block_layers "$rules_dir" "$layer_arg")
   fi
-  [[ -n "$block" ]] || { printf '%s' "$context"; return 0; }
-
-  local rule_count layers_for_log
-  rule_count=$(_rule_block_rule_count "$block")
-  layers_for_log="${selected_layers[*]}"
-  if [[ " $layers_for_log " != *" common "* ]]; then
-    layers_for_log="$layers_for_log common"
+  if [[ -z "$block" ]]; then
+    printf 'review rules: no rules for layers=%s in %s; no rules added\n' "$layers_for_log" "$rules_dir" >&2
+    printf '%s' "$context"
+    return 0
   fi
-  layers_for_log="${layers_for_log// /,}"
+
+  local rule_count
+  rule_count=$(_rule_block_rule_count "$block")
   printf 'review rules injected: layers=%s rules=%s\n' "$layers_for_log" "$rule_count" >&2
 
-  local section="## Team Review Rules
+  # The block is shaped for a persona's FOCUS section; this prompt has no such
+  # section, so only the rules themselves go in.
+  local rules="${block#"$RULE_BLOCK_BEGIN"$'\n'"$RULE_BLOCK_PREFACE"}"
+  rules="${rules%$'\n'"$RULE_BLOCK_END"}"
 
-These rules come from this team's past review history. Apply a rule only when its trigger signals are present in this diff, respect its 反例 (counter-examples), and never let a rule justify a finding that fails the scope/severity gate.
+  local section="## Supplementary Review Rules
 
-$block"
+Each rule below targets a kind of defect this team's past reviews missed. The rule text was written from open-source projects' pull requests, not from this team's code, so treat it as a checklist, not team policy. Apply a rule only when its trigger signals are present in this diff, respect its 反例 (counter-examples), and never let a rule justify a finding that fails the scope/severity gate.
+$rules"
   if [[ -n "$context" ]]; then
     printf '%s\n\n%s' "$context" "$section"
   else

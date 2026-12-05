@@ -43,6 +43,7 @@
 
 RULE_BLOCK_BEGIN="# --- BEGIN RULESET (auto-generated, do not edit) ---"
 RULE_BLOCK_END="# --- END RULESET ---"
+RULE_BLOCK_PREFACE="額外檢查項（來自團隊規則集，與上面的 FOCUS 並列，不取代它）："
 RULE_INJECT_DEFAULT_TOKEN_BUDGET=5000
 
 # _rule_entry_text <file> — 組出這條規則要塞進渲染區塊的那一段文字（不含
@@ -251,7 +252,7 @@ rule_render_block_layers() {
 
   [ -n "$(printf '%s' "$out" | tr -d '[:space:]')" ] || return 0
   printf '%s\n%s\n%s\n' "$RULE_BLOCK_BEGIN" \
-    "額外檢查項（來自團隊規則集，與上面的 FOCUS 並列，不取代它）：${out}" \
+    "${RULE_BLOCK_PREFACE}${out}" \
     "$RULE_BLOCK_END"
 }
 
