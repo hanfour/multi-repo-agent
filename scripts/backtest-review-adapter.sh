@@ -247,11 +247,13 @@ if [[ -n "${MRA_BACKTEST_COND_FILE:-}" ]]; then
     --argjson max_turns "$effective_max_turns" \
     --argjson synth_max_turns "${effective_synth_max_turns:-null}" \
     --arg mra_config_path "$MRA_CONFIG" \
+    --arg review_rules_dir "${MRA_REVIEW_RULES_DIR:-}" \
     '{model: $model, provider: $provider,
       reasoning_effort: (if $reasoning_effort == "" then null else $reasoning_effort end),
       review_mode: $review_mode, max_turns: $max_turns,
       synth_max_turns: $synth_max_turns,
-      worktree_isolated: true, mra_config_path: $mra_config_path}' \
+      worktree_isolated: true, mra_config_path: $mra_config_path,
+      review_rules_dir: (if $review_rules_dir == "" then null else $review_rules_dir end)}' \
     > "$MRA_BACKTEST_COND_FILE" 2>/dev/null; then
     echo "COND_FILE_WRITE_FAILED：無法寫入執行條件記錄 ${MRA_BACKTEST_COND_FILE}(不影響這次 review 本身的結果)" >&2
   fi

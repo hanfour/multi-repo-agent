@@ -27,6 +27,7 @@ MRA_LIBS=(
   review-debate-agents personas review-personas plan-council model-provider
   corpus-targets corpus-fetch corpus-filter corpus-internal corpus-materialize
   rule-schema taxonomy-classes rule-inject
+  review-rules-context
   test-audit pkb pkb-cache pkb-query pkb-prompts pkb-source
   eval eval-probe eval-ablation dev-agent dev
   prd prd-issues prd-scaffold

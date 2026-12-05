@@ -489,6 +489,17 @@ eq "cond 檔的 worktree_isolated 是 adapter 自己回報的 true(隔離就是�
   "true" "$(jq -r '.worktree_isolated' "$COND_FILE_TEST")"
 eq "cond 檔的 mra_config_path 指到這次真正衍生出來的設定檔" "$derived" \
   "$(jq -r '.mra_config_path' "$COND_FILE_TEST")"
+eq "沒設 MRA_REVIEW_RULES_DIR 時，cond 檔的 review_rules_dir 是 JSON null" \
+  "null" "$(jq -e '.review_rules_dir' "$COND_FILE_TEST")"
+
+# 規則段落會進到每一種策略的 context。呼叫端環境裡如果剛好設了
+# MRA_REVIEW_RULES_DIR，「無規則」的基準線會悄悄帶上規則，事後要能從 cond 檔看出來。
+rm -f "$COND_FILE_TEST"
+MRA_BACKTEST_REVIEW_MODE=standard MRA_BACKTEST_CONFIG_DIR="$cfg_dir" \
+  MRA_REVIEW_RULES_DIR="$TMP/some-rules" MRA_BACKTEST_COND_FILE="$COND_FILE_TEST" \
+  "$ADAPTER" review acme/rails-app-1 --pr 101 --strategy personas --json >/dev/null 2>&1
+eq "設了 MRA_REVIEW_RULES_DIR 時，cond 檔記下它的值" \
+  "$TMP/some-rules" "$(jq -r '.review_rules_dir' "$COND_FILE_TEST")"
 
 # --- MRA_REVIEW_STANDARD_MAX_TURNS 可覆蓋，cond 檔跟著換 -------------------
 rm -f "$COND_FILE_TEST"

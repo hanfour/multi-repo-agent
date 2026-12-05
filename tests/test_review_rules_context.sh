@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+PROJECT="$TMP/project"
+RULES="$TMP/rules"
+mkdir -p "$PROJECT" "$RULES" "$TMP/home"
+export HOME="$TMP/home"
+
+source "$SCRIPT_DIR/lib/corpus-targets.sh"
+source "$SCRIPT_DIR/lib/rule-schema.sh"
+source "$SCRIPT_DIR/lib/rule-inject.sh"
+source "$SCRIPT_DIR/lib/stack-versions.sh"
+source "$SCRIPT_DIR/lib/review-rules-context.sh"
+
+errors=0; pass=0
+ok() { echo "PASS: $1"; pass=$((pass + 1)); }
+fail() { echo "FAIL: $1"; errors=$((errors + 1)); }
+has() {
+  if [[ "$2" == *"$3"* ]]; then ok "$1"; else fail "$1 — missing [$3]"; fi
+}
+lacks() {
+  if [[ "$2" != *"$3"* ]]; then ok "$1"; else fail "$1 — unexpectedly found [$3]"; fi
+}
+eq() {
+  if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1 — expected [$2] got [$3]"; fi
+}
+line_count() { awk 'END { print NR }' "$1"; }
+
+RULES_HEADING="## Supplementary Review Rules"
+
+write_rule() {
+  local layer="$1" id="$2"
+  cat > "$RULES/$id.md" <<RULE
+---
+id: $id
+layer: $layer
+frameworks: []
+severity_default: MEDIUM
+---
+
+## 觸發訊號
+Change signal for $id.
+
+## 判準
+Apply $id when its signal is present.
+
+## 嚴重度
+MEDIUM
+
+## 反例
+Do not apply $id when its signal is absent.
+
+## 出處
+- https://example.invalid/reviews/$id
+RULE
+}
+
+write_rule common common-base
+write_rule rails rails-base
+write_rule vue vue-base
+write_rule react react-base
+write_rule nestjs nestjs-base
+
+BASE_CONTEXT=$'## Existing Review Context\n\nBASE_MARKER'
+
+unset MRA_REVIEW_RULES_DIR
+out=$(review_rules_context_append "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb")
+eq "unset rules directory preserves context byte-for-byte" "$BASE_CONTEXT" "$out"
+
+out=$(MRA_REVIEW_RULES_DIR="$TMP/missing" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb" 2>"$TMP/missing.log")
+eq "a rules setting that is not a directory leaves the context unchanged" "$BASE_CONTEXT" "$out"
+eq "a rules setting that is not a directory warns once" "1" "$(line_count "$TMP/missing.log")"
+has "the warning names the setting" "$(<"$TMP/missing.log")" "MRA_REVIEW_RULES_DIR"
+has "the warning names the path that is not a directory" "$(<"$TMP/missing.log")" "$TMP/missing"
+
+cwd=$(cd "$TMP" && pwd)
+out=$(cd "$TMP" && MRA_REVIEW_RULES_DIR="rules-typo" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "README.md" 2>"$TMP/relative.log")
+eq "a relative rules setting that resolves to nothing leaves the context unchanged" "$BASE_CONTEXT" "$out"
+eq "a relative rules setting warns once even when no changed file selects rules" \
+  "1" "$(line_count "$TMP/relative.log")"
+has "the warning names the directory a relative setting resolved from" "$(<"$TMP/relative.log")" "$cwd"
+
+mkdir -p "$TMP/rules-parent/taxonomy"
+cp "$RULES"/*.md "$TMP/rules-parent/taxonomy/"
+out=$(MRA_REVIEW_RULES_DIR="$TMP/rules-parent" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb" 2>"$TMP/parent.log")
+eq "a rules directory with no rule files leaves the context unchanged" "$BASE_CONTEXT" "$out"
+eq "a rules directory with no rule files warns once" "1" "$(line_count "$TMP/parent.log")"
+has "the warning names the directory with no rules" "$(<"$TMP/parent.log")" "$TMP/rules-parent"
+has "the warning names the layers it looked for" "$(<"$TMP/parent.log")" "rails,common"
+
+out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "app/models/item.rb" 2>"$TMP/rails.log")
+section=${out#"$BASE_CONTEXT"}
+has "Rails changes add the rules heading" "$section" "$RULES_HEADING"
+has "the rules section says its categories come from defects past reviews missed" \
+  "$section" "past reviews missed"
+has "the rules section says the rules were written from open-source pull requests" \
+  "$section" "open-source projects' pull requests"
+has "the rules section says the rules are not team policy" "$section" "not team policy"
+lacks "the rules section does not claim the rules come from the team's review history" \
+  "$section" "past review history"
+lacks "the rules section does not name the persona ruleset as the team's" "$section" "團隊規則集"
+lacks "the rules section does not point at a FOCUS block the prompt lacks" "$section" "FOCUS"
+lacks "the rules section carries no persona injection marker" "$section" "RULESET"
+lacks "the rules section carries no do-not-edit marker" "$section" "do not edit"
+has "Rails changes include the Rails rule" "$out" "[rails-base]"
+has "Rails changes include the common rule" "$out" "[common-base]"
+lacks "Rails changes omit Vue rules" "$out" "[vue-base]"
+eq "Rails layer selection is logged once" "1" "$(wc -l < "$TMP/rails.log" | tr -d '[:space:]')"
+has "Rails log records layers and rule count" "$(<"$TMP/rails.log")" "layers=rails,common rules=2"
+
+out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" $'app/page.vue\napp/models/item.rb')
+has "mixed Rails and Vue changes include Rails rules" "$out" "[rails-base]"
+has "mixed Rails and Vue changes include Vue rules" "$out" "[vue-base]"
+has "mixed Rails and Vue changes include common rules" "$out" "[common-base]"
+lacks "mixed Rails and Vue changes omit React rules" "$out" "[react-base]"
+
+out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "README.md" 2>"$TMP/readme.log")
+eq "README-only changes add no rules section" "$BASE_CONTEXT" "$out"
+eq "README-only changes with a valid rules directory log nothing" "" "$(<"$TMP/readme.log")"
+
+# Before bash 4.4, expanding an empty array under set -u is an unbound-variable
+# error that ends the review. macOS ships such a bash as /bin/bash; CI's is newer.
+old_bash=/bin/bash
+if [[ -x "$old_bash" ]] && "$old_bash" -c \
+  '(( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))'; then
+  rules_under_old_bash() {
+    "$old_bash" -c 'set -u
+      source "$1/lib/rule-schema.sh"; source "$1/lib/rule-inject.sh"; source "$1/lib/review-rules-context.sh"
+      MRA_REVIEW_RULES_DIR="$2" review_rules_context_append CTX "$3" "$4"' _ \
+      "$SCRIPT_DIR" "$RULES" "$PROJECT" "$1" 2>&1
+  }
+  has "an old bash under set -u picks rules for a first .tsx file" "$(rules_under_old_bash src/App.tsx)" "[react-base]"
+  eq "an old bash under set -u leaves a README-only change alone" "CTX" "$(rules_under_old_bash README.md)"
+else
+  echo "SKIP: no bash older than 4.4 at $old_bash"
+fi
+
+out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "src/users.controller.ts")
+has "NestJS marker selects NestJS rules" "$out" "[nestjs-base]"
+has "NestJS marker also selects common rules" "$out" "[common-base]"
+lacks "NestJS marker omits Rails rules" "$out" "[rails-base]"
+
+stack_versions_detect() { printf '%s\n' '- react 18.0.0 (declared)'; }
+out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" "backend/users.ts")
+has "backend TypeScript without NestJS gets common rules" "$out" "[common-base]"
+lacks "backend TypeScript without NestJS omits NestJS rules" "$out" "[nestjs-base]"
+
+stack_versions_detect() { printf '%s\n' '- @nestjs/core 10.0.0 (declared)'; }
+out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" $'api/users.ts\nclient.ts\nclient.js')
+has "NestJS dependency plus an API path selects NestJS rules" "$out" "[nestjs-base]"
+has "NestJS path selection includes common rules" "$out" "[common-base]"
+
+stack_versions_detect() { printf '%s\n' '- react 18.0.0 (declared)'; }
+out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
+  "$BASE_CONTEXT" "$PROJECT" $'src/page.tsx\nsrc/client.js')
+has "React files select React rules" "$out" "[react-base]"
+has "plain JavaScript keeps common rules with React" "$out" "[common-base]"
+lacks "React changes omit NestJS rules" "$out" "[nestjs-base]"
+
+for i in {1..8}; do
+  printf -v suffix '%02d' "$i"
+  write_rule rails "rails-$suffix"
+  write_rule common "common-$suffix"
+done
+budget=400
+out=$(MRA_RULE_INJECT_TOKEN_BUDGET="$budget" MRA_REVIEW_RULES_DIR="$RULES" \
+  review_rules_context_append "" "$PROJECT" "app/models/item.rb")
+ids=$(printf '%s\n' "$out" | sed -n 's/^- \[\([^]]*\)\].*/\1/p')
+used=0
+while IFS= read -r id; do
+  [[ -n "$id" ]] || continue
+  tokens=$(( $(_rule_char_count "$(_rule_entry_text "$RULES/$id.md")") / 2 ))
+  used=$((used + tokens))
+done <<< "$ids"
+(( used <= budget )) && ok "selected fixture rules stay within the shared token budget ($used/$budget)" \
+  || fail "selected fixture rules exceed the shared token budget ($used/$budget)"
+has "budgeted rendering includes framework rules" "$ids" "rails-"
+has "budgeted rendering includes common rules" "$ids" "common-"
+id_count=$(printf '%s\n' "$ids" | awk 'NF { count++ } END { print count + 0 }')
+(( id_count > 1 )) \
+  && ok "budgeted rendering selects from many candidate rules" \
+  || fail "budgeted rendering did not select multiple candidate rules"
+
+WS="$TMP/ws"; BIN="$TMP/bin"
+mkdir -p "$WS/.collab" "$WS/app/app/models" "$BIN" "$HOME/.codex"
+printf '{"auth_mode":"api_key","OPENAI_API_KEY":"test-only-key"}\n' > "$HOME/.codex/auth.json"
+echo '{"review":{"providerMode":"codex","allowUserOverride":false}}' > "$TMP/config.json"
+echo '{"gitOrg":"x","projects":{"app":{"type":"rails","deps":{},"consumedBy":[]}}}' > "$WS/.collab/dep-graph.json"
+git -C "$WS/app" init -q -b main
+git -C "$WS/app" config user.email t@t.t
+git -C "$WS/app" config user.name t
+printf 'class Item\nend\n' > "$WS/app/app/models/item.rb"
+git -C "$WS/app" add -A && git -C "$WS/app" commit -qm init
+printf 'class Item\n  def total; 1; end\nend\n' > "$WS/app/app/models/item.rb"
+cat > "$BIN/codex" <<'STUB'
+#!/usr/bin/env bash
+cat > "$PROMPT_OUT"
+echo '{"status":"APPROVED","summary":"ok","comments":[]}'
+echo "===MRA-REVIEW-COMPLETE: APPROVED==="
+STUB
+chmod +x "$BIN/codex"
+
+prompt_sent_to_codex() {
+  rm -f "$TMP/prompt"
+  env "$@" PROMPT_OUT="$TMP/prompt" MRA_REVIEW_SENTINEL_TOKEN=MRA-REVIEW-COMPLETE \
+    MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_WORKSPACE="$WS" MRA_CONFIG="$TMP/config.json" \
+    MRA_CODEX_BIN="$BIN/codex" bash "$SCRIPT_DIR/bin/mra.sh" review app --working --no-debate \
+    >"$TMP/review.log" 2>&1 || true
+  cat "$TMP/prompt" 2>/dev/null || echo "codex-not-called"
+}
+
+unset MRA_REVIEW_RULES_DIR
+prompt=$(prompt_sent_to_codex)
+has "a review without a rules directory still reaches codex" "$prompt" "item.rb"
+lacks "a review without a rules directory sends no rules section" "$prompt" "$RULES_HEADING"
+
+prompt=$(prompt_sent_to_codex MRA_REVIEW_RULES_DIR="$RULES")
+has "a review with a rules directory sends the rules section to codex" "$prompt" "$RULES_HEADING"
+lacks "rules alone are not logged as untrusted repository guidance" \
+  "$(<"$TMP/review.log")" "untrusted repository review guidance loaded"
+has "rules alone are logged as rules" "$(<"$TMP/review.log")" "review rules injected"
+has "the rules codex receives match the changed Ruby file" "$prompt" "[rails-base]"
+has "the rules codex receives include common rules" "$prompt" "[common-base]"
+lacks "the rules codex receives omit layers no changed file selects" "$prompt" "[vue-base]"
+
+echo "---"
+echo "Passed: $pass"
+echo "Failed: $errors"
+exit $((errors > 0 ? 1 : 0))

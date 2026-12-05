@@ -322,8 +322,13 @@ ${structural_context}"
     _review_maybe_stderr_log log_info "structural context loaded (codegraph)" "review"
   fi
 
-  local review_instruction_context=""
-  review_instruction_context=$(review_context_build "$project_dir")
+  local review_instruction_context="" repository_guidance=""
+  repository_guidance=$(review_context_build "$project_dir")
+  review_instruction_context="$repository_guidance"
+  if declare -F review_rules_context_append >/dev/null 2>&1; then
+    review_instruction_context=$(review_rules_context_append \
+      "$repository_guidance" "$project_dir" "$changed_files_for_strategy")
+  fi
   if [[ -n "$review_instruction_context" ]]; then
     if [[ -n "$pkb_context" ]]; then
       pkb_context="${review_instruction_context}
@@ -332,7 +337,9 @@ ${pkb_context}"
     else
       pkb_context="$review_instruction_context"
     fi
-    _review_maybe_stderr_log log_info "untrusted repository review guidance loaded" "review"
+    if [[ -n "$repository_guidance" ]]; then
+      _review_maybe_stderr_log log_info "untrusted repository review guidance loaded" "review"
+    fi
   fi
 
   # --- PR discussion context: let the review see the PR's existing comments /

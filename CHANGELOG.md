@@ -49,6 +49,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `read_at`, when GitHub was read, since later reads see more replies and
   merges.
   Existing fields and sections are unchanged.
+- **With `MRA_REVIEW_RULES_DIR` set, the review prompt carries the rule
+  taxonomy's rules for the files the change touches.** Until now the rules
+  under `agents/review-rules/taxonomy/` reached a model only through the rule
+  backtest, so the `standard` strategy never saw them. Each rule targets a kind
+  of defect this team's past reviews missed, and its text was written from
+  open-source projects' pull requests; the section says so, rather than
+  presenting the rules as team policy. The section, `## Supplementary Review
+  Rules`, joins the repository context that every strategy receives (light,
+  debate and personas as well as `standard`, which production uses), and the
+  changed files pick its layers:
+  `.rb`, `.rake` and `Gemfile` pick `rails`, `.vue` picks `vue`, `.tsx` and
+  `.jsx` pick `react`, and NestJS file names such as `.controller.ts` pick
+  `nestjs`. Another `.ts` file under a `backend`, `server` or `api` directory
+  picks `nestjs` only when the project declares `@nestjs/core`. Every picked
+  layer brings the `common` rules with it, a plain `.ts` or `.js` file picks
+  `common` alone, and a change with no such file gets no section.
+  `lib/rule-inject.sh` renders the rules within its 5000-token budget, which
+  `MRA_RULE_INJECT_TOKEN_BUDGET` overrides. On a backtest of 26 pull requests
+  with 31 known defects, run twice, the miss rate moved no more than it varies
+  between runs, and the share of findings whose severity matched the
+  engineer's went from 0.63 to 0.85 and 0.75. With the variable unset, codex
+  receives the same prompt, byte for byte, as before. A value that is not a
+  directory, or a directory with no rules for the picked layers, prints one
+  warning instead of looking like the variable is unset. The backtest
+  adapter's condition file records the variable as `review_rules_dir`, so a
+  baseline run that inherited it can be told apart.
 
 ### Fixed
 - **Review findings no longer disappear into claude's own `ReportFindings`
