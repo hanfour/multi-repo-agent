@@ -115,8 +115,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   green" for all four; gh before 2.50, which has no `gh pr checks --json`,
   falls back to the plain output. A merge that stops prints what merged, where it stopped
   and why, and what was not reached.
-- **Whether a review finished is one field, and withdrawn findings no longer
-  leave a blocking verdict behind.** Review JSON now carries `outcome`
 - **Whether a review finished is one field, and a withdrawn finding is named
   as withdrawn.** Review JSON now carries `outcome`
   (`complete` or `incomplete`), and an incomplete one carries
@@ -151,6 +149,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sentinel the main path accepted. With both verdict sentinels present,
   CHANGES_REQUESTED wins everywhere, so an APPROVED body under both is now
   incomplete instead of approved.
+- **`mra pkb-status --json` reports a build in progress.** A build from the
+  current checkout writes `meta.json` before any document, so while it ran the
+  state read `incomplete`, the same as a build that broke, and a caller that
+  rebuilds on `incomplete` started a second build. The object gains
+  `build: {running, pid}`, read from `.mra/pkb.lock`; a lock whose owner is gone
+  or older than six hours reads as not running and is left in place. Nothing
+  else in the object changes, and `state` is still the verdict on the files.
+- **A review uses the PKB only when all four core documents are present and
+  valid.** It used to check only for `meta.json`, so a PKB with missing or
+  invalid documents printed `PKB available` and put whatever documents existed
+  into the prompt. Such a PKB is now skipped with one warning naming the
+  documents, and the review keeps the whole project in context. A project with
+  no PKB at all is reviewed as before, without a warning.
+- **`mra analyze` fails when it keeps no valid core document.** It printed
+  `PKB generated: 0 knowledge documents` and exited 0. It now exits 1 with
+  `no valid core document`, both with `MRA_PKB_FROM_REF=0` and when a ref build
+  falls back to the current checkout; that fallback no longer records source
+  provenance for a PKB it did not build. A build that keeps at least one valid
+  core document still exits 0.
+- **`MRA_PKB_FROM_REF=0 mra analyze` kept only the documents generated before
+  the first failure.** Under `set -e` the first generator that failed ended the
+  command, so the documents after it were never moved into place. Every valid
+  document is now kept.
+- **`MRA_PKB_FROM_REF=0 mra analyze` and `mra dev` take the PKB build lock.**
+  Both built in place without it, so they could run alongside a ref build or
+  each other. A held lock now stops them with `PKB analysis already running`
+  (`mra dev` carries on without a PKB, as it did when a build failed).
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.

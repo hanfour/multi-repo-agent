@@ -299,9 +299,17 @@ review_project() {
   [[ "$has_api_change" == "true" ]] && _review_maybe_stderr_log log_warn "API change detected — loading consumer context" "review"
   [[ -n "$consumers" ]] && _review_maybe_stderr_log log_info "consumers: $consumers" "review"
 
-  # --- PKB: Use knowledge base if available ---
-  local pkb_context="" use_pkb=false
+  # --- PKB: Use knowledge base if every core document is present and valid ---
+  # meta.json alone is what a build in progress or a failed build leaves behind;
+  # reviewing against that would feed the model partial or broken documents.
+  local pkb_context="" use_pkb=false pkb_problems=""
   if pkb_exists "$project_dir"; then
+    pkb_problems=$(jq -r '[to_entries[] | select(.value.status != "ok") | "\(.key) \(.value.status)"] | join(", ")' \
+      <<<"$(pkb_core_docs "$project_dir")")
+  fi
+  if [[ -n "$pkb_problems" ]]; then
+    _review_maybe_stderr_log log_warn "PKB not used: core documents $pkb_problems; reviewing with the whole project in context (rebuild with 'mra analyze $project')" "review"
+  elif pkb_exists "$project_dir"; then
     local relevant_modules
     relevant_modules=$(pkb_modules_from_files "$changed_files_for_strategy" "$project_dir")
     # Review uses "standard" tier: sitemap + conventions + architecture + api-surface

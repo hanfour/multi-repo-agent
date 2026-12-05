@@ -89,6 +89,10 @@ pkb_generate() {
   _pkb_keep_doc "$conventions_file" "$pkb/conventions.md"
   _pkb_keep_doc "$api_file" "$pkb/api-surface.md"
 
+  if ! jq -e 'any(.[]; .status == "ok")' <<<"$(pkb_core_docs "$project_dir")" >/dev/null; then
+    log_error "PKB generation for $project failed: no valid core document in $pkb" "pkb"
+    return 1
+  fi
   log_info "[phase 1] core documents generated" "pkb"
 
   # --- Phase 2: Module summaries (sequential, based on sitemap) ---
@@ -206,6 +210,24 @@ _pkb_lock_release() {
   [[ "$owner_pid" == "$BASHPID" ]] || return 0
   rm -f "$lock"
 }
+
+# pkb_generate under the build lock, for callers that build in place. A
+# subshell, so the lock's owner pid ($BASHPID) is the same at acquire and
+# release and the traps stay local. pkb_generate_from_source takes the lock
+# itself and calls pkb_generate directly.
+pkb_generate_locked() (
+  local project="$1" project_dir="$2" lock="$2/.mra/pkb.lock"
+  pkb_ensure_gitignore "$project_dir" || return 1
+  if ! _pkb_lock_acquire "$lock"; then
+    log_error "PKB analysis already running for $project (lock: $lock)" "analyze"
+    return 1
+  fi
+  trap '_pkb_lock_release "$lock"' EXIT
+  trap '_pkb_lock_release "$lock"; exit 130' INT
+  trap '_pkb_lock_release "$lock"; exit 143' TERM
+  trap '_pkb_lock_release "$lock"; exit 129' HUP
+  pkb_generate "$@"
+)
 
 # ---------------------------------------------------------------------------
 # Incremental update — after review or development

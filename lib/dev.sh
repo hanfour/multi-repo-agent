@@ -230,12 +230,13 @@ _dev_branch() {
 }
 
 # Build-if-missing PKB before the first review (D14). Uses the real pkb helpers
-# (pkb_exists / pkb_generate, as called by `mra analyze`). Non-fatal on failure —
-# a missing PKB just risks REVIEW_INCOMPLETE, which the loop already handles.
+# (pkb_exists / pkb_generate_locked, as called by `mra analyze`). Non-fatal on
+# failure or when another build holds the lock: a missing PKB just risks
+# REVIEW_INCOMPLETE, which the loop already handles.
 _dev_ensure_pkb() {
   local dir="$1" project="$2"
   pkb_exists "$dir" 2>/dev/null && return 0
-  pkb_generate "$project" "$dir" "${DEV_MODEL:-sonnet}" "" >/dev/null 2>&1 || true
+  pkb_generate_locked "$project" "$dir" "${DEV_MODEL:-sonnet}" "" >/dev/null 2>&1 || true
 }
 
 # Run one debate review; emit verdict to RF; echo "STATUS|FINGERPRINT".
