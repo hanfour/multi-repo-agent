@@ -1,5 +1,6 @@
 import { findTool } from "./tools.js";
 import { executeMra, stripAnsi, type MraResult } from "./mra-executor.js";
+import { redactSecrets } from "./redact.js";
 import {
   validateToolInput,
   toolTimeout,
@@ -36,8 +37,8 @@ const section = (label: string, body: string): string =>
 // the exit code have to be in it: mra reports failed checks and failed tests on
 // stderr, and a failing command can still print progress on stdout.
 function describeOutcome(mraArgs: string[], result: MraResult): ToolResponse {
-  const stdout = stripAnsi(result.output);
-  const stderr = stripAnsi(result.error);
+  const stdout = redactSecrets(stripAnsi(result.output));
+  const stderr = redactSecrets(stripAnsi(result.error));
 
   if (result.exitCode !== 0) {
     return failure(
