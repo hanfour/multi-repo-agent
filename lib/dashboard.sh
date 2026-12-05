@@ -233,7 +233,8 @@ run_dashboard() {
       d|D)
         _show_cursor
         _clear_screen
-        run_doctor "$workspace" 2>&1
+        # A failed check is something to read here, not a reason to leave.
+        run_doctor "$workspace" 2>&1 || true
         echo ""
         echo "Press any key to return to dashboard..."
         read -rsn1

@@ -1,9 +1,38 @@
 #!/usr/bin/env bash
 # Environment verification: tools, databases, projects
 #
-# Data-returning functions (doctor_basic, doctor_databases, doctor_projects)
-# send all human-readable log output to stderr and write only "pass fail [warn]"
-# counts to stdout so callers can capture them cleanly.
+# Data-returning functions (doctor_basic, doctor_databases, doctor_projects,
+# doctor_security) send all human-readable log output to stderr and write only
+# "pass fail [warn]" counts to stdout so callers can capture them cleanly.
+#
+# run_doctor is the report itself: it puts everything those functions say, and
+# its own lines, on stdout, and returns 1 when any check is an error.
+
+# A configured URL is never printed, not even in part. A credential can sit in
+# the userinfo, in a path segment or in the query, and no rule on the shape of
+# a URL finds all of them, so the report says that a source is a URL and stops.
+# The report is read by logs and by a model through the MCP server.
+#
+# _doctor_is_url <value>: holds scheme:// anywhere, in any case, so leading
+# whitespace or a prefix cannot send a URL down the path branch. A value
+# without one is a path, and paths are still shown.
+_doctor_is_url() {
+  [[ "$1" =~ [A-Za-z][A-Za-z0-9+.-]*:// ]]
+}
+
+# _doctor_report_url_source <label> <source>: prints "pass" or "warn".
+# mra downloads a source only when it starts with lower-case http:// or
+# https:// (lib/db.sh); any other URL is one it will look for on disk and miss.
+_doctor_report_url_source() {
+  local label="$1" source="$2"
+  if [[ "$source" == http://* || "$source" == https://* ]]; then
+    log_info "$label: source is a remote URL (not shown)" "check" >&2
+    echo pass
+  else
+    log_warn "$label: source is a URL mra does not download (not shown); only http and https sources are fetched" "check" >&2
+    echo warn
+  fi
+}
 
 # ---------------------------------------------------------------------------
 # Level 1: Basic checks (preflight + docker daemon)
@@ -126,7 +155,12 @@ doctor_databases() {
     container_name="mra-db-$db_name"
 
     # --- Container running? ---
-    if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${container_name}$"; then
+    # Not `docker ps | grep -q`: grep leaves at the first match, and under
+    # pipefail a docker still writing its list fails the pipeline, so a
+    # running container was reported as stopped now and then.
+    local running_containers
+    running_containers=$(docker ps --format '{{.Names}}' 2>/dev/null || true)
+    if grep -qx -- "$container_name" <<<"$running_containers"; then
       log_success "$db_name ($engine:$version): running" "check" >&2
       ((pass++))
     else
@@ -203,9 +237,12 @@ doctor_databases() {
 
         # --- Dump file exists for this schema? ---
         if [[ -n "$schema_source" && "$schema_source" != "null" ]]; then
-          if [[ "$schema_source" == http://* || "$schema_source" == https://* ]]; then
-            log_info "$db_name/$schema_name: source is a URL ($schema_source)" "check" >&2
-            ((pass++))
+          if _doctor_is_url "$schema_source"; then
+            if [[ "$(_doctor_report_url_source "$db_name/$schema_name" "$schema_source")" == pass ]]; then
+              ((pass++))
+            else
+              ((warn++))
+            fi
           else
             local resolved_source
             if [[ "$schema_source" != /* ]]; then
@@ -254,9 +291,12 @@ doctor_databases() {
 
       # --- Dump file exists? ---
       if [[ -n "$source" && "$source" != "null" ]]; then
-        if [[ "$source" == http://* || "$source" == https://* ]]; then
-          log_info "$db_name: source is a URL ($source)" "check" >&2
-          ((pass++))
+        if _doctor_is_url "$source"; then
+          if [[ "$(_doctor_report_url_source "$db_name" "$source")" == pass ]]; then
+            ((pass++))
+          else
+            ((warn++))
+          fi
         else
           local resolved_source
           if [[ "$source" != /* ]]; then
@@ -473,10 +513,9 @@ doctor_security() {
   local subs_file="$workspace/.collab/contracts/subscriptions.json"
   if [[ -f "$subs_file" ]]; then
     local remote_subs
-    remote_subs=$(jq -r '[.[] | select(.url | startswith("http"))] | length' "$subs_file" 2>/dev/null || echo 0)
+    remote_subs=$(jq -r '[.[] | select(.url | test("^[a-z][a-z0-9+.-]*://"; "i"))] | length' "$subs_file" 2>/dev/null || echo 0)
     if [[ "$remote_subs" -gt 0 ]]; then
       log_warn "federation subscriptions: $remote_subs remote URL(s); verify each is intentional (TM-008)" "security" >&2
-      jq -r '.[] | select(.url | startswith("http")) | "  - " + .url' "$subs_file" 2>/dev/null >&2 || true
       ((warn++)) || true
     fi
   fi
@@ -485,7 +524,7 @@ doctor_security() {
   local notify_file="$workspace/.collab/notify.json"
   if [[ -f "$notify_file" ]]; then
     local enabled_webhooks
-    enabled_webhooks=$(jq -r '[.webhooks // [] | .[] | select(.enabled == true and (.url | startswith("http")))] | length' "$notify_file" 2>/dev/null || echo 0)
+    enabled_webhooks=$(jq -r '[.webhooks // [] | .[] | select(.enabled == true and (.url | test("^[a-z][a-z0-9+.-]*://"; "i")))] | length' "$notify_file" 2>/dev/null || echo 0)
     if [[ "$enabled_webhooks" -gt 0 ]]; then
       log_warn "notify webhooks: $enabled_webhooks enabled remote URL(s); messages leave the host (TM-008)" "security" >&2
       ((warn++)) || true
@@ -501,7 +540,7 @@ doctor_security() {
        to_entries[] |
        .value as $db |
        ((($db.schemas // {}) | to_entries[] | .value.source) // $db.source // "") |
-       select(startswith("http"))
+       select(test("^[a-z][a-z0-9+.-]*://"; "i"))
       ] | length
     ' "$db_file" 2>/dev/null || echo 0)
     if [[ "$remote_dumps" -gt 0 ]]; then
@@ -591,6 +630,21 @@ _doctor_check_prd_allowlist() {
 }
 
 run_doctor() {
+  _run_doctor_report "$@" 2>&1
+}
+
+# _doctor_level <function> [args...]: print the level's counts.
+# The level functions report on stderr because their stdout is the counts the
+# caller captures. fd 3 is the stdout of whoever called this, and `2>&3` puts
+# the report there. `3>&-` then closes it for the function, and callers open
+# it only around the capture (`{ ...; } 3>&1`), so no command a check starts
+# inherits it: a process left running would otherwise hold a captured report
+# open and `$(run_doctor ...)` would wait for it.
+_doctor_level() {
+  "$@" 2>&3 3>&-
+}
+
+_run_doctor_report() {
   local workspace="$1"
   local filter_project="${2:-}"
 
@@ -598,7 +652,7 @@ run_doctor() {
 
   # Level 1: Basic
   local basic_result
-  basic_result=$(doctor_basic)
+  { basic_result=$(_doctor_level doctor_basic); } 3>&1
   local basic_pass basic_fail
   basic_pass=$(echo "$basic_result" | awk '{print $1}')
   basic_fail=$(echo "$basic_result" | awk '{print $2}')
@@ -617,7 +671,7 @@ run_doctor() {
 
   # Level 2: Databases
   local db_result
-  db_result=$(doctor_databases "$workspace")
+  { db_result=$(_doctor_level doctor_databases "$workspace"); } 3>&1
   local db_pass db_fail db_warn
   db_pass=$(echo "$db_result" | awk '{print $1}')
   db_fail=$(echo "$db_result" | awk '{print $2}')
@@ -628,7 +682,7 @@ run_doctor() {
 
   # Level 3: Projects
   local proj_result
-  proj_result=$(doctor_projects "$workspace" "$filter_project")
+  { proj_result=$(_doctor_level doctor_projects "$workspace" "$filter_project"); } 3>&1
   local proj_pass proj_fail proj_warn
   proj_pass=$(echo "$proj_result" | awk '{print $1}')
   proj_fail=$(echo "$proj_result" | awk '{print $2}')
@@ -639,7 +693,7 @@ run_doctor() {
 
   # Level 4: Security audit (TM detection ideas)
   local sec_result
-  sec_result=$(doctor_security "$workspace")
+  { sec_result=$(_doctor_level doctor_security "$workspace"); } 3>&1
   local sec_pass sec_fail sec_warn
   sec_pass=$(echo "$sec_result" | awk '{print $1}')
   sec_fail=$(echo "$sec_result" | awk '{print $2}')
@@ -664,4 +718,6 @@ run_doctor() {
   else
     log_warn "$total_pass passed, $total_warn warnings, $total_fail errors" "doctor"
   fi
+
+  [[ $total_fail -eq 0 ]]
 }

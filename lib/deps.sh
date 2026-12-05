@@ -75,6 +75,11 @@ resolve_with_deps() {
 display_deps() {
   local project="$1" graph_file="$2"
 
+  if ! jq -e --arg p "$project" '.projects | has($p)' "$graph_file" >/dev/null 2>&1; then
+    log_error "project '$project' is not in the dependency graph" "deps"
+    return 1
+  fi
+
   log_info "" "deps"
 
   local consumers deps_infra deps_api
@@ -86,6 +91,9 @@ display_deps() {
   [[ -n "$consumers" ]] && log_info "  $project <- $consumers (API)" ""
   [[ -n "$deps_api" && "$deps_api" != "" ]] && log_info "  $project <- $deps_api (route)" ""
   [[ -n "$deps_infra" && "$deps_infra" != "" ]] && log_info "  $project -> $deps_infra (infra)" ""
+  # A project with no infra dependency is not a failure: without this the
+  # false test above is the function's status, and `mra deps` exits 1.
+  return 0
 }
 
 display_all_deps() {
