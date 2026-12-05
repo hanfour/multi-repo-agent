@@ -42,9 +42,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--model MODEL` fixes the model that classifies replies, and `summary.json`
   records it as `classifier_model` (`null` for the CLI default), so runs months
   apart can be checked for using the same classifier. The classifier now runs
-  with no tools, no MCP servers, no hooks, and without `GH_TOKEN` or
-  `GITHUB_TOKEN`: it reads untrusted reply text, and hooks change what it sees
-  from one run to the next.
+  with no tools, no MCP servers, no hooks, none of the user's settings (output
+  style, plugins), outside the caller's project, and without `GH_TOKEN` or
+  `GITHUB_TOKEN`: it reads untrusted reply text, and those settings would
+  change what it sees from one run to the next. `summary.json` also records
+  `read_at`, when GitHub was read, since later reads see more replies and
+  merges.
   Existing fields and sections are unchanged.
 
 ### Fixed

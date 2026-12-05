@@ -136,6 +136,7 @@ umask 077
 tmp_dir="$(mktemp -d)" || { echo "Could not create temporary directory" >&2; exit 1; }
 trap 'rm -rf "$tmp_dir"' EXIT
 
+read_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 endpoint="repos/${repo}/pulls/comments?"
 if [[ -n "$since" ]]; then
   endpoint+="since=${since}&"
@@ -203,8 +204,10 @@ fi
 
 classifier_bin="${MRA_CLAUDE_BIN:-claude}"
 # Replies are untrusted text, so the classifier gets no tools, MCP servers,
-# hooks, or GitHub token. Hooks also change what it sees from one month to the next.
-classifier_args=(-p --strict-mcp-config --settings '{"disableAllHooks":true}')
+# hooks, or GitHub token. It also loads none of the user's settings (output
+# style, plugins, skills) and runs outside the caller's project, whose memory
+# it would otherwise read, so what it sees does not change between runs.
+classifier_args=(-p --setting-sources "" --strict-mcp-config --settings '{"disableAllHooks":true}')
 if [[ -n "$model" ]]; then classifier_args+=(--model "$model"); fi
 # --tools takes a list, so "" goes last where it cannot swallow another option.
 classifier_args+=(--tools "")
@@ -269,8 +272,8 @@ PROMPT
       : > "$response_file"
       : > "$stderr_file"
       response_ok=false
-      if command -v "$classifier_bin" >/dev/null 2>&1; then
-        if env -u GH_TOKEN -u GITHUB_TOKEN "$classifier_bin" "${classifier_args[@]}" \
+      if classifier_path="$(command -v "$classifier_bin")"; then
+        if (cd "$tmp_dir" && env -u GH_TOKEN -u GITHUB_TOKEN "$classifier_path" "${classifier_args[@]}") \
           < "$prompt_file" > "$response_file" 2> "$stderr_file"; then
           _extract_json_array "$response_file" "$classifier_json"
           if jq -e 'type == "array"' "$classifier_json" >/dev/null 2>&1; then
@@ -372,6 +375,7 @@ if ! cp "$tmp_dir/final-comments.jsonl" "$out_dir/comments.jsonl"; then
 fi
 
 if ! jq -s --arg repo "$repo" --arg since "$since" --arg until "$until" --arg model "$model" \
+  --arg read_at "$read_at" \
   --argjson classifier_failed "$classifier_failed_count" '
   def counts($items): {
     accepted: [$items[] | select(.label == "accepted")] | length,
@@ -409,6 +413,7 @@ if ! jq -s --arg repo "$repo" --arg since "$since" --arg until "$until" --arg mo
       total_comments: ($comments | length),
       classifier_failed: $classifier_failed,
       classifier_model: (if $model == "" then null else $model end),
+      read_at: $read_at,
       labels: counts($comments),
       precision: precision($comments),
       by_severity: (reduce ["CRITICAL", "HIGH", "MEDIUM", "LOW", "unknown"][] as $severity

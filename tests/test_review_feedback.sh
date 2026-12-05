@@ -54,7 +54,7 @@ cat > "$TMP/bin/claude" <<'SHIM'
 #!/usr/bin/env bash
 [[ "${1:-}" == "-p" ]] || exit 2
 (IFS='|'; printf '%s\n' "$*") >> "$MRA_TEST_CLASSIFIER_ARGS"
-printf 'GH_TOKEN=%s GITHUB_TOKEN=%s\n' "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" >> "$MRA_TEST_CLASSIFIER_ENV"
+printf 'GH_TOKEN=%s GITHUB_TOKEN=%s PWD=%s\n' "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "$PWD" >> "$MRA_TEST_CLASSIFIER_ENV"
 cat > "$MRA_TEST_CLASSIFIER_STDIN"
 printf 'called\n' >> "$MRA_TEST_CLASSIFIER_INVOCATIONS"
 printf 'classifier diagnostic from stub\n' >&2
@@ -85,7 +85,9 @@ eq() {
 }
 
 DEFAULT_OUT="$HOME/.mra/review-feedback/acme__legacy-api"
-if output="$(GH_TOKEN=gh-secret GITHUB_TOKEN=github-secret \
+CALLER_DIR="$TMP/caller"
+mkdir -p "$CALLER_DIR"
+if output="$(cd "$CALLER_DIR" && GH_TOKEN=gh-secret GITHUB_TOKEN=github-secret \
   "$SCRIPT" --repo acme/legacy-api --bot-login review-bot --since 2026-09-01 2>&1)"; then
   ok "collector handles concatenated paginated arrays"
 else
@@ -102,10 +104,24 @@ eq "paginated API query includes since and per_page" \
   "1" "$(grep -F -c 'api --paginate repos/acme/legacy-api/pulls/comments?since=2026-09-01&per_page=100' "$MRA_TEST_GH_CALLS")"
 eq "classifier receives one batch for six answered comments" \
   "1" "$(wc -l < "$MRA_TEST_CLASSIFIER_INVOCATIONS" | tr -d ' ')"
-eq "classifier runs with no tools, MCP servers, hooks, or positional prompt" \
-  '-p|--strict-mcp-config|--settings|{"disableAllHooks":true}|--tools|' "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
-eq "classifier does not inherit a GitHub token" \
-  "GH_TOKEN= GITHUB_TOKEN=" "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ENV")"
+eq "classifier runs with no user settings, tools, MCP servers, hooks, or positional prompt" \
+  '-p|--setting-sources||--strict-mcp-config|--settings|{"disableAllHooks":true}|--tools|' \
+  "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
+classifier_env="$(tail -n 1 "$MRA_TEST_CLASSIFIER_ENV")"
+case "$classifier_env" in
+  "GH_TOKEN= GITHUB_TOKEN= PWD="*) ok "classifier does not inherit a GitHub token" ;;
+  *) fail "classifier does not inherit a GitHub token — $classifier_env" ;;
+esac
+if [[ "$classifier_env" != *"PWD=$CALLER_DIR" ]]; then
+  ok "classifier does not run in the caller's directory, so it loads none of that project's memory"
+else
+  fail "classifier ran in the caller's directory — $classifier_env"
+fi
+if jq -e '.read_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")' "$DEFAULT_OUT/summary.json" >/dev/null; then
+  ok "the summary records when replies and PR states were read"
+else
+  fail "the summary records when replies and PR states were read — $(jq -c '.read_at' "$DEFAULT_OUT/summary.json")"
+fi
 if grep -Fq 'BEGIN_UNTRUSTED_REVIEW_DATA' "$MRA_TEST_CLASSIFIER_STDIN" \
   && grep -Fq 'END_UNTRUSTED_REVIEW_DATA' "$MRA_TEST_CLASSIFIER_STDIN"; then
   ok "classifier prompt delimits untrusted review data"
@@ -232,8 +248,9 @@ eq "prose-wrapped classifier reply has no failures" \
 cp "$DEFAULT_OUT/comments.jsonl" "$TMP/comments.before"
 cp "$DEFAULT_OUT/summary.json" "$TMP/summary.before"
 "$SCRIPT" --repo acme/legacy-api --bot-login review-bot --since 2026-09-01 >/dev/null 2>&1
+# read_at is when this run read GitHub, so it is the one field allowed to differ.
 if cmp -s "$TMP/comments.before" "$DEFAULT_OUT/comments.jsonl" \
-  && cmp -s "$TMP/summary.before" "$DEFAULT_OUT/summary.json"; then
+  && cmp -s <(jq -S 'del(.read_at)' "$TMP/summary.before") <(jq -S 'del(.read_at)' "$DEFAULT_OUT/summary.json"); then
   ok "rerunning overwrites outputs deterministically"
 else
   fail "rerunning overwrites outputs deterministically"
@@ -329,7 +346,8 @@ MODEL_OUT="$TMP/model"
 : > "$MRA_TEST_CLASSIFIER_ARGS"
 "$SCRIPT" --repo acme/legacy-api --bot-login review-bot --model test-model --out "$MODEL_OUT" >/dev/null 2>&1
 eq "--model reaches the classifier" \
-  '-p|--strict-mcp-config|--settings|{"disableAllHooks":true}|--model|test-model|--tools|' "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
+  '-p|--setting-sources||--strict-mcp-config|--settings|{"disableAllHooks":true}|--model|test-model|--tools|' \
+  "$(tail -n 1 "$MRA_TEST_CLASSIFIER_ARGS")"
 eq "the summary records the classifier model" "test-model" "$(jq -r '.classifier_model' "$MODEL_OUT/summary.json")"
 eq "without --model the summary says the CLI default was used" "null" "$(jq -r '.classifier_model' "$DEFAULT_OUT/summary.json")"
 if output="$("$SCRIPT" --repo acme/legacy-api --bot-login review-bot --until 2026/09/08 2>&1)"; then
