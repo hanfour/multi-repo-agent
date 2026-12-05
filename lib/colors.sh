@@ -9,12 +9,19 @@ readonly CLR_CYAN='\033[0;36m'
 readonly CLR_YELLOW='\033[0;33m'
 readonly CLR_RED='\033[0;31m'
 
+# Colour only when stdout is a terminal and NO_COLOR is unset or empty
+# (https://no-color.org). The check is on fd 1 at the moment of the call, so
+# `log_x ... >&2` and log_error are judged by where they actually write.
 _log() {
-  local color="$1" message="$2" tag="${3:-}"
+  local color="$1" message="$2" tag="${3:-}" reset="$CLR_RESET"
+  if [[ -n "${NO_COLOR:-}" || ! -t 1 ]]; then
+    color=""
+    reset=""
+  fi
   if [[ -n "$tag" ]]; then
-    printf "${color}[%s]${CLR_RESET} %s\n" "$tag" "$message"
+    printf "${color}[%s]${reset} %s\n" "$tag" "$message"
   else
-    printf "${color}%s${CLR_RESET}\n" "$message"
+    printf "${color}%s${reset}\n" "$message"
   fi
 }
 
