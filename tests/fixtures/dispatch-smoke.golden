@@ -16,7 +16,7 @@
 [cost] unknown option: --zz-unknown (usage: mra cost [--reset])
 === db (exit=1) ===
 [db] unknown db command: --zz-unknown (use: setup, status, import)
-=== deps (exit=1) ===
+=== deps (exit=0) ===
 [deps] 
 === dev (exit=1) ===
 [dev] unknown option: --zz-unknown

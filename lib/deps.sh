@@ -86,6 +86,9 @@ display_deps() {
   [[ -n "$consumers" ]] && log_info "  $project <- $consumers (API)" ""
   [[ -n "$deps_api" && "$deps_api" != "" ]] && log_info "  $project <- $deps_api (route)" ""
   [[ -n "$deps_infra" && "$deps_infra" != "" ]] && log_info "  $project -> $deps_infra (infra)" ""
+  # A project with no infra dependency is not a failure: without this the
+  # false test above is the function's status, and `mra deps` exits 1.
+  return 0
 }
 
 display_all_deps() {
