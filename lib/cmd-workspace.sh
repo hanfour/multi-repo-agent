@@ -17,11 +17,16 @@ mra_cmd_init() {
       --git-org)
         if [[ $# -lt 2 ]]; then log_error "--git-org requires a value" "mra"; exit 1; fi
         git_org="$2"; shift 2 ;;
-      *) path="$1"; shift ;;
+      -*) log_error "unknown option: $1 ($(mra_usage_line init))" "mra"; exit 1 ;;
+      *)
+        if [[ -n "$path" ]]; then
+          log_error "unexpected argument: $1 ($(mra_usage_line init))" "mra"; exit 1
+        fi
+        path="$1"; shift ;;
     esac
   done
   if [[ -z "$path" || -z "$git_org" ]]; then
-    log_error "usage: mra init <path> --git-org <url>" "mra"
+    log_error "$(mra_usage_line init)" "mra"
     exit 1
   fi
   run_preflight || true
@@ -30,6 +35,12 @@ mra_cmd_init() {
 
 mra_cmd_scan() {
   shift
+  case "${1:-}" in
+    -*) log_error "unknown option: $1 ($(mra_usage_line scan))" "scan"; exit 1 ;;
+  esac
+  if [[ $# -gt 1 ]]; then
+    log_error "unexpected argument: $2 ($(mra_usage_line scan))" "scan"; exit 1
+  fi
   local workspace
   workspace="${1:-$(resolve_workspace)}"
   handle_scan "$workspace"
@@ -50,11 +61,13 @@ mra_cmd_deps() {
 
 mra_cmd_config() {
   shift
+  if [[ $# -lt 2 ]]; then log_error "$(mra_usage_line config)" "config"; exit 1; fi
   config_handle "$@"
 }
 
 mra_cmd_alias() {
   shift
+  if [[ $# -lt 2 ]]; then log_error "$(mra_usage_line alias)" "alias"; exit 1; fi
   handle_alias "$@"
 }
 
@@ -67,9 +80,13 @@ mra_cmd_clean() {
       --logs-older-than)
         if [[ $# -lt 2 ]]; then log_error "--logs-older-than requires a value" "mra"; exit 1; fi
         logs_age="${2%d}"  # strip trailing 'd'
+        if [[ ! "$logs_age" =~ ^[0-9]+$ ]]; then
+          log_error "--logs-older-than takes a number of days (e.g. 7d), got: $2" "mra"; exit 1
+        fi
         shift 2
         ;;
-      *) shift ;;
+      -*) log_error "unknown option: $1 ($(mra_usage_line clean))" "mra"; exit 1 ;;
+      *)  log_error "unexpected argument: $1 ($(mra_usage_line clean))" "mra"; exit 1 ;;
     esac
   done
   handle_clean "$workspace" "$logs_age"
@@ -85,7 +102,13 @@ mra_cmd_all() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --no-sync) no_sync=true; shift ;;
-      *) shift ;;
+      # Launch options that change nothing when every project is loaded.
+      --with-deps) shift ;;
+      --depth)
+        if [[ $# -lt 2 ]]; then log_error "--depth requires a value" "mra"; exit 1; fi
+        shift 2 ;;
+      -*) log_error "unknown option: $1 ($(mra_usage_line --all))" "mra"; exit 1 ;;
+      *)  log_error "unexpected argument: $1 ($(mra_usage_line --all))" "mra"; exit 1 ;;
     esac
   done
 
@@ -109,7 +132,7 @@ mra_cmd_all() {
     projects+=("$p")
   done < <(list_all_projects "$graph_file")
 
-  launch_claude "$workspace" "$graph_file" "${projects[@]}"
+  launch_claude "$workspace" "$graph_file" ${projects[@]+"${projects[@]}"}
 }
 
 mra_cmd_doctor() {
@@ -121,6 +144,7 @@ mra_cmd_doctor() {
 
 mra_cmd_status() {
   shift
+  mra_reject_args status status "$@"
   local workspace
   workspace=$(resolve_workspace)
   show_status "$workspace"
@@ -135,6 +159,7 @@ mra_cmd_log() {
 
 mra_cmd_diff() {
   shift
+  mra_reject_args diff diff "$@"
   local workspace
   workspace=$(resolve_workspace)
   show_diff_summary "$workspace"
@@ -155,7 +180,7 @@ mra_cmd_watch() {
   elif [[ -n "${1:-}" ]]; then
     watch_project "$workspace" "$1"
   else
-    log_error "usage: mra watch <project|--all>" "watch"; exit 1
+    log_error "$(mra_usage_line watch)" "watch"; exit 1
   fi
 }
 
@@ -167,7 +192,7 @@ mra_cmd_setup() {
   elif [[ -n "${1:-}" ]]; then
     setup_project "$workspace" "$1"
   else
-    log_error "usage: mra setup <project|--all>" "setup"; exit 1
+    log_error "$(mra_usage_line setup)" "setup"; exit 1
   fi
 }
 
@@ -176,15 +201,30 @@ mra_cmd_graph() {
   local workspace format="terminal"
   workspace=$(resolve_workspace)
   case "${1:-}" in
+    "") ;;
     --mermaid) format="mermaid" ;;
     --dot) format="dot" ;;
+    -*) log_error "unknown option: $1 ($(mra_usage_line graph))" "graph"; exit 1 ;;
+    *)  log_error "unexpected argument: $1 ($(mra_usage_line graph))" "graph"; exit 1 ;;
   esac
+  if [[ $# -gt 1 ]]; then
+    log_error "unexpected argument: $2 ($(mra_usage_line graph))" "graph"; exit 1
+  fi
   generate_graph "$workspace" "$format"
 }
 
 mra_cmd_cost() {
   shift
   local workspace; workspace=$(resolve_workspace)
+  case "${1:-}" in
+    "") ;;
+    --reset) ;;
+    -*) log_error "unknown option: $1 ($(mra_usage_line cost))" "cost"; exit 1 ;;
+    *)  log_error "unexpected argument: $1 ($(mra_usage_line cost))" "cost"; exit 1 ;;
+  esac
+  if [[ $# -gt 1 ]]; then
+    log_error "unexpected argument: $2 ($(mra_usage_line cost))" "cost"; exit 1
+  fi
   if [[ "${1:-}" == "--reset" ]]; then
     reset_cost "$workspace"
   else

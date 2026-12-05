@@ -31,7 +31,7 @@ mra_cmd_review() {
     esac
   done
   if [[ "$has_project" == "false" ]]; then
-    log_error "usage: mra review <project> [--pr <N>] [--base <ref>] [--working] [--personas] [--strategy S] [--no-debate]" "review"
+    log_error "$(mra_usage_line review)" "review"
     exit 1
   fi
   local workspace; workspace=$(resolve_workspace)
@@ -120,7 +120,7 @@ mra_cmd_plan() {
     esac
   done
   if [[ -z "$plan_project" || -z "$plan_task" ]]; then
-    log_error "usage: mra plan <project> \"<task>\" [--model <model>] [--dual]" "plan"; exit 1
+    log_error "$(mra_usage_line plan)" "plan"; exit 1
   fi
   local workspace; workspace=$(resolve_workspace)
   local project_dir
@@ -150,7 +150,7 @@ mra_cmd_lint() {
   elif [[ -n "${1:-}" ]]; then
     lint_project "$workspace" "$1" || exit $?
   else
-    log_error "usage: mra lint <project|--all>" "lint"; exit 1
+    log_error "$(mra_usage_line lint)" "lint"; exit 1
   fi
 }
 

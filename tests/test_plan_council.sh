@@ -209,7 +209,7 @@ case "$out" in *codex*) : ;; *) echo "FAIL: preflight error should mention codex
 case "$out" in *"convening council"*) echo "FAIL: council must NOT convene when codex absent: $out"; errors=$((errors+1)) ;; *) : ;; esac
 rm -rf "$PD_WS"
 # 9. usage advertises --dual
-grep -q 'plan .*--dual' "$SCRIPT_DIR/bin/mra.sh" || { echo "FAIL: usage should advertise plan --dual"; errors=$((errors+1)); }
+bash "$SCRIPT_DIR/bin/mra.sh" --help | grep -q 'plan .*--dual' || { echo "FAIL: usage should advertise plan --dual"; errors=$((errors+1)); }
 
 if [[ $errors -eq 0 ]]; then
   echo "PASS: all plan-council tests passed"

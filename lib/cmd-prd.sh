@@ -17,7 +17,7 @@ mra_cmd_prd() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --new)
-        [[ -n "${2:-}" && "$2" != -* ]] || { log_error "usage: mra prd --new <name>" "prd"; exit 1; }
+        [[ -n "${2:-}" && "$2" != -* ]] || { log_error "--new requires a name" "prd"; exit 1; }
         new_name="$2"; shift 2 ;;
       --no-sync) shift ;;  # accepted no-op: the interactive planner never auto-syncs
       -*) log_error "unknown option: $1" "prd"; exit 1 ;;
@@ -42,17 +42,28 @@ mra_cmd_prd() {
   fi
 }
 
+# The id becomes part of a path under .collab/requirements, so it must be an
+# id before anything is read from there.
+_prd_require_req_id() {
+  [[ "$1" =~ $_MRA_ID_REGEX ]] && return 0
+  log_error "invalid requirement id: $1 (must match $_MRA_ID_REGEX)" "prd"
+  exit 1
+}
+
 mra_cmd_prd_issues() {
   shift
   local workspace; workspace=$(resolve_workspace)
   local req="" extra=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --req) req="$2"; shift 2 ;;
+      --req)
+        if [[ $# -lt 2 ]]; then log_error "--req requires a value" "prd"; exit 1; fi
+        req="$2"; shift 2 ;;
       *) extra+=("$1"); shift ;;
     esac
   done
-  [[ -n "$req" ]] || { log_error "usage: mra prd-issues --req <REQ-ID> [--confirm] [--dry-run]" "prd"; exit 1; }
+  [[ -n "$req" ]] || { log_error "$(mra_usage_line prd-issues)" "prd"; exit 1; }
+  _prd_require_req_id "$req"
   local tasks="$workspace/.collab/requirements/$req-tasks.json"
   local prd_html="$workspace/.collab/requirements/$req.html"
   local scope_file="$workspace/.collab/requirements/$req-scope"
@@ -67,11 +78,14 @@ mra_cmd_prd_scaffold() {
   local req="" extra=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --req) req="$2"; shift 2 ;;
+      --req)
+        if [[ $# -lt 2 ]]; then log_error "--req requires a value" "prd"; exit 1; fi
+        req="$2"; shift 2 ;;
       *) extra+=("$1"); shift ;;
     esac
   done
-  [[ -n "$req" ]] || { log_error "usage: mra prd-scaffold --req <REQ-ID> [--confirm] [--dry-run]" "prd"; exit 1; }
+  [[ -n "$req" ]] || { log_error "$(mra_usage_line prd-scaffold)" "prd"; exit 1; }
+  _prd_require_req_id "$req"
   local scaffold="$workspace/.collab/requirements/$req-scaffold.json"
   local tasks="$workspace/.collab/requirements/$req-tasks.json"
   [[ -f "$scaffold" ]] || { log_error "not a greenfield REQ (no scaffold plan) — was it created by 'mra prd --new'?" "prd"; exit 1; }
@@ -80,6 +94,6 @@ mra_cmd_prd_scaffold() {
 
 mra_cmd_prd_render() {
   shift
-  [[ -n "${1:-}" ]] || { log_error "usage: mra prd-render <.collab .md path>" "prd"; exit 1; }
+  [[ -n "${1:-}" ]] || { log_error "$(mra_usage_line prd-render)" "prd"; exit 1; }
   prd_render_html "$1"
 }

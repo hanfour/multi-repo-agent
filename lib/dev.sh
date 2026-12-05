@@ -186,7 +186,7 @@ _dev_parse_args() {
       *)  if [[ -z "$DEV_PROJECT" ]]; then DEV_PROJECT="$1"; else DEV_TASK+="${DEV_TASK:+ }$1"; fi; shift ;;
     esac
   done
-  [[ -z "$DEV_PROJECT" || -z "$DEV_TASK" ]] && { log_error "usage: mra dev <project> \"<task>\" [--base R] [--model M] [--max-rounds N] [--no-pr] [--auto-approve] [--resume] [--dry-run]" "dev"; return 1; }
+  [[ -z "$DEV_PROJECT" || -z "$DEV_TASK" ]] && { log_error "$(mra_usage_line dev)" "dev"; return 1; }
   return 0
 }
 

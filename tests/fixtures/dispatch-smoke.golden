@@ -1,96 +1,83 @@
 === alias (exit=1) ===
-<DIR>/lib/alias.sh: line 5: $2: unbound variable
+[alias] usage: mra alias <name> <path>
 === analyze (exit=1) ===
-[analyze] unknown option: --help
+[analyze] unknown option: --zz-unknown
 === ask (exit=1) ===
-[ask] unknown option: --help
+[ask] unknown option: --zz-unknown
 === branch (exit=1) ===
 [branch] usage: mra branch status|new|switch|pr|merge ...
 === ci (exit=1) ===
-[ci] unknown option: --help
-=== clean (exit=0) ===
-[clean] cleaning orphan containers
-[clean] removed 1 orphan container(s)
-[clean] no logs directory
+[ci] unknown option: --zz-unknown
+=== clean (exit=1) ===
+[mra] unknown option: --zz-unknown (usage: mra clean [--logs-older-than Nd])
 === config (exit=1) ===
-<DIR>/lib/config.sh: line 53: $2: unbound variable
-=== cost (exit=0) ===
-[cost] no usage data yet
+[config] usage: mra config <key> <value>
+=== cost (exit=1) ===
+[cost] unknown option: --zz-unknown (usage: mra cost [--reset])
 === db (exit=1) ===
-[db] unknown db command: --help (use: setup, status, import)
+[db] unknown db command: --zz-unknown (use: setup, status, import)
 === deps (exit=1) ===
 [deps] 
 === dev (exit=1) ===
-[dev] unknown option: --help
-=== diff (exit=0) ===
-PROJECT              BRANCH          UNPUSHED   UNCOMMIT   CHANGED FILES
---------------------------------------------------------------------------------
-[diff] all projects clean
+[dev] unknown option: --zz-unknown
+=== diff (exit=1) ===
+[diff] unknown option: --zz-unknown (usage: mra diff)
 === doctor (exit=0) ===
 [doctor] === Basic Checks ===
 [check] git: ok
 [check] docker: ok
 === eval-review (exit=1) ===
-[eval] unknown option: --help
+[eval] unknown option: --zz-unknown
 === export (exit=1) ===
-[project-path] project name contains disallowed characters: --help
-[export] --help: refusing unsafe or missing project
+[project-path] project name contains disallowed characters: --zz-unknown
+[export] --zz-unknown: refusing unsafe or missing project
 === federation (exit=1) ===
-[federation] unknown federation command: --help (use: publish, subscribe, verify, list, fetch)
-=== graph (exit=0) ===
-
-Dependency Graph
-================
+[federation] unknown federation command: --zz-unknown (use: publish, subscribe, verify, list, fetch)
+=== graph (exit=1) ===
+[graph] unknown option: --zz-unknown (usage: mra graph [--mermaid|--dot])
 === init (exit=1) ===
-[mra] usage: mra init <path> --git-org <url>
+[mra] unknown option: --zz-unknown (usage: mra init <path> --git-org <url>)
 === integration (exit=2) ===
 [integration] usage: mra integration describe|doctor|review
 === lint (exit=1) ===
-[lint] --help: not found
+[lint] --zz-unknown: not found
 === log (exit=0) ===
-[log] no logs found for --help
+[log] no logs found for --zz-unknown
 === notify (exit=1) ===
 [notify] usage: mra notify [setup|status|test]
 === open (exit=1) ===
 [open] no IDE found (install VS Code or Cursor)
 === plan (exit=1) ===
-[plan] unknown option: --help
+[plan] unknown option: --zz-unknown
 === prd (exit=1) ===
-[prd] unknown option: --help
+[prd] unknown option: --zz-unknown
 === prd-issues (exit=1) ===
-[prd] usage: mra prd-issues --req <REQ-ID> [--confirm] [--dry-run]
+[prd] usage: mra prd-issues --req <ID> [--confirm] [--dry-run]
 === prd-render (exit=1) ===
-[prd] prd_render_html: refusing source outside .collab: --help
+[prd] prd_render_html: refusing source outside .collab: --zz-unknown
 === prd-scaffold (exit=1) ===
-[prd] usage: mra prd-scaffold --req <REQ-ID> [--confirm] [--dry-run]
+[prd] usage: mra prd-scaffold --req <ID> [--confirm] [--dry-run]
 === review (exit=1) ===
-[review] usage: mra review <project> [--pr <N>] [--base <ref>] [--working] [--personas] [--strategy S] [--no-debate]
+[review] usage: mra review <project> [--pr N] [--base <ref>] [--range A..B] [--head <ref>] [--working] [--provider claude|codex|fallback|dual] [--model M] [--strategy light|standard|debate] [--no-debate] [--personas]
 === rollback (exit=1) ===
-[project-path] project name contains disallowed characters: --help
+[rollback] unknown option: --zz-unknown (usage: mra rollback <project> [name] [--force] [--ignore-integrity])
 === scan (exit=1) ===
-[scan] no existing dep-graph, running full scan
-[scan] running walker: walk.py
-[scan] scanners found 0 relationship(s)
+[scan] unknown option: --zz-unknown (usage: mra scan [path])
 === setup (exit=1) ===
-[setup] --help: not found
-=== snapshot (exit=0) ===
-[snapshot] creating snapshot: --help
-[snapshot] snapshot '--help' created (0 projects)
-=== snapshots (exit=0) ===
-
-NAME                           TIMESTAMP                 PROJECTS
---------------------------------------------------------------------------------
-=== status (exit=0) ===
-[status] workspace: null | last scan: never
-
-PROJECT              TYPE         BRANCH          CHANGES  STATUS
+[setup] --zz-unknown: not found
+=== snapshot (exit=1) ===
+[snapshot] snapshot name cannot start with '-': --zz-unknown
+=== snapshots (exit=1) ===
+[snapshot] unknown option: --zz-unknown (usage: mra snapshots)
+=== status (exit=1) ===
+[status] unknown option: --zz-unknown (usage: mra status)
 === sync (exit=1) ===
-[sync] unknown option: --help
+[sync] unknown option: --zz-unknown
 === template (exit=1) ===
-[template] unknown template: --help (use: repos, db, deps, all)
+[template] unknown template: --zz-unknown (use: repos, db, deps, all)
 === test (exit=1) ===
-[test] unknown option: --help
+[test] unknown option: --zz-unknown
 === test-audit (exit=1) ===
-[test-audit] unknown option: --help
+[test-audit] unknown option: --zz-unknown
 === trust (exit=1) ===
-[project-path] project name contains disallowed characters: --help
+[project-path] project name contains disallowed characters: --zz-unknown

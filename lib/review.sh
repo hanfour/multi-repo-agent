@@ -77,6 +77,10 @@ review_project() {
         debate=false; shift ;;
       --strategy)
         if [[ $# -lt 2 ]]; then log_error "--strategy requires light|standard|debate" "review"; return 1; fi
+        case "$2" in
+          light|standard|debate) ;;
+          *) log_error "--strategy must be light|standard|debate, got: $2" "review"; return 1 ;;
+        esac
         force_strategy="$2"; shift 2 ;;
       --working)
         working=true; shift ;;
@@ -94,7 +98,7 @@ review_project() {
   done
 
   if [[ -z "$project" ]]; then
-    log_error "usage: mra review <project> [--pr <N>] [--base <ref>] [--provider claude|codex|fallback|dual]" "review"
+    log_error "review: no project given" "review"
     return 1
   fi
 

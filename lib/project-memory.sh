@@ -12,7 +12,7 @@
 # inherits it. Depends on config_get (lib/config.sh).
 apply_project_memory_env() {
   local enabled
-  enabled=$(config_get "loadProjectMemory" 2>/dev/null)
+  enabled=$(config_get "loadProjectMemory" 2>/dev/null) || return 1
   # Default ON: only an explicit "false" disables. A missing key (jq null),
   # "true", or empty all enable. unset (not skip) on OFF so an OFF config is
   # authoritative even over a var the user exported globally in their shell.

@@ -5,6 +5,17 @@ config_get() {
   local key="$1" config_file="${2:-$MRA_CONFIG}"
   jq -r ".$key" "$config_file"
 }
+
+# Says why the config could not be read. Called after a read has failed, so
+# the common path pays for no extra check.
+config_explain_unreadable() {
+  if [[ ! -f "$MRA_CONFIG" ]]; then
+    log_error "config file not found: $MRA_CONFIG (restore config.json in the mra directory, or point MRA_CONFIG at one)" "config"
+  else
+    log_error "config file is not readable as JSON: $MRA_CONFIG" "config"
+  fi
+}
+
 config_set() {
   local key="$1" value="$2" config_file="${3:-$MRA_CONFIG}"
   local tmp; tmp=$(mktemp)

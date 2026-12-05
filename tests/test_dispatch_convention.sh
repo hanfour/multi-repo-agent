@@ -58,15 +58,15 @@ else
   fail "convention dispatch did not reach the handler (rc=$rc): $out"
 fi
 
-# And an unknown name still falls through to the project-launch path rather
-# than erroring — that was the old catch-all branch's job.
+# A name with no handler goes to the launch path, which refuses it unless it
+# is a project. Launching is covered by tests/test_dispatch_args.sh.
 unknown=$("$MRA" zznotacommand 2>&1); urc=$?
 if [[ "$unknown" == *"zzsmoke"* ]]; then
   fail "unknown command reached the wrong handler"
-elif [[ $urc -ne 0 ]]; then
-  ok "unknown name falls through to the project path and is rejected there"
+elif [[ $urc -eq 2 && "$unknown" == *"unknown command or project: zznotacommand"* ]]; then
+  ok "a name that is neither a command nor a project is refused with exit 2"
 else
-  ok "unknown name falls through to the project path"
+  fail "unknown name was not refused (rc=$urc): $unknown"
 fi
 
 echo "---"; echo "Passed: $pass"; echo "Failed: $errors"

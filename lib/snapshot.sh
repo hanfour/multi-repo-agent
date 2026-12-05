@@ -71,6 +71,16 @@ _confirm_rollback() {
   esac
 }
 
+# A snapshot name is typed next to flags (`mra snapshot <name>`,
+# `mra rollback <project> <name> --force`), so a leading dash is a mistyped
+# flag, not a name.
+validate_snapshot_name() {
+  case "$1" in
+    -*) log_error "snapshot name cannot start with '-': $1" "snapshot"; return 1 ;;
+  esac
+  return 0
+}
+
 # Create a snapshot of current state
 create_snapshot() {
   local workspace="$1" name="${2:-}"
