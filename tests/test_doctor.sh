@@ -377,6 +377,15 @@ expect_stdout "the dashboard waits for a key after doctor" "Press any key to ret
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
+# A URL is hidden wherever it sits in the value: leading whitespace or a prefix
+# must not send it down the path branch, which prints the value.
+for value in " https://u:SECRET@host.invalid/d.sql" "dump at https://u:SECRET@host.invalid/d.sql" "HTTPS://host.invalid/x"; do
+  if _doctor_is_url "$value"; then echo "PASS: treated as a URL: [$value]"; else echo "FAIL: not treated as a URL: [$value]"; errors=$((errors + 1)); fi
+done
+for value in "dumps/legacy.sql" "/abs/path/d.sql" "C:/dumps/d.sql" "a b/d.sql"; do
+  if _doctor_is_url "$value"; then echo "FAIL: a path was treated as a URL: [$value]"; errors=$((errors + 1)); else echo "PASS: treated as a path: [$value]"; fi
+done
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: all doctor tests passed"
 else

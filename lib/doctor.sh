@@ -13,10 +13,11 @@
 # a URL finds all of them, so the report says that a source is a URL and stops.
 # The report is read by logs and by a model through the MCP server.
 #
-# _doctor_is_url <value>: scheme://, in any case. A value that is not one is a
-# path, and paths are still shown.
+# _doctor_is_url <value>: holds scheme:// anywhere, in any case, so leading
+# whitespace or a prefix cannot send a URL down the path branch. A value
+# without one is a path, and paths are still shown.
 _doctor_is_url() {
-  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]
+  [[ "$1" =~ [A-Za-z][A-Za-z0-9+.-]*:// ]]
 }
 
 # _doctor_report_url_source <label> <source>: prints "pass" or "warn".
