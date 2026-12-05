@@ -51,7 +51,7 @@ review_rules_context_append() {
         fi
         [[ "$file_match" == true ]] || continue
         matched=true
-        case " ${selected_layers[*]} " in
+        case " ${selected_layers[*]-} " in
           *" $layer "*) ;;
           *) selected_layers+=("$layer") ;;
         esac
@@ -67,7 +67,7 @@ review_rules_context_append() {
         [[ "$stack_versions" == *@nestjs/core* ]] && has_nestjs=true
       fi
       if [[ "$has_nestjs" == true ]]; then
-        case " ${selected_layers[*]} " in
+        case " ${selected_layers[*]-} " in
           *" nestjs "*) ;;
           *) selected_layers+=(nestjs) ;;
         esac
@@ -83,11 +83,12 @@ review_rules_context_append() {
   local -a ordered_layers=()
   for row in "${layer_map[@]}"; do
     layer="${row%%|*}"
-    case " ${selected_layers[*]} " in
+    case " ${selected_layers[*]-} " in
       *" $layer "*) ordered_layers+=("$layer") ;;
     esac
   done
-  selected_layers=("${ordered_layers[@]}")
+  # Bash before 4.4 treats an empty array as unset under set -u, hence the -/+ forms.
+  selected_layers=(${ordered_layers[@]+"${ordered_layers[@]}"})
 
   if [[ ${#selected_layers[@]} -eq 0 ]]; then
     [[ "$common_only" == true ]] || { printf '%s' "$context"; return 0; }

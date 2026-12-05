@@ -127,6 +127,23 @@ out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
 eq "README-only changes add no rules section" "$BASE_CONTEXT" "$out"
 eq "README-only changes with a valid rules directory log nothing" "" "$(<"$TMP/readme.log")"
 
+# Before bash 4.4, expanding an empty array under set -u is an unbound-variable
+# error that ends the review. macOS ships such a bash as /bin/bash; CI's is newer.
+old_bash=/bin/bash
+if [[ -x "$old_bash" ]] && "$old_bash" -c \
+  '(( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))'; then
+  rules_under_old_bash() {
+    "$old_bash" -c 'set -u
+      source "$1/lib/rule-schema.sh"; source "$1/lib/rule-inject.sh"; source "$1/lib/review-rules-context.sh"
+      MRA_REVIEW_RULES_DIR="$2" review_rules_context_append CTX "$3" "$4"' _ \
+      "$SCRIPT_DIR" "$RULES" "$PROJECT" "$1" 2>&1
+  }
+  has "an old bash under set -u picks rules for a first .tsx file" "$(rules_under_old_bash src/App.tsx)" "[react-base]"
+  eq "an old bash under set -u leaves a README-only change alone" "CTX" "$(rules_under_old_bash README.md)"
+else
+  echo "SKIP: no bash older than 4.4 at $old_bash"
+fi
+
 out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
   "$BASE_CONTEXT" "$PROJECT" "src/users.controller.ts")
 has "NestJS marker selects NestJS rules" "$out" "[nestjs-base]"
