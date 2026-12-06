@@ -209,12 +209,17 @@ why_json() { "$MRA" why "$PROJECT" "$@" --json 2>"$TMP/stderr"; }
 STORE="$HOME/.mra/knowledge/$PROJECT"
 
 # --- a failed PR lookup is "could not look up", never "no PR" ----------------
-fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: API rate limit exceeded for user ID 1. (HTTP 403)'
+# gh can print advice before its error; the error is what gets kept.
+fx_fail "$(list_path "$API/commits/$C2/pulls")" 'hint: if you need to wait for this, use this instead of polling:
+    gh event listen --resource x
+  - It prints the first event.
+gh: API rate limit exceeded for user ID 1. (HTTP 403)'
 out=$(why_json src/main.js:2-2 --as-account mra-bot); rc=$?
 check "runs with a failed lookup" 0 "$rc"
 c2=$(jq -c --arg c "$C2" '.candidates[] | select(.commit == $c)' <<<"$out")
 check "failed lookup is unavailable" unavailable "$(jq -r '.prLookup.status' <<<"$c2")"
-contains "failed lookup keeps the error" "rate limit" "$(jq -r '.prLookup.error' <<<"$c2")"
+check "failed lookup keeps gh's error, not its advice" "gh: API rate limit exceeded for user ID 1. (HTTP 403)" \
+  "$(jq -r '.prLookup.error' <<<"$c2")"
 check "failed lookup is not cached" no "$([[ -f "$STORE/commit-prs/$C2.json" ]] && echo yes || echo no)"
 text=$("$MRA" why "$PROJECT" src/main.js:2-2 --as-account mra-bot 2>/dev/null)
 contains "text says the lookup failed" "could not look up the PRs for commit ${C2:0:7}" "$text"

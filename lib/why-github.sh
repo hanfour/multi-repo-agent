@@ -24,9 +24,12 @@ _why_sha256() {
 }
 
 # gh's message for a failed call, one line, bounded.
+# gh can print a `hint:` paragraph (indented continuation lines) before its
+# error; that advice is dropped so the error itself is what gets recorded.
 _why_gh_error() {
   local msg
-  msg=$(tr '\n' ' ' < "$1" | sed 's/  */ /g; s/ *$//')
+  msg=$(awk '/^hint:/ { skip = 1; next } skip && /^[ \t]/ { next } { skip = 0; print }' "$1" \
+    | tr '\n' ' ' | sed 's/  */ /g; s/ *$//')
   [[ -n "$msg" ]] || msg="gh exited $2"
   printf '%s' "${msg:0:300}"
 }
