@@ -65,6 +65,28 @@ has "a row whose diff fails is printed as an error" "$(sed -n 2p "$TMP/out.tsv")
 has "a row whose head cannot be read is printed as an error" "$(sed -n 3p "$TMP/out.tsv")" $'ERROR\tmanifests:'
 has "failed rows are counted as errors, not as same" "$summary" "rows=3 same=1 changed=0 errors=2"
 
+LOST="$TMP/lost"
+mkdir -p "$LOST/a" "$LOST/b"
+git -C "$LOST" init -q -b main
+printf '{"name":"a"}\n' > "$LOST/a/package.json"
+printf '{"name":"b"}\n' > "$LOST/b/package.json"
+printf 'class Item\nend\n' > "$LOST/item.rb"
+git -C "$LOST" add -A && git -C "$LOST" -c user.email=t@t.t -c user.name=t commit -qm a
+lost_base=$(git -C "$LOST" rev-parse HEAD)
+printf 'class Item\n  def total; 1; end\nend\n' > "$LOST/item.rb"
+git -C "$LOST" add -A && git -C "$LOST" -c user.email=t@t.t -c user.name=t commit -qm b
+lost_head=$(git -C "$LOST" rev-parse HEAD)
+lost_blob=$(git -C "$LOST" rev-parse "$lost_head:a/package.json")
+rm -f "$LOST/.git/objects/${lost_blob:0:2}/${lost_blob:2}"
+printf '%s\t%s\t%s\n' "$LOST" "$lost_base" "$lost_head" > "$TMP/rows.tsv"
+replay_with bash || true
+has "a row whose first manifest cannot be read is an error even when a later one can" \
+  "$(<"$TMP/out.tsv")" $'ERROR\tmanifests:'
+has "a row with an unreadable first manifest is counted as an error" \
+  "$(<"$TMP/err.log")" "rows=1 same=0 changed=0 errors=1"
+printf '%s\t%s\t%s\n' "$REPO" "$base" "$head" "$REPO" "$missing" "$head" "$REPO" "$base" "$missing" \
+  > "$TMP/rows.tsv"
+
 old_bash=/bin/bash
 if [[ -x "$old_bash" ]] && "$old_bash" -c '(( BASH_VERSINFO[0] < 4 ))'; then
   if replay_with "$old_bash"; then ok "the replay runs under bash 3"; else fail "the replay fails under bash 3: $(<"$TMP/err.log")"; fi

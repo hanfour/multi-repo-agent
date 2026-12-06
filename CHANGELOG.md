@@ -14,8 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the `lib/` of `--before-ref` (default `origin/main`) on the same rules
   directory and prints the picked layers and rule ids side by side, with
   counts of rows whose selection stayed the same, changed, or could not be
-  computed. A row whose diff or manifests cannot be read is printed as an
-  `ERROR` row and never counted as unchanged. It runs on bash 3.2 and only
+  computed. A row whose diff or any of whose manifests cannot be read is
+  printed as an `ERROR` row and never counted as unchanged. It runs on bash 3.2 and only
   reads the repositories it is given (`git ls-tree`, `show` and `diff`).
 - **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
   outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code

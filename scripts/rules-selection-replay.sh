@@ -85,15 +85,17 @@ layers_of_ids() {
 
 # A project directory holding only the head's package manifests, for a side
 # whose selection code reads them from disk through stack_versions_detect.
+# Callers test it with `if !`, where set -e does not apply, so each step
+# returns on its own failure.
 materialize_manifests() {
-  local repo="$1" head="$2" dest="$3" path
-  mkdir -p "$dest"
-  git -C "$repo" -c core.quotepath=false ls-tree -r --name-only "$head" \
-    | awk '/(^|\/)(package\.json|pnpm-workspace\.yaml)$/ && !/(^|\/)node_modules\//' \
-    | while IFS= read -r path; do
-        mkdir -p "$dest/$(dirname "$path")"
-        git -C "$repo" show "$head:$path" > "$dest/$path"
-      done
+  local repo="$1" head="$2" dest="$3" listing path
+  listing=$(git -C "$repo" -c core.quotepath=false ls-tree -r --name-only "$head") || return 1
+  mkdir -p "$dest" || return 1
+  while IFS= read -r path; do
+    mkdir -p "$dest/$(dirname "$path")" || return 1
+    git -C "$repo" show "$head:$path" > "$dest/$path" || return 1
+  done < <(printf '%s\n' "$listing" \
+    | awk '/(^|\/)(package\.json|pnpm-workspace\.yaml)$/ && !/(^|\/)node_modules\//')
 }
 
 reads_manifests_from_disk() {
