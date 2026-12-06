@@ -1,24 +1,40 @@
 #!/usr/bin/env bash
 # Inject taxonomy rules selected from the files changed in this review.
 
-# The package.json paths a review can see, relative to the repository root.
-# With an empty <revision> the diff ends at the working tree, so the manifests
-# are the ones on disk, tracked or untracked but not ignored; otherwise they are
-# the ones in <revision>'s tree.
+# The revision to pass when the commit a diff ends at is unknown: the files'
+# names still select rules, and no package.json is read.
+REVIEW_RULES_REVISION_UNKNOWN='?'
+
+# The package.json files that exist at an ancestor directory of a changed .ts
+# file, relative to the repository root. With an empty <revision> the diff ends
+# at the working tree and they are looked for on disk; otherwise in
+# <revision>'s tree. A directory inside an installed package (node_modules,
+# bower_components, vendor) is never a candidate.
 _review_rules_manifests() {
-  local project_dir="$1" revision="$2" top listing path
+  local project_dir="$1" revision="$2" ts_files="$3" candidates commit types top path
+  candidates=$(printf '%s\n' "$ts_files" | awk '
+    {
+      print "package.json"
+      n = split($0, part, "/"); dir = ""
+      for (i = 1; i < n; i++) {
+        if (part[i] ~ /^(node_modules|bower_components|vendor)$/) break
+        dir = dir part[i] "/"
+        print dir "package.json"
+      }
+    }' | sort -u)
   if [[ -n "$revision" ]]; then
-    git -C "$project_dir" -c core.quotepath=false \
-      ls-tree -r --full-tree --name-only "$revision" 2>/dev/null
-    return
+    commit=$(git -C "$project_dir" rev-parse --verify --quiet "$revision^{commit}" 2>/dev/null) \
+      || return 1
+    types=$(printf '%s\n' "$candidates" | sed "s|^|$commit:|" \
+      | git -C "$project_dir" cat-file --batch-check='%(objecttype)' 2>/dev/null) || return 1
+    paste <(printf '%s\n' "$candidates") <(printf '%s\n' "$types") \
+      | awk -F'\t' '$2 == "blob" { print $1 }'
+    return 0
   fi
   top=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) || return 1
-  listing=$(git -C "$top" -c core.quotepath=false \
-    ls-files --cached --others --exclude-standard -- '*package.json' 2>/dev/null) || return 1
-  # A tracked manifest deleted on disk is still in the index.
   while IFS= read -r path; do
-    [[ -n "$path" && -f "$top/$path" ]] && printf '%s\n' "$path"
-  done <<< "$listing"
+    [[ -f "$top/$path" ]] && printf '%s\n' "$path"
+  done <<< "$candidates"
   return 0
 }
 
@@ -43,7 +59,11 @@ _review_rules_nestjs_files() {
   local where="at $revision"
   [[ -n "$revision" ]] || where="in the working tree"
   ts_files=$(printf '%s\n' "$changed_files" | grep '\.ts$') || return 0
-  listing=$(_review_rules_manifests "$project_dir" "$revision") || {
+  if [[ "$revision" == "$REVIEW_RULES_REVISION_UNKNOWN" ]]; then
+    printf 'review rules: cannot tell which revision the diff ends at; .ts files get no nestjs rules\n' >&2
+    return 0
+  fi
+  listing=$(_review_rules_manifests "$project_dir" "$revision" "$ts_files") || {
     printf 'review rules: could not list package.json files %s of %s; no nestjs rules\n' \
       "$where" "$project_dir" >&2
     return 0
@@ -110,7 +130,8 @@ _review_rules_block_layers() {
 }
 
 # Appends the rules the changed files select to <context>. <revision> is the
-# commit the diff ends at (HEAD when omitted); an empty one is the working tree.
+# commit the diff ends at (HEAD when omitted); an empty one is the working tree,
+# and REVIEW_RULES_REVISION_UNKNOWN keeps every layer but nestjs, which needs it.
 review_rules_context_append() {
   local context="$1" project_dir="$2" changed_files="$3" revision="${4-HEAD}"
   local rules_dir="${MRA_REVIEW_RULES_DIR:-}"

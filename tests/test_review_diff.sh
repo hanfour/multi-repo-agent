@@ -98,23 +98,47 @@ unicode_files=$(review_diff_files "$U" working "")
 [[ "$unicode_files" == "app/models/使用者.rb" ]] \
   || { echo "FAIL: working changed-files should name a non-ASCII file as itself: $unicode_files"; errors=$((errors+1)); }
 
+# Where each range's diff ends, in a repository with a root commit, a commit
+# whose message contains "..", a two-parent merge and a three-parent merge.
+H="$TEST_DIR/heads"
+git -C "$TEST_DIR" init -b main heads &>/dev/null
+git -C "$H" config user.email t@t.t; git -C "$H" config user.name t
+commit_in_heads() {
+  git -C "$H" commit -q --allow-empty -m "$1" && git -C "$H" rev-parse HEAD
+}
+H0=$(commit_in_heads root)
+H1=$(commit_in_heads "fix.. the parser")
+git -C "$H" checkout -q -b side "$H0"
+SIDE=$(commit_in_heads side)
+git -C "$H" checkout -q main
+git -C "$H" merge -q --no-ff -m merge side
+MERGE=$(git -C "$H" rev-parse HEAD)
+for branch in o1 o2; do
+  git -C "$H" checkout -q -b "$branch" "$MERGE"
+  commit_in_heads "$branch" >/dev/null
+done
+git -C "$H" checkout -q main
+git -C "$H" merge -q --no-ff -m octopus o1 o2 >/dev/null
+OCTOPUS=$(git -C "$H" rev-parse HEAD)
+
 while IFS='|' read -r mode arg expected; do
-  if got=$(review_diff_head "$mode" "$arg"); then status=placed; else status=unplaced; fi
+  if got=$(review_diff_head "$H" "$mode" "$arg"); then status=placed; else status=unplaced; fi
   [[ "$status:$got" == "$expected" ]] \
     || { echo "FAIL: review_diff_head $mode '$arg' should be [$expected]: [$status:$got]"; errors=$((errors+1)); }
-done <<'CASES'
+done <<CASES
 working||placed:
-range|main...feature/x|placed:feature/x
-range|abc123..def456|placed:def456
-range|main...|placed:HEAD
-range|main..|placed:HEAD
-range|abc123^!|placed:abc123
-range|abc123^-|placed:abc123
-range|abc123^-2|placed:abc123
-range|HEAD~3|placed:
-range|abc123^@|unplaced:
-range|abc123^!..def456|unplaced:
-range|a..b..c|unplaced:
+range|$H0..$H1|placed:$H1
+range|$H0...$H1|placed:$H1
+range|$H0..|placed:$OCTOPUS
+range|$H1^!|placed:$H1
+range|$H1^-|placed:$H1
+range|$H1|placed:
+range|$H0^!|placed:
+range|HEAD^{/fix..}|placed:
+range|$MERGE^@|placed:$SIDE
+range|$OCTOPUS^@|unplaced:
+range|no-such-ref..$H1|unplaced:
+range|$H0..$H1..$MERGE|unplaced:
 CASES
 
 if [[ $errors -eq 0 ]]; then

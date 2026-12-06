@@ -115,22 +115,27 @@ review_diff_files() {
 }
 
 # The commit a review's diff ends at, whose tree a review reads. Prints nothing
-# when the diff ends at the working tree. The forms it places:
-#   --working, C        the working tree (git diff C compares C with it)
-#   A..B, A...B         B; HEAD when B is empty (A.., A...)
-#   C^!, C^-, C^-N      C (each is a parent of C against C)
-# Any other form (C^@, A^!..B, A..B..C) returns 1: a caller that guessed would
-# read the wrong tree without saying so.
+# when the diff ends at the working tree, and fails when git cannot say.
+#
+# git rev-parse lists the commits a range names, excluded ones prefixed with ^,
+# and git diff compares according to that list, so the end is read from it:
+#   any excluded commit        the first listed one (A..B, A...B, A.., C^!, C^-)
+#   one commit, none excluded  the working tree (C, HEAD^{/fix..}, a root's C^!)
+#   two commits, none excluded the second (M^@ for a two-parent merge M)
+# Anything else, or a list git cannot produce, fails.
 review_diff_head() {
-  local mode="$1" arg="${2:-}" head="" rest="${2:-}"
+  local project_dir="$1" mode="$2" arg="${3:-}" listed
   [[ "$mode" == working ]] && return 0
-  if [[ "$arg" =~ ^(.+)\^(!|-[0-9]*)$ ]]; then
-    head="${BASH_REMATCH[1]}"; rest="$head"
-  elif [[ "$arg" == *..* ]]; then
-    head="${arg#*..}"; head="${head#.}"
-    rest="${arg%%..*} $head"
-    head="${head:-HEAD}"
-  fi
-  [[ "$rest" != *..* && "$rest" != *^[@!-]* ]] || return 1
-  printf '%s' "$head"
+  listed=$(git -C "$project_dir" rev-parse "$arg" -- 2>/dev/null) || return 1
+  printf '%s\n' "$listed" | awk '
+    $0 == "--" { next }
+    /^\^[0-9a-f]+$/ { excluded++; next }
+    /^[0-9a-f]+$/ { commit[++count] = $0; next }
+    { unknown = 1 }
+    END {
+      if (unknown || count == 0) exit 1
+      if (excluded) printf "%s", commit[1]
+      else if (count == 2) printf "%s", commit[2]
+      else if (count != 1) exit 1
+    }'
 }

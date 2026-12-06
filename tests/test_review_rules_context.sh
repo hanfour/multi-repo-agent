@@ -275,6 +275,23 @@ has "a working-tree review from a subdirectory reads manifests from the reposito
 lacks "a working-tree review never reads an ignored node_modules manifest" \
   "$(<"$TMP/wt-new.log")" "node_modules"
 
+out=$(picked_for "$NEST_ROOT" $'app/models/user.rb\nsrc/main.ts' "$REVIEW_RULES_REVISION_UNKNOWN" \
+  2>"$TMP/unknown-end.log")
+has "a diff whose end is unknown still selects rules from file names" "$out" "[rails-base]"
+has "a diff whose end is unknown keeps common rules" "$out" "[common-base]"
+lacks "a diff whose end is unknown selects no NestJS rules" "$out" "[nestjs-base]"
+has "a diff whose end is unknown says why NestJS was not decided" \
+  "$(<"$TMP/unknown-end.log")" "cannot tell which revision"
+
+VENDORED=$(project_with vendored \
+  package.json '{"dependencies":{"express":"^4.0.0"}}' \
+  vendor/acme/package.json "$nest_dependency" \
+  web/node_modules/kit/package.json "$nest_dependency")
+lacks "a file inside vendor/ never follows a vendored package.json" \
+  "$(picked_for "$VENDORED" "vendor/acme/src/client.ts")" "[nestjs-base]"
+lacks "a file inside node_modules never follows an installed package.json" \
+  "$(picked_for "$VENDORED" "web/node_modules/kit/src/index.ts")" "[nestjs-base]"
+
 out=$(picked_for "$PROJECT" "src/client.ts" 2>"$TMP/not-git.log")
 lacks "a project git cannot list selects no NestJS rules" "$out" "[nestjs-base]"
 has "a project git cannot list says so" "$(<"$TMP/not-git.log")" "could not list"
@@ -416,9 +433,8 @@ has "a --range C^- review reads package.json at C, not the checkout" \
 printf 'class Item\nend\n# edited\n' >> "$WS/app/app/models/item.rb"
 prompt=$(review_range --range "$with_nest^@")
 git -C "$WS/app" checkout -q -- .
-has "a range whose end cannot be placed is still reviewed" "$prompt" "item.rb"
-lacks "a range whose end cannot be placed adds no rules" "$prompt" "$RULES_HEADING"
-has "a range whose end cannot be placed says so" "$(<"$TMP/review.log")" "cannot tell which revision"
+has "a --range C^@ review of a one-parent commit, which ends at the working tree, adds rules" \
+  "$prompt" "[rails-base]"
 
 git -C "$WS/app" checkout -q "$with_nest"
 printf '%s\n' '{"dependencies":{"express":"^4.0.0"}}' > "$WS/app/package.json"

@@ -15,8 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   directory and prints the picked layers and rule ids side by side, with
   counts of rows whose selection stayed the same, changed, or could not be
   computed. A row whose diff or any of whose manifests cannot be read is
-  printed as an `ERROR` row and never counted as unchanged. It runs on bash 3.2 and only
-  reads the repositories it is given (`git ls-tree`, `show` and `diff`).
+  printed as an `ERROR` row and never counted as unchanged. It runs on bash
+  3.2 and only reads the repositories it is given (`git ls-tree`, `show`, `diff`, `rev-parse` and
+  `cat-file`).
 - **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
   outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code
   unchanged. `action` is one of `opened`, `exists`, `would_open`,
@@ -109,16 +110,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and picks `nestjs` when that manifest lists `@nestjs/core` or
   `@nestjs/common` in `dependencies` or `devDependencies`. Every package counts,
   whether or not a workspace list covers it, and a workspace package does not
-  inherit the root's dependencies. The manifests are read where the diff ends.
-  For `--working`, and for `--range C`, whose diff runs from C to the working
-  tree, that is the working tree: tracked and untracked `package.json` files
-  on disk, so a change under review that adds or removes `@nestjs/core`, or
-  adds a nested `package.json`, decides the layer. For `--pr`, `--range A..B`
-  and `--range A...B` it is B's tree (HEAD when B is empty), and for
-  `--range C^!`, `C^-` and `C^-N` it is C's tree, not the checkout. A range in
-  any other form (`C^@`, for one) adds no rules and says so in the log rather
-  than guess which tree to read. A `package.json` that cannot be read or is not
-  a JSON object picks nothing and is named in the log.
+  inherit the root's dependencies. The manifests are read where the diff ends,
+  which is taken from `git rev-parse` of the range, the same list `git diff`
+  compares: with any excluded commit the diff ends at the first listed one
+  (`--pr`, `A..B`, `A...B`, `A..`, `C^!`, `C^-`); with one commit and none
+  excluded it ends at the working tree (`--range C`, `HEAD^{/msg}`, a root
+  commit's `C^!`, and `--working` too); with two and none excluded, at the
+  second (`M^@` of a two-parent merge). At a commit, only the
+  `package.json` at each directory above a changed `.ts` file is looked up in
+  that commit's tree; at the working tree, the same paths are read from disk,
+  so a change under review that adds or removes `@nestjs/core`, or adds a
+  nested `package.json`, decides the layer. When git cannot say where the diff
+  ends, the file-name layers (`rails`, `vue`, `react`, `common`) are still
+  picked and only `nestjs` is left out, with the reason in the log. A
+  `package.json` that cannot be read or is not a JSON object picks nothing and
+  is named in the log.
 - **Every rule layer a review picks contributes at least one rule when the
   rules directory has any for it, and the log names only the layers that
   contributed** (#92). All picked layers' rules shared one citation ranking,
