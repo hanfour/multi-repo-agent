@@ -45,10 +45,10 @@ _render_review_json() {
       # review is lost. Ask a fast model to re-emit corrected JSON before
       # giving up.
       local repaired
-      repaired=$(extract_json "$(_repair_review_json "$review_json" "$project_dir")")
+      repaired=$(review_from_model "$(_repair_review_json "$review_json" "$project_dir")")
       if [[ -n "$repaired" ]] && echo "$repaired" | jq . &>/dev/null; then
         log_info "review JSON was malformed; self-repair succeeded" "review"
-        review_json="$repaired"
+        review_json=$(review_reconcile "$repaired")
       else
         log_error "${source_label} did not produce valid JSON. Raw output:" "review"
         echo "$review_json"
@@ -63,8 +63,8 @@ _render_review_json() {
 
 # Verdict transport for `mra dev`: write the canonical review JSON to
 # $MRA_REVIEW_RESULT_FILE (if set), via extract -> repair -> validate. Anything
-# unparseable-after-repair becomes a synthetic REVIEW_INCOMPLETE — NEVER coerced
-# to APPROVED. Human/log output on stdout is left untouched (separate channel).
+# unparseable-after-repair becomes the incomplete verdict — NEVER coerced to
+# APPROVED. Human/log output on stdout is left untouched (separate channel).
 _review_emit_verdict() {
   local review_json="$1" project_dir="$2"
   [[ -z "${MRA_REVIEW_RESULT_FILE:-}" ]] && return 0
@@ -72,22 +72,23 @@ _review_emit_verdict() {
   j=$(extract_json "$review_json")
   j=$(_review_redact_secrets_json "$j")
   if ! printf '%s' "$j" | jq . >/dev/null 2>&1; then
-    j=$(extract_json "$(_repair_review_json "$j" "$project_dir")")
+    # Repaired output is the model's again, and it never went through the
+    # stages or review_reconcile.
+    j=$(review_reconcile "$(review_from_model "$(_repair_review_json "$j" "$project_dir")")")
   fi
   if _validate_review_json "$j"; then
     printf '%s' "$j" > "$MRA_REVIEW_RESULT_FILE"
   else
-    printf '{"status":"REVIEW_INCOMPLETE","comments":[]}' > "$MRA_REVIEW_RESULT_FILE"
+    review_incomplete_json invalid_output "the review output was not valid review JSON, even after repair. This is NOT an approval; re-run or review manually." > "$MRA_REVIEW_RESULT_FILE"
   fi
 }
 
 _review_status_for_notify() {
-  local raw="${1:-}" j status summary
+  local raw="${1:-}" j status
   j=$(extract_json "$raw")
   if printf '%s' "$j" | jq . >/dev/null 2>&1; then
     status=$(printf '%s' "$j" | jq -r '.status // ""' 2>/dev/null)
-    summary=$(printf '%s' "$j" | jq -r '.summary // ""' 2>/dev/null)
-    if [[ "$status" == "COMMENT" && "$summary" == *"REVIEW_INCOMPLETE"* ]]; then
+    if review_is_incomplete "$j"; then
       printf '%s' "REVIEW_INCOMPLETE"
     elif [[ -n "$status" ]]; then
       printf '%s' "$(_review_effective_status "$status" "$j")"
@@ -109,8 +110,8 @@ _review_notify_complete() {
 # has no meaningful count, so show N/A — otherwise "Issues found: 0" next to a
 # REVIEW_INCOMPLETE warning misreads as a clean "0 issues" green.
 _review_issues_display() {
-  local summary="$1" comment_count="$2"
-  if [[ "$summary" == *"REVIEW_INCOMPLETE"* ]]; then
+  local review_json="$1" comment_count="$2"
+  if review_is_incomplete "$review_json"; then
     printf 'N/A (review did not complete)'
   else
     printf '%s' "$comment_count"
@@ -261,7 +262,7 @@ post_inline_review() {
   fi
 
   local issues_display
-  issues_display=$(_review_issues_display "$summary" "$comment_count")
+  issues_display=$(_review_issues_display "$review_json" "$comment_count")
   local body="## MRA Code Review Summary
 
 **Status:** \`${status}\`

@@ -65,6 +65,8 @@ for lib in "${MRA_LIBS[@]}"; do
 done
 
 STUB_JSON='{"status":"CHANGES_REQUESTED","summary":"stub 摘要","comments":[{"path":"app/a.rb","line":10,"severity":"HIGH","body":"stub finding"}]}'
+# 印出前唯一的改動是 review_reconcile 補上的 outcome 欄位。
+EMITTED_JSON='{"status":"CHANGES_REQUESTED","summary":"stub 摘要","comments":[{"path":"app/a.rb","line":10,"severity":"HIGH","body":"stub finding"}],"outcome":"complete"}'
 
 RENDER_MARKER="$TMP/render-called"
 NOTIFY_MARKER="$TMP/notify-called"
@@ -129,7 +131,7 @@ rc=$?
 unset MRA_REVIEW_EMIT_JSON
 eq "personas EMIT_JSON 退出碼 0" "0" "$rc"
 out_p2="$(cat "$TMP/p2.out")"
-eq "personas EMIT_JSON 輸出等於 review_json 原樣" "$STUB_JSON" "$out_p2"
+eq "personas EMIT_JSON 輸出等於 review_json 原樣" "$EMITTED_JSON" "$out_p2"
 [[ -e "$RENDER_MARKER" ]] && fail "personas EMIT_JSON 不該呼叫 _render_review_json" \
                           || ok "personas EMIT_JSON 沒有呼叫 _render_review_json"
 [[ -e "$NOTIFY_MARKER" ]] && fail "personas EMIT_JSON 不該呼叫 _review_notify_complete" \
@@ -164,7 +166,7 @@ rc=$?
 unset MRA_REVIEW_EMIT_JSON
 eq "debate EMIT_JSON 退出碼 0" "0" "$rc"
 out_d2="$(cat "$TMP/d2.out")"
-eq "debate EMIT_JSON 輸出等於 review_json 原樣" "$STUB_JSON" "$out_d2"
+eq "debate EMIT_JSON 輸出等於 review_json 原樣" "$EMITTED_JSON" "$out_d2"
 [[ -e "$RENDER_MARKER" ]] && fail "debate EMIT_JSON 不該呼叫 _render_review_json" \
                           || ok "debate EMIT_JSON 沒有呼叫 _render_review_json"
 [[ -e "$NOTIFY_MARKER" ]] && fail "debate EMIT_JSON 不該呼叫 _review_notify_complete" \
@@ -217,7 +219,7 @@ rc=$?
 unset MRA_REVIEW_EMIT_JSON
 eq "standard EMIT_JSON 退出碼 0" "0" "$rc"
 out_s2="$(cat "$TMP/s2.out")"
-eq "standard EMIT_JSON 輸出等於 review_json 原樣" "$STUB_JSON" "$out_s2"
+eq "standard EMIT_JSON 輸出等於 review_json 原樣" "$EMITTED_JSON" "$out_s2"
 [[ -e "$POST_INLINE_MARKER" ]] && fail "standard EMIT_JSON 不該呼叫 post_inline_review" \
                                 || ok "standard EMIT_JSON 沒有呼叫 post_inline_review"
 [[ -e "$NOTIFY_MARKER" ]] && fail "standard EMIT_JSON 不該呼叫 _review_notify_complete" \

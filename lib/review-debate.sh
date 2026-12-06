@@ -81,7 +81,7 @@ _run_codex_debate() {
   local raw1 raw2 pass1_json pass2_json findings adversarial_prompt
 
   raw1=$(review_call_model "$tag" codex "$base_prompt" "$model" "$project_dir" "$add_dirs" "$max_turns" "") || raw1=""
-  pass1_json=$(_review_provider_singlepass_json "$raw1" codex)
+  pass1_json=$(_review_singlepass_body "$raw1")
   findings=$(printf '%s' "$pass1_json" | jq -r '
     .comments[]? | "- [\(.severity // "?")] \(.path // "?"):\(.line // "?") — \(.body // "")"' 2>/dev/null || true)
 
@@ -96,11 +96,11 @@ A prior reviewer reported the findings below. For EACH: try hard to REFUTE it �
   # Completeness gate: BOTH passes must complete (sentinel + valid body), else a
   # neutral REVIEW_INCOMPLETE — never a false-green approve.
   if ! _review_provider_output_complete "$raw1" || ! _review_provider_output_complete "$raw2"; then
-    _review_provider_incomplete_json "codex debate: an analysis pass did not complete (missing completion sentinel). NOT an approval; re-run or review manually."
+    review_incomplete_json agent_cutoff "codex debate: an analysis pass did not complete (missing completion sentinel). NOT an approval; re-run or review manually."
     return
   fi
 
-  pass2_json=$(_review_provider_singlepass_json "$raw2" codex)
+  pass2_json=$(_review_singlepass_body "$raw2")
 
   jq -cn \
     --argjson a "$pass1_json" \
@@ -275,7 +275,7 @@ ${pkb_context_lite}}"
       log_error >&2 "[fast] agent diagnostics:" "debate"
       printf '%s\n' "$agent_stderr" | tail -12 | sed 's/^/    /' >&2
     fi
-    review_incomplete_json "at least one analysis agent did not finish (no completion verdict; likely an agent failure or a max-turns cutoff — try MRA_REVIEW_AGENT_MAX_TURNS or a PKB). This is NOT an approval; re-run or review manually."
+    review_incomplete_json agent_cutoff "at least one analysis agent did not finish (no completion verdict; likely an agent failure or a max-turns cutoff — try MRA_REVIEW_AGENT_MAX_TURNS or a PKB). This is NOT an approval; re-run or review manually."
     return
   fi
 
@@ -304,7 +304,7 @@ ${pkb_context_lite}}"
         log_warn >&2 "[verify] verifier did not complete — failing closed" "debate"
         [[ -s "$verify_err_file" ]] && tail -8 "$verify_err_file" | sed 's/^/    /' >&2
         rm -f "$verify_err_file"
-        review_incomplete_json "adversarial approval verifier did not complete. This is NOT an approval; re-run or review manually."
+        review_incomplete_json verifier_incomplete "adversarial approval verifier did not complete. This is NOT an approval; re-run or review manually."
         return
       fi
       rm -f "$verify_err_file"

@@ -22,6 +22,7 @@ set -uo pipefail
 
 MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$MRA_DIR/lib/backtest-metrics.sh"
+source "$MRA_DIR/lib/review-verdict.sh"
 # repo 屬於哪一層（分層 persona 用，見下面 MRA_PERSONAS_ROOT 的說明）。
 source "$MRA_DIR/lib/corpus-internal.sh"
 
@@ -401,17 +402,15 @@ for ((i = 0; i < n_conf; i++)); do
     continue
   fi
 
-  # status=="COMMENT" 只可能是 REVIEW_INCOMPLETE：inline schema 只允許
-  # APPROVED/CHANGES_REQUESTED(見 lib/review.sh 對 single-pass inline 分支
-  # 的註解)，COMMENT 是 _review_singlepass_body(lib/review-json.sh)在 raw
-  # 為空或找不到完成 sentinel 時的專屬產物。形狀完全合法(comments 陣列
-  # 照樣存在，可能是空的)，但內容是假的，不是「跑完了、零發現」。不擋下來
-  # 的話，一次沒跑完的 review 會被當成「跑完了、零發現」，那個 PR 的
-  # expected finding 全數計入漏抓，跟檔頭寫的 false-green 是同一種形狀：
-  # 失敗長得像一個合理的數字。
-  status="$(jq -r '.status' "$f" 2>/dev/null)"
-  if [[ "$status" == "COMMENT" ]]; then
-    echo "REVIEW_INCOMPLETE：${repo}#${pr} 的 review 沒有跑完(status=COMMENT)，詳見 ${errf}，這個 PR 不計入本次彙總" >&2
+  # 沒跑完的 review 由 review_is_incomplete(lib/review-verdict.sh)判定，
+  # 讀的是 outcome 欄位，不是 status。形狀完全合法(comments 陣列照樣存在，
+  # 可能是空的)，但內容是假的，不是「跑完了、零發現」。不擋下來的話，一次
+  # 沒跑完的 review 會被當成「跑完了、零發現」，那個 PR 的 expected finding
+  # 全數計入漏抓，跟檔頭寫的 false-green 是同一種形狀：失敗長得像一個合理的
+  # 數字。反過來，status=COMMENT 不再等於沒跑完：發現全被機器檢查撤回的
+  # review 也是 COMMENT，它跑完了，只是零發現。
+  if review_is_incomplete "$(cat "$f")"; then
+    echo "REVIEW_INCOMPLETE：${repo}#${pr} 的 review 沒有跑完(outcome=incomplete)，詳見 ${errf}，這個 PR 不計入本次彙總" >&2
     # 輸出檔一定要刪：留著的話下次續跑會被上面的 -s 判定成「已經有結果」
     # 而跳過，這個 PR 就永遠不會重跑，永遠卡在跑不完的狀態。
     # --recompute 例外，理由同上面的 SHAPE_INVALID 分支。

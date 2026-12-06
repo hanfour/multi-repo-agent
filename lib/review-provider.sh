@@ -791,54 +791,26 @@ review_call_model() {
   esac
 }
 
-_review_provider_incomplete_json() {
-  local reason="$1"
-  if declare -F review_incomplete_json >/dev/null 2>&1; then
-    review_incomplete_json "$reason"
-  else
-    jq -cn --arg s "REVIEW_INCOMPLETE — ${reason}" '{status:"COMMENT", summary:$s, comments:[]}'
-  fi
-}
-
-_review_provider_singlepass_json() {
-  local raw="$1" provider="$2"
-  if declare -F _review_singlepass_body >/dev/null 2>&1; then
-    _review_singlepass_body "$raw"
-    return 0
-  fi
-  _review_provider_incomplete_json "$provider did not emit a validated review body."
-}
-
+# A provider's raw output is complete when it yields a validated review whose
+# status matches its sentinel: exactly what _review_singlepass_body checks,
+# by the sentinel rule in lib/review-verdict.sh.
 _review_provider_output_complete() {
-  local raw="$1" json status summary sentinel_status
-  [[ "$raw" == *"===${MRA_REVIEW_SENTINEL_TOKEN}: "*"==="* ]] || return 1
-  json=$(_review_provider_singlepass_json "$raw" "provider")
-  _validate_review_json "$json" >/dev/null 2>&1 || return 1
-  status=$(printf '%s' "$json" | jq -r '.status // ""' 2>/dev/null)
-  summary=$(printf '%s' "$json" | jq -r '.summary // ""' 2>/dev/null)
-  sentinel_status=$(printf '%s\n' "$raw" | awk -v token="$MRA_REVIEW_SENTINEL_TOKEN" '
-    $0 == "===" token ": APPROVED===" { status="APPROVED" }
-    $0 == "===" token ": CHANGES_REQUESTED===" { status="CHANGES_REQUESTED" }
-    END { print status }
-  ')
-  [[ -n "$sentinel_status" && "$status" == "$sentinel_status" ]] || return 1
-  [[ "$status" != "COMMENT" && "$summary" != *"REVIEW_INCOMPLETE"* ]]
+  ! review_is_incomplete "$(_review_singlepass_body "$1")"
 }
 
 _review_provider_merge_dual_json() {
   local primary="$1" primary_raw="$2" secondary="$3" secondary_raw="$4"
   local primary_json secondary_json policy
-  primary_json=$(_review_provider_singlepass_json "$primary_raw" "$primary")
-  secondary_json=$(_review_provider_singlepass_json "$secondary_raw" "$secondary")
+  primary_json=$(_review_singlepass_body "$primary_raw")
+  secondary_json=$(_review_singlepass_body "$secondary_raw")
   policy=$(review_provider_dual_merge_policy)
   jq -cn \
     --arg primary "$primary" \
     --arg secondary "$secondary" \
     --arg policy "$policy" \
     --argjson a "$primary_json" \
-    --argjson b "$secondary_json" '
-      def incomplete($x):
-        (($x.status // "") == "COMMENT" and (($x.summary // "") | contains("REVIEW_INCOMPLETE")));
+    --argjson b "$secondary_json" "${MRA_REVIEW_OUTCOME_JQ}"'
+      def incomplete($x): ($x | review_is_incomplete);
       def comments($x):
         (($x.comments // []) | map(select(type == "object")));
       def comment_key($x):

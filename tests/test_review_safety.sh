@@ -8,6 +8,7 @@ source "$MRA_DIR/lib/project-path.sh"
 # review.sh sources several other libs at top of file via load order
 # from bin/mra.sh; for unit testing we only need the two helper
 # functions, which the file defines at the top.
+source "$MRA_DIR/lib/review-verdict.sh"
 source "$MRA_DIR/lib/review.sh"
 source "$MRA_DIR/lib/review-post.sh"
 source "$MRA_DIR/lib/review-pr-discussion.sh"
@@ -94,19 +95,19 @@ else
 fi
 
 # --- _review_issues_display: incomplete reviews show N/A, not a misleading 0 ---
-out=$(_review_issues_display "⚠️ REVIEW_INCOMPLETE — agent did not finish" "0")
+out=$(_review_issues_display "$(review_incomplete_json agent_cutoff "agent did not finish")" "0")
 if [[ "$out" == *"N/A"* ]]; then
   pass_test "REVIEW_INCOMPLETE shows N/A (not 0)"
 else
   fail_test "incomplete review should show N/A, got '$out'"
 fi
-out=$(_review_issues_display "Found real problems" "3")
+out=$(_review_issues_display '{"status":"CHANGES_REQUESTED","summary":"Found real problems","comments":[]}' "3")
 if [[ "$out" == "3" ]]; then
   pass_test "normal review shows the comment count"
 else
   fail_test "normal review should show count, got '$out'"
 fi
-out=$(_review_issues_display "No issues found by either agent" "0")
+out=$(_review_issues_display '{"status":"APPROVED","summary":"No issues found by either agent","comments":[]}' "0")
 if [[ "$out" == "0" ]]; then
   pass_test "genuine clean review shows 0"
 else

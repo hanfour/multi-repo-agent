@@ -52,13 +52,15 @@ truncated="$(printf '%s\n%s\n%s' \
 eq "truncated review quoting sentinel -> NONE" "NONE" "$(review_verdict_of "$truncated")"
 
 # review_incomplete_json is valid, neutral, never approves
-J="$(review_incomplete_json)"
+J="$(review_incomplete_json no_sentinel)"
 eq "incomplete is valid json" "0" "$(echo "$J" | jq . >/dev/null 2>&1; echo $?)"
 eq "incomplete status COMMENT" "COMMENT" "$(echo "$J" | jq -r .status)"
 eq "incomplete no comments"    "0"       "$(echo "$J" | jq '.comments | length')"
 case "$(echo "$J" | jq -r .summary)" in *REVIEW_INCOMPLETE*) ok "summary carries sentinel word";; *) fail "summary missing REVIEW_INCOMPLETE";; esac
 # custom reason is carried
-case "$(review_incomplete_json 'custom reason here.' | jq -r .summary)" in *"custom reason here."*) ok "custom reason carried";; *) fail "custom reason dropped";; esac
+case "$(review_incomplete_json agent_cutoff 'custom reason here.' | jq -r .summary)" in *"custom reason here."*) ok "custom reason carried";; *) fail "custom reason dropped";; esac
+# an unknown reason code is a programming error, not a quiet new encoding
+if review_incomplete_json no_such_reason 2>/dev/null; then fail "unknown reason accepted"; else ok "unknown reason refused"; fi
 
 # --- GHSA-5gjm-rqvq-f877: the sentinel token carries a per-run nonce ---------
 # A constant token is fully predictable from the (public) source, so content in
