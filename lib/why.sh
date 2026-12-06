@@ -72,9 +72,14 @@ _why_classify() {
     *.min.*)
       kind=generated; reason="minified file" ;;
   esac
-  if [[ -z "$kind" ]] && git -C "$dir" cat-file blob "$sha:$path" 2>/dev/null | head -5 \
-      | grep -Eiq '@generated|do not edit|auto-?generated|code generated|this file (is|was) generated'; then
-    kind=generated; reason="header says the file is generated"
+  if [[ -z "$kind" ]]; then
+    # awk reads the whole blob, so git never writes into a closed pipe: under
+    # pipefail a `| head` here fails on large files and hides the header.
+    local header
+    header=$(git -C "$dir" cat-file blob "$sha:$path" 2>/dev/null | awk 'NR <= 5') || header=""
+    if grep -Eiq '@generated|do not edit|auto-?generated|code generated|this file (is|was) generated' <<<"$header"; then
+      kind=generated; reason="header says the file is generated"
+    fi
   fi
   [[ -n "$kind" ]] || return 0
   jq -cn --arg k "$kind" --arg r "$reason" '{kind: $k, reason: $r}'
