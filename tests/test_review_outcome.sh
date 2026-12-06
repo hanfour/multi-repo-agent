@@ -128,6 +128,9 @@ expect "reconcile: a blocker named only in the summary keeps blocking after its 
 R=$(review_reconcile "$(jq -c '.comments += [{"path":"b.ts","line":1,"severity":"LOW","body":"nit"}]' <<<"$WD")")
 expect "reconcile: with a finding left, the line still says what was withdrawn" \
   "1 finding withdrawn by machine checks: a.ts:3 HIGH (refute)." "$(jq -r '.summary | split("\n")[0]' <<<"$R")"
+NL='{"status":"COMMENT","summary":"s","comments":[],"withdrawn":[{"path":"a\nb.ts","line":2,"severity":"LOW","stage":"refute"}]}'
+expect "reconcile: a path with a line break still yields a one-line note" \
+  "1 finding withdrawn by machine checks: a b.ts:2 LOW (refute)." "$(jq -r '.summary | split("\n")[0]' <<<"$(review_reconcile "$NL")")"
 R=$(review_reconcile '{"status":"APPROVED","summary":"clean","comments":[]}')
 expect "reconcile: nothing withdrawn leaves the summary alone" clean "$(jq -r .summary <<<"$R")"
 R=$(review_reconcile "$(review_incomplete_json no_sentinel)")

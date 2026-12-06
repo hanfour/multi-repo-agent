@@ -162,7 +162,7 @@ review_reconcile() {
     | .outcome = $outcome
     | if ($gone | length) > 0
       then .summary = ("\($gone | length) finding\(if ($gone | length) == 1 then "" else "s" end) withdrawn by machine checks: "
-          + ($gone | map("\(.path):\(.line) \(.severity) (\(.stage))") | join(", "))
+          + ($gone | map("\(.path):\(.line) \(.severity) (\(.stage))" | gsub("[\r\n]+"; " ")) | join(", "))
           + ".\n\n" + (.summary // ""))
       else . end'
 }
