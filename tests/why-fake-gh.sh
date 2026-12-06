@@ -8,8 +8,9 @@
 
 # Fake gh: `gh api [-i] <path>` serves $FAKE_GH_FIXTURES/<path with /?&= as _>.json; a
 # `.next` file adds a Link rel="next" header; a `.fail` file is printed to
-# stderr with exit 1, the way gh reports an HTTP error. Anything missing is a
-# 404. Every request path is logged.
+# stderr with exit 1, the way gh reports an HTTP error; a `.sleep` file holds
+# the seconds to wait before answering. Anything missing is a 404. Every
+# request path is logged.
 why_install_fake_gh() {
   local bin="$1"
   mkdir -p "$bin"
@@ -33,6 +34,7 @@ done
 printf '%s\n' "$path" >> "$FAKE_GH_LOG"
 key=$(printf '%s' "$path" | tr '/?&=' '____')
 f="$FAKE_GH_FIXTURES/$key"
+if [[ -f "$f.sleep" ]]; then sleep "$(cat "$f.sleep")"; fi
 if [[ -f "$f.fail" ]]; then cat "$f.fail" >&2; exit 1; fi
 if [[ ! -f "$f.json" ]]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
 if $include; then
@@ -52,5 +54,7 @@ list_path() { printf '%s?per_page=100&page=%s' "$1" "${2:-1}"; }
 fx()      { printf '%s' "$2" > "$FAKE_GH_FIXTURES/$(key_of "$1").json"; }
 fx_next() { : > "$FAKE_GH_FIXTURES/$(key_of "$1").next"; }
 fx_fail() { printf '%s\n' "$2" > "$FAKE_GH_FIXTURES/$(key_of "$1").fail"; }
+fx_sleep() { printf '%s\n' "$2" > "$FAKE_GH_FIXTURES/$(key_of "$1").sleep"; }
+fx_unsleep() { rm -f "$FAKE_GH_FIXTURES/$(key_of "$1").sleep"; }
 fx_unfail() { rm -f "$FAKE_GH_FIXTURES/$(key_of "$1").fail"; }
 gh_calls() { grep -c -F -x "$1" "$FAKE_GH_LOG" || true; }

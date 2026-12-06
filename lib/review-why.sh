@@ -37,8 +37,8 @@ _review_why_ranges() {
   while IFS= read -r glob; do
     [[ -n "$glob" ]] && exclude+=(":(exclude,glob)$glob")
   done < <(_review_generated_globs)
-  diff=$(mktemp) || return 1
-  err=$(mktemp) || { rm -f "$diff"; return 1; }
+  diff=$(_why_mktemp) || return 1
+  err=$(_why_mktemp) || { rm -f "$diff"; return 1; }
   if ! git -C "$project_dir" -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv \
       -U0 -M --src-prefix=a/ --dst-prefix=b/ "${range[@]}" -- "${exclude[@]}" > "$diff" 2> "$err"; then
     jq -cn --arg e "$(grep -v '^[[:space:]]*$' "$err" | head -1 | cut -c1-300)" \
@@ -81,16 +81,16 @@ def git_unquote:
 # _review_why_lookups <project> <project-dir> <base-sha> <ranges-file> <max>
 # <max-requests> <max-seconds>: one JSON object per range: {path, start, end,
 # status: "answered", answer} with mra why's JSON answer, {status: "failed",
-# error}, past <max> {status: "skipped"}, and once the GitHub requests
-# (counted in MRA_WHY_REQUEST_LOG) or the seconds are used up {status:
-# "budget", reason}. The budget is checked before each range; a range already
-# started finishes.
+# error}, past <max> {status: "skipped"}, and once the GitHub requests or the
+# seconds are used up {status: "budget", reason}. The budget is a hard cap
+# (lib/why-github.sh refuses or stops the request that would pass it), so the
+# range it ran out in is {status: "budget", partial: true}, never an answer
+# built from reads that were refused; the ranges after it are not looked up.
 _review_why_lookups() {
   local project="$1" dir="$2" base="$3" ranges="$4" max="$5" max_requests="$6" max_seconds="$7"
-  local r path start end n=0 err out started used over=""
-  started=$(date +%s)
-  err=$(mktemp) || return 1
-  out=$(mktemp) || { rm -f "$err"; return 1; }
+  local r path start end n=0 err out stop deadline
+  deadline=$(( $(date +%s) + max_seconds ))
+  err=$(_why_mktemp) && out=$(_why_mktemp) && stop=$(_why_mktemp) || return 1
   while IFS= read -r r; do
     if jq -e 'has("status")' <<<"$r" >/dev/null; then
       printf '%s\n' "$r"; continue
@@ -99,20 +99,17 @@ _review_why_lookups() {
     if (( n > max )); then
       jq -c '. + {status: "skipped"}' <<<"$r"; continue
     fi
-    if [[ -z "$over" ]]; then
-      used=$(wc -l < "${MRA_WHY_REQUEST_LOG:-/dev/null}" | tr -d ' ')
-      if (( used >= max_requests )); then
-        over="MRA_REVIEW_WHY_MAX_REQUESTS=$max_requests GitHub requests used up"
-      elif (( $(date +%s) - started >= max_seconds )); then
-        over="MRA_REVIEW_WHY_MAX_SECONDS=$max_seconds seconds used up"
-      fi
-    fi
-    if [[ -n "$over" ]]; then
-      jq -c --arg o "$over" '. + {status: "budget", reason: $o}' <<<"$r"; continue
+    [[ -s "$stop" ]] || (( $(date +%s) < deadline )) || echo seconds > "$stop"
+    if [[ -s "$stop" ]]; then
+      _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" false; continue
     fi
     path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
-    if why_lookup "$project" "$dir" "$path" "$start" "$end" "$base" "" true > "$out" 2> "$err" \
-       && jq -e 'type == "object"' "$out" >/dev/null 2>&1; then
+    MRA_WHY_MAX_REQUESTS="$max_requests" MRA_WHY_DEADLINE="$deadline" MRA_WHY_BUDGET_STOP="$stop" \
+      why_lookup "$project" "$dir" "$path" "$start" "$end" "$base" "" true > "$out" 2> "$err" \
+      && jq -e 'type == "object"' "$out" >/dev/null 2>&1 || : > "$out"
+    if [[ -s "$stop" ]]; then
+      _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" true
+    elif [[ -s "$out" ]]; then
       jq -c --argjson r "$r" '
         if .path == $r.path and .range.start == $r.start and .range.end == $r.end
         then $r + {status: "answered", answer: .}
@@ -124,16 +121,32 @@ _review_why_lookups() {
         '$r + {status: "failed", error: (if $e == "" then "mra why gave no answer" else $e end)}'
     fi
   done < "$ranges"
-  rm -f "$err" "$out"
+  rm -f "$err" "$out" "$stop"
+}
+
+# _review_why_over <range> <stop-file> <max-requests> <max-seconds> <partial>:
+# the range as not looked up for the budget the stop file names.
+_review_why_over() {
+  jq -c --arg kind "$(head -1 "$2")" --arg mr "$3" --arg ms "$4" --argjson partial "$5" '
+    . + {status: "budget",
+         reason: (if $kind == "requests" then "MRA_REVIEW_WHY_MAX_REQUESTS=\($mr) GitHub requests used up"
+                  else "MRA_REVIEW_WHY_MAX_SECONDS=\($ms) seconds used up" end)}
+    + (if $partial then {partial: true} else {} end)' <<<"$1"
 }
 
 _REVIEW_WHY_RENDER_JQ='
 def short: .[0:7];
 def subject: (split("\n") | .[0]);
 def ranges: map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
+def line_numbers: [.[]? | range(.start; .end + 1)];
+def to_ranges:
+  reduce .[] as $l ([]; if length > 0 and .[-1].end + 1 == $l then .[-1].end = $l else . + [{start: $l, end: $l}] end);
 def lines_of($c):
-  if ($c.lines.normal | length) > 0 then "lines \($c.lines.normal | ranges)"
-  else "lines \($c.lines.ignoreWhitespace | ranges), ignoring whitespace" end;
+  ($c.lines.normal // []) as $n
+  | (($c.lines.ignoreWhitespace | line_numbers) - ($n | line_numbers) | unique | to_ranges) as $w
+  | [(if ($n | length) > 0 then "lines \($n | ranges)" else empty end),
+     (if ($w | length) > 0 then "lines \($w | ranges), ignoring whitespace" else empty end)]
+  | join("; ");
 def clip: if length > $qchars then .[0:$qchars] + " [quote truncated]" else . end;
 def where:
   if .kind == "pr-body" then "in the PR body"
@@ -183,16 +196,29 @@ def answered:
        end),
     ($a.evidence[] | "- PR #\(.number) \"\(.title // "(title not available)")\"", evidence_lines);
 
-(.[] | select(.status != "skipped" and .status != "budget") | "",
-  if .status == "answered" then answered
-  elif .status == "failed" then "### \(.path) lines \(.start)-\(.end)", "- history lookup failed: \(.error)"
-  elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
-  else empty end),
-([.[] | select(.status == "budget")] as $b
- | if ($b | length) > 0 then "", "Ranges not looked up: budget (\($b[0].reason)): \([$b[] | "\(.path) \(.start)-\(.end)"] | join(", "))" else empty end),
-([.[] | select(.status == "skipped") | "\(.path) \(.start)-\(.end)"]
- | if length > 0 then "", "Not looked up (more than \($maxr) changed ranges): \(join(", "))" else empty end)
+def listed:
+  (.[0:$maxl] | map("\(.path) \(.start)-\(.end)" + (if .partial then " (stopped part-way)" else "" end)) | join(", "))
+  + (if length > $maxl then ", and \(length - $maxl) more" else "" end);
+def body:
+  .[] | select(.status != "skipped" and .status != "budget") | "",
+    if .status == "answered" then answered
+    elif .status == "failed" then "### \(.path) lines \(.start)-\(.end)", "- history lookup failed: \(.error)"
+    elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
+    else empty end;
+def not_looked_up:
+  ([.[] | select(.status == "budget")]
+   | if length > 0 then "", "Ranges not looked up: budget (\(.[0].reason)): \(listed)" else empty end),
+  ([.[] | select(.status == "skipped")]
+   | if length > 0 then "", "Not looked up (more than \($maxr) changed ranges): \(listed)" else empty end);
+# Control characters other than tab and newline become U+FFFD: a NUL makes
+# line tools treat the text as binary or cut it, and the rest can drive a
+# terminal or hide text.
+def printable: explode | map(if (. < 32 and . != 9 and . != 10) or . == 127 then 65533 else . end) | implode;
+
+(if $part == "body" then body else not_looked_up end) | printable
 '
+
+_REVIEW_WHY_MAX_LISTED=10
 
 _REVIEW_WHY_HEADING="## Why the lines this PR changes are the way they are"
 
@@ -208,36 +234,46 @@ _review_why_intro() {
 }
 
 # _review_why_fence <file>: a run of backticks longer than any in <file>, at
-# least three, so no line of the file can close a block it opens.
+# least three, so no line of the file can close a block it opens. jq reads
+# the file whole, so no byte in it changes the count.
 _review_why_fence() {
   local n
-  n=$( { grep -oE '`+' "$1" || true; } | awk '{ if (length($0) > m) m = length($0) } END { print m + 1 }')
+  n=$(jq -Rrs '[scan("`+") | length] | (max // 0) + 1' "$1") || n=0
   (( n < 3 )) && n=3
   printf '%*s' "$n" '' | tr ' ' '`'
 }
 
 # review_why_section <project> <project-dir> <mode> <range-expr>: the section,
 # or nothing when the diff modifies or deletes no existing line. The history is
-# cut to MRA_REVIEW_WHY_MAX_BYTES at a line boundary before it is fenced, so a
-# cut never leaves the block open.
-review_why_section() {
-  local project="$1" dir="$2" mode="$3" range_expr="${4:-}" base tmp offline=false total fence
-  local max_bytes="${MRA_REVIEW_WHY_MAX_BYTES:-$_REVIEW_WHY_MAX_BYTES_DEFAULT}"
-  local max_ranges="${MRA_REVIEW_WHY_MAX_RANGES:-$_REVIEW_WHY_MAX_RANGES_DEFAULT}"
-  local max_quotes="${MRA_REVIEW_WHY_MAX_QUOTES:-$_REVIEW_WHY_MAX_QUOTES_DEFAULT}"
-  local max_requests="${MRA_REVIEW_WHY_MAX_REQUESTS:-$_REVIEW_WHY_MAX_REQUESTS_DEFAULT}"
-  local max_seconds="${MRA_REVIEW_WHY_MAX_SECONDS:-$_REVIEW_WHY_MAX_SECONDS_DEFAULT}"
+# cut to MRA_REVIEW_WHY_MAX_BYTES at a line boundary; the ranges not looked up
+# are listed after it, capped at their own count, so neither the cut nor the
+# list can push the other out. Both are fenced after the cut, so a cut never
+# leaves the block open. It runs in a subshell whose traps remove its
+# temporary files on exit, INT and TERM without touching the caller's traps;
+# TMPDIR points into that directory so every lookup's files land there too.
+review_why_section() (
+  project="$1" dir="$2" mode="$3" range_expr="${4:-}" offline=false
+  max_bytes="${MRA_REVIEW_WHY_MAX_BYTES:-$_REVIEW_WHY_MAX_BYTES_DEFAULT}"
+  max_ranges="${MRA_REVIEW_WHY_MAX_RANGES:-$_REVIEW_WHY_MAX_RANGES_DEFAULT}"
+  max_quotes="${MRA_REVIEW_WHY_MAX_QUOTES:-$_REVIEW_WHY_MAX_QUOTES_DEFAULT}"
+  max_requests="${MRA_REVIEW_WHY_MAX_REQUESTS:-$_REVIEW_WHY_MAX_REQUESTS_DEFAULT}"
+  max_seconds="${MRA_REVIEW_WHY_MAX_SECONDS:-$_REVIEW_WHY_MAX_SECONDS_DEFAULT}"
   [[ "$max_requests" =~ ^[0-9]+$ ]] || max_requests=$_REVIEW_WHY_MAX_REQUESTS_DEFAULT
   [[ "$max_seconds" =~ ^[0-9]+$ ]] || max_seconds=$_REVIEW_WHY_MAX_SECONDS_DEFAULT
   [[ "$max_bytes" =~ ^[0-9]+$ ]] || max_bytes=$_REVIEW_WHY_MAX_BYTES_DEFAULT
   [[ "$max_ranges" =~ ^[0-9]+$ ]] || max_ranges=$_REVIEW_WHY_MAX_RANGES_DEFAULT
   [[ "$max_quotes" =~ ^[0-9]+$ ]] || max_quotes=$_REVIEW_WHY_MAX_QUOTES_DEFAULT
   [[ -n "${MRA_WHY_OFFLINE:-}" ]] && offline=true
-  tmp=$(mktemp -d) || return 0
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/mra-review-why.XXXXXX") || exit 0
+  # The path is written into the trap, not read from $tmp when it fires: a
+  # trap runs in whatever function is active, and a local tmp there shadows it.
+  # shellcheck disable=SC2064
+  trap "rm -rf $(printf '%q' "$tmp")" EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  export TMPDIR="$tmp"
   _review_why_ranges "$dir" "$mode" "$range_expr" > "$tmp/ranges.jsonl" 2>/dev/null || true
-  if [[ ! -s "$tmp/ranges.jsonl" ]]; then
-    rm -rf "$tmp"; return 0
-  fi
+  [[ -s "$tmp/ranges.jsonl" ]] || exit 0
   if base=$(review_diff_base "$dir" "$mode" "$range_expr") && [[ -n "$base" ]]; then
     mkdir -p "$tmp/cache"; : > "$tmp/requests"
     MRA_WHY_RUN_CACHE="$tmp/cache" MRA_WHY_REQUEST_LOG="$tmp/requests" \
@@ -248,19 +284,23 @@ review_why_section() {
     jq -c 'if has("status") then . else . + {status: "failed", error: "the commit the diff starts from could not be determined"} end' \
       "$tmp/ranges.jsonl" > "$tmp/results.jsonl"
   fi
-  jq -rs --argjson maxq "$max_quotes" --argjson maxr "$max_ranges" --argjson qchars "$_REVIEW_WHY_QUOTE_CHARS" \
-      "$_REVIEW_WHY_RENDER_JQ" "$tmp/results.jsonl" > "$tmp/all.md" \
-    || printf '\n- history lookup failed: the answers could not be rendered\n' > "$tmp/all.md"
+  render() {
+    jq -rs --arg part "$1" --argjson maxq "$max_quotes" --argjson maxr "$max_ranges" \
+      --argjson maxl "$_REVIEW_WHY_MAX_LISTED" --argjson qchars "$_REVIEW_WHY_QUOTE_CHARS" \
+      "$_REVIEW_WHY_RENDER_JQ" "$tmp/results.jsonl"
+  }
+  render body > "$tmp/all.md" || printf '\n- history lookup failed: the answers could not be rendered\n' > "$tmp/all.md"
+  render not_looked_up > "$tmp/not-looked-up.md" || : > "$tmp/not-looked-up.md"
   sed '1{/^$/d;}' "$tmp/all.md" > "$tmp/history.md"
   total=$(wc -c < "$tmp/history.md" | tr -d ' ')
   LC_ALL=C awk -v max="$max_bytes" '{ n += length($0) + 1; if (n > max) exit; print }' "$tmp/history.md" > "$tmp/kept.md"
-  fence=$(_review_why_fence "$tmp/kept.md")
+  cat "$tmp/kept.md" "$tmp/not-looked-up.md" | sed '1{/^$/d;}' > "$tmp/block.md"
+  fence=$(_review_why_fence "$tmp/block.md")
   _review_why_intro "$base" "$offline" "$fence"
   printf '\n%s\n' "$fence"
-  cat "$tmp/kept.md"
+  cat "$tmp/block.md"
   printf '%s\n' "$fence"
   if (( total > max_bytes )); then
     printf '\n(This section is truncated: %s bytes of history were found, the first %s are shown. Set MRA_REVIEW_WHY_MAX_BYTES to see more.)\n' "$total" "$max_bytes"
   fi
-  rm -rf "$tmp"
-}
+)

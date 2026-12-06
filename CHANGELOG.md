@@ -25,9 +25,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (6000) and says so; past `MRA_REVIEW_WHY_MAX_RANGES` (20) ranges the rest are
   listed as not looked up. Each commit's PR lookup and each PR's evidence is
   read once per review, and the lookups stop at `MRA_REVIEW_WHY_MAX_REQUESTS`
-  (100) GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS` (90), listing the
-  ranges left as "not looked up: budget". Text from git and GitHub sits in a
-  fenced data block no quote can close. Single-pass, debate and personas all
+  (100) GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS` (90). Both are hard
+  caps enforced on each request: none is sent past the request limit, and one
+  still running at the time limit is stopped (through `perl`, since macOS has
+  no `timeout`). The range the budget ran out in is listed as "stopped
+  part-way", not answered, and the ranges left as "not looked up: budget";
+  these lists sit after the history, outside `MRA_REVIEW_WHY_MAX_BYTES`, and
+  name at most 10 ranges, then "and N more". Temporary files are removed when
+  the review is interrupted too. Text from git and GitHub sits in a fenced data
+  block no quote can close, with control characters such as NUL replaced by
+  U+FFFD, and a commit found both by plain and whitespace-ignoring blame names
+  both sets of lines. Single-pass, debate and personas all
   receive it. The integration review holds no GitHub credential, so it sets
   `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
   evidence store only, writes nothing for a PR it has no evidence of, and the

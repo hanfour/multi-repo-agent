@@ -38,12 +38,66 @@ _why_gh_error() {
 
 _WHY_OFFLINE_ERROR="GitHub is not read here; only evidence captured earlier is used"
 
+# _why_mktemp [-d]: a temporary file or directory under TMPDIR. macOS mktemp
+# ignores TMPDIR without a template, and a caller that cleans up after an
+# interruption (the review) relies on everything landing in its TMPDIR.
+_why_mktemp() { mktemp "$@" "${TMPDIR:-/tmp}/mra-why.XXXXXX"; }
+
 # A caller that bounds or shares work across several lookups (the review)
 # sets these; `mra why` on its own leaves them unset.
-#   MRA_WHY_REQUEST_LOG  a file that gets one line per request sent to GitHub
-#   MRA_WHY_RUN_CACHE    a directory in which _why_memo keeps answers
-_why_count_request() {
-  [[ -z "${MRA_WHY_REQUEST_LOG:-}" ]] || printf '%s\n' "$1" >> "$MRA_WHY_REQUEST_LOG"
+#   MRA_WHY_REQUEST_LOG   a file that gets one line per request sent to GitHub
+#   MRA_WHY_MAX_REQUESTS  no request is sent once the log holds this many
+#   MRA_WHY_DEADLINE      epoch seconds: no request is sent after it, and one
+#                         still running then is stopped
+#   MRA_WHY_BUDGET_STOP   a file that gets "requests" or "seconds" when a
+#                         request is refused or stopped by one of those limits
+#   MRA_WHY_RUN_CACHE     a directory in which _why_memo keeps answers
+_why_budget_stop() {
+  [[ -z "${MRA_WHY_BUDGET_STOP:-}" ]] || printf '%s\n' "$1" > "$MRA_WHY_BUDGET_STOP"
+  printf 'budget: no more GitHub %s for this lookup\n' "$1" >&2
+}
+
+# _why_gh <gh api args...>: `gh api` against github.com, within the budget
+# above. The last argument is the request path, logged as the request.
+_why_gh() {
+  local left="" rc
+  if [[ -n "${MRA_WHY_MAX_REQUESTS:-}" && -n "${MRA_WHY_REQUEST_LOG:-}" ]] \
+     && (( $(wc -l < "$MRA_WHY_REQUEST_LOG") >= MRA_WHY_MAX_REQUESTS )); then
+    _why_budget_stop requests; return 1
+  fi
+  if [[ -n "${MRA_WHY_DEADLINE:-}" ]]; then
+    left=$(( MRA_WHY_DEADLINE - $(date +%s) ))
+    (( left > 0 )) || { _why_budget_stop seconds; return 1; }
+  fi
+  [[ -z "${MRA_WHY_REQUEST_LOG:-}" ]] || printf '%s\n' "${!#}" >> "$MRA_WHY_REQUEST_LOG"
+  # --hostname: only github.com origins are read, so GH_HOST must not send
+  # these requests to another host whose answers would be stored as this one.
+  [[ -n "$left" ]] || { gh api --hostname github.com "$@"; return; }
+  _why_with_timeout "$left" gh api --hostname github.com "$@"; rc=$?
+  (( rc == 124 )) && _why_budget_stop seconds
+  return "$rc"
+}
+
+# _why_with_timeout <seconds> <command...>: the command's status, or 124 once
+# <seconds> pass, after the command and every process it started are killed.
+# macOS has no timeout(1); perl is on macOS and Linux alike. The command runs
+# in its own process group so its children go with it, and a TERM or INT to
+# this process is passed on to that group.
+_why_with_timeout() {
+  perl -e '
+    my $secs = shift;
+    my $pid = fork;
+    defined $pid or exit 125;
+    if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
+    setpgrp($pid, $pid);
+    my $stop = sub { kill "KILL", -$pid; kill "KILL", $pid; waitpid $pid, 0; exit $_[0]; };
+    $SIG{ALRM} = sub { $stop->(124) };
+    $SIG{TERM} = sub { $stop->(143) };
+    $SIG{INT} = sub { $stop->(130) };
+    alarm $secs;
+    waitpid $pid, 0;
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+  ' "$@"
 }
 
 # _why_memo <key> <command...>: the command's output; with MRA_WHY_RUN_CACHE
@@ -66,11 +120,8 @@ _why_gh_object() {
   if [[ -n "${MRA_WHY_OFFLINE:-}" ]]; then
     jq -cn --arg e "$_WHY_OFFLINE_ERROR" '{status: "unavailable", error: $e}'; return 0
   fi
-  err=$(mktemp)
-  # --hostname: only github.com origins are read, so GH_HOST must not send
-  # these requests to another host whose answers would be stored as this one.
-  _why_count_request "$path"
-  out=$(gh api --hostname github.com "$path" 2>"$err"); rc=$?
+  err=$(_why_mktemp)
+  out=$(_why_gh "$path" 2>"$err"); rc=$?
   if [[ $rc -eq 0 ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out"; then
     jq -c '{status: "complete", value: .}' <<<"$out"
   else
@@ -90,10 +141,9 @@ _why_gh_list() {
     jq -cn --arg e "$_WHY_OFFLINE_ERROR" '{status: "unavailable", items: [], pagesRead: 0, error: $e}'; return 0
   fi
   [[ "$path" == *\?* ]] && sep='&'
-  dir=$(mktemp -d)
+  dir=$(_why_mktemp -d)
   while :; do
-    _why_count_request "${path}${sep}per_page=100&page=${page}"
-    raw=$(gh api --hostname github.com -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
+    raw=$(_why_gh -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
     raw=${raw//$'\r'/}
     headers=${raw%%$'\n\n'*}
     if [[ $rc -ne 0 ]] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"${raw#*$'\n\n'}"; then

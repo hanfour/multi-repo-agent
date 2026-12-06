@@ -212,7 +212,7 @@ why_pr_evidence() {
   local project="$1" slug="$2" n="$3" acct="$4" dir snap tmp pr_res stored="" kept
   dir="$(_why_knowledge_dir "$project")/prs/$n"
   snap="$dir/evidence.json"
-  tmp=$(mktemp -d)
+  tmp=$(_why_mktemp -d)
   # A snapshot of another repository (a same-named project on a fork) is a
   # miss, and so is one from an earlier schema: schema 1 could hold a display
   # name where the login belongs.

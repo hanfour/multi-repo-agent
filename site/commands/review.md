@@ -82,21 +82,30 @@ Everything the section takes from git or GitHub (paths, commit subjects, PR
 titles, quotes, error texts) sits inside one fenced block whose fence is
 longer than any run of backticks inside it, so no quoted text can end the
 block or add a heading to the prompt; the text above the block says it is
-data, not instructions. A commit found only by the whitespace-ignoring blame
-is marked `ignoring whitespace`.
+data, not instructions. The fence is counted over the whole text, whatever
+bytes it holds, and control characters other than tab and newline (NUL among
+them) are replaced with U+FFFD before anything is written. A commit's lines
+found only by the whitespace-ignoring blame are marked `ignoring whitespace`;
+a commit found both ways names both, as in `lines 1; lines 2, ignoring
+whitespace`.
 
 A lookup that fails is named in the section, never dropped, and never fails
 the review; so is a file whose diff header cannot be read. The history is cut
 at `MRA_REVIEW_WHY_MAX_BYTES` bytes before it is fenced, and the section says
-so. Single-pass, debate and personas all receive it.
+so. The ranges not looked up are listed after the history, not inside the
+limit, so the cut never hides them; each list names at most 10 ranges and
+then "and N more". Single-pass, debate and personas all receive it.
 
 Within one review each commit's PR lookup, each PR's evidence and the account
 mra posts as are read from GitHub once and reused for every range (a cache
-in a temporary directory, removed when the section is built). The lookups
-stop at `MRA_REVIEW_WHY_MAX_REQUESTS` GitHub requests or
-`MRA_REVIEW_WHY_MAX_SECONDS` seconds, whichever comes first: the budget is
-checked before each range, a range already started finishes, and the ranges
-left are listed as "not looked up: budget".
+in a temporary directory, removed when the section is built, and also when
+the review is interrupted with INT or TERM). The lookups stop at
+`MRA_REVIEW_WHY_MAX_REQUESTS` GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS`
+seconds, whichever comes first. Both are hard caps: no request is sent past
+the request limit, and a request still running at the time limit is stopped
+(with `perl`, since macOS has no `timeout`). The range the budget ran out in
+is listed as "stopped part-way", never shown as answered, and the ranges left
+are listed as "not looked up: budget".
 
 The integration review (`mra integration review`) holds no GitHub credential,
 so there the section is built only from evidence an earlier `mra why` or

@@ -170,7 +170,7 @@ _WHY_MAX_DIFF_BYTES=8000
 _why_commit_diff() {
   local dir="$1" sha="$2" f bytes
   shift 2
-  f=$(mktemp)
+  f=$(_why_mktemp)
   if ! git -C "$dir" -c core.quotePath=false show --no-color --no-ext-diff --format= -M "$sha" -- "$@" > "$f" 2> "$f.err"; then
     jq -cn --arg e "$(tr '\n' ' ' < "$f.err" | sed 's/ *$//' | cut -c1-300)" \
       '{status: "unavailable", paths: $ARGS.positional, error: (if $e == "" then "git show failed" else $e end)}' --args "$@"
@@ -333,7 +333,7 @@ why_lookup() {
   # Blame and candidate lists can be as large as the file, so they travel
   # between jq calls as files, never as arguments.
   local tmp acct="null" n c login
-  tmp=$(mktemp -d)
+  tmp=$(_why_mktemp -d)
   : > "$tmp/evidence.jsonl"
   printf '[]' > "$tmp/normal.json"; printf '[]' > "$tmp/ws.json"
   printf '[]' > "$tmp/cands.json"; printf '{}' > "$tmp/lookup.json"
