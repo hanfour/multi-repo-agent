@@ -208,7 +208,7 @@ def quotes($paths):
     | ([$path] + [$cands[] | select(any(.prs[]; .number == $e.number)) | .paths[]] | unique) as $paths
     | {number, url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)"),
        title: .pr.title, state: .pr.state, author: .pr.author, mergedAt: .pr.mergedAt,
-       snapshot: $snapdir + "/prs/\(.number)/evidence.json", capturedAt, complete,
+       snapshot: ($snapdir + "/prs/\(.number)/evidence.json"), capturedAt, complete,
        freshness: (.freshness // null), sources, mentionSearch,
        mentions: [.mentions[] | {repo, number, url, status, foundIn,
                   fetch: ({status: .fetch.status} + (if .fetch.error then {error: .fetch.error} else {} end))}],
@@ -268,7 +268,8 @@ why_run() {
     --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
     --slurpfile Nf "$tmp/normal.json" --slurpfile Wf "$tmp/ws.json" \
     --slurpfile Cf "$tmp/cands.json" --slurpfile Lf "$tmp/lookup.json" \
-    '. as $EV | $Nf[0] as $N | $Wf[0] as $W | $Cf[0] as $C | $Lf[0] as $LOOKUP | '"$_WHY_ASSEMBLE_JQ" "$tmp/evidence.jsonl")
+    '. as $EV | $Nf[0] as $N | $Wf[0] as $W | $Cf[0] as $C | $Lf[0] as $LOOKUP | '"$_WHY_ASSEMBLE_JQ" "$tmp/evidence.jsonl") \
+    || { rm -rf "$tmp"; log_error "could not assemble the answer for $path at ${sha:0:12} (jq failed; see its error above)" "why"; return 1; }
   rm -rf "$tmp"
   if [[ "$json" == true ]]; then
     printf '%s\n' "$out"

@@ -375,6 +375,38 @@ fallback_origin=$(
 )
 check "mra's not-posted-inline follow-up comment is origin mra" mra "$fallback_origin"
 
+# --- an output that cannot be assembled is an error, not an empty answer -------
+REAL_JQ=$(command -v jq)
+mkdir -p "$TMP/badjq"
+cat > "$TMP/badjq/jq" <<JQ
+#!/usr/bin/env bash
+for a in "\$@"; do [[ "\$a" == *blamePolicy:* ]] && { echo "jq: error: simulated" >&2; exit 3; }; done
+exec "$REAL_JQ" "\$@"
+JQ
+chmod +x "$TMP/badjq/jq"
+out=$(PATH="$TMP/badjq:$PATH" "$MRA" why "$PROJECT" src/main.js:7 --as-account mra-bot --json 2>"$TMP/stderr"); rc=$?
+check "a failed assembly exits non-zero" 1 "$rc"
+check "a failed assembly prints no answer" "" "$out"
+contains "a failed assembly says so" "could not assemble" "$(cat "$TMP/stderr")"
+
+# --- every jq on this machine runs the same programs --------------------------
+# Other jq versions (an older system jq, as on CI) parse less: run this whole
+# file again with each one first on PATH.
+if [[ -z "${MRA_WHY_JQ_ARM-}" ]]; then
+  this_version=$(jq --version)
+  for other in /usr/bin/jq $(command -v jq-1.7 jq-1.6 2>/dev/null); do
+    [[ -x "$other" && "$("$other" --version 2>/dev/null)" != "$this_version" ]] || continue
+    arm="$TMP/jq-arm-$("$other" --version | tr -c 'A-Za-z0-9.' '_')"
+    mkdir -p "$arm"; ln -sf "$other" "$arm/jq"
+    if arm_out=$(MRA_WHY_JQ_ARM=1 PATH="$arm:$PATH" bash "${BASH_SOURCE[0]}" 2>&1); then
+      pass "the whole suite passes with $("$other" --version)"
+    else
+      fail "the whole suite fails with $("$other" --version)"
+      printf '%s\n' "$arm_out" | grep -E '^FAIL|error' | head -20
+    fi
+  done
+fi
+
 echo
 echo "passed: $passes, failed: $errors"
 [[ $errors -eq 0 ]]
