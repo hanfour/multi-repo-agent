@@ -83,7 +83,7 @@ review_verdict_of() {
 #   personas_all_failed  every persona failed, so there was nothing to synthesize
 #   synth_invalid        persona synthesis produced no valid review
 #   provider_failed      the analysis command itself failed
-MRA_REVIEW_INCOMPLETE_REASONS="no_sentinel invalid_output agent_cutoff verifier_incomplete personas_all_failed synth_invalid provider_failed empty_diff"
+MRA_REVIEW_INCOMPLETE_REASONS="no_sentinel invalid_output agent_cutoff verifier_incomplete personas_all_failed synth_invalid provider_failed preflight_failed"
 
 # The predicate, as a jq definition so jq programs (the dual-provider merge)
 # use the same one. JSON written before `outcome` existed has no such field;

@@ -209,7 +209,7 @@ review_project() {
   fi
   # An explicit --range/--head must resolve; a typo fails loud (never a silent empty review).
   if [[ "$explicit_range" == "true" ]]; then
-    if ! git -C "$project_dir" rev-list "$range_expr" -- >/dev/null 2>&1; then
+    if ! review_range_resolves "$project_dir" "$range_expr"; then
       log_error "review: invalid range/ref '$range_expr'" "review"; return 1
     fi
   fi
@@ -302,21 +302,22 @@ review_project() {
   # --- PKB: Use knowledge base if every core document is present and valid ---
   # meta.json alone is what a build in progress or a failed build leaves behind;
   # reviewing against that would feed the model partial or broken documents.
+  # Decided once: a build may write meta.json between two checks.
   local pkb_context="" use_pkb=false pkb_problems=""
   if pkb_exists "$project_dir"; then
     pkb_problems=$(jq -r '[to_entries[] | select(.value.status != "ok") | "\(.key) \(.value.status)"] | join(", ")' \
       <<<"$(pkb_core_docs "$project_dir")")
-  fi
-  if [[ -n "$pkb_problems" ]]; then
-    _review_maybe_stderr_log log_warn "PKB not used: core documents $pkb_problems; reviewing with the whole project in context (rebuild with 'mra analyze $project')" "review"
-  elif pkb_exists "$project_dir"; then
-    local relevant_modules
-    relevant_modules=$(pkb_modules_from_files "$changed_files_for_strategy" "$project_dir")
-    # Review uses "standard" tier: sitemap + conventions + architecture + api-surface
-    # Module summaries loaded only by debate Agent B (full tier) when needed
-    pkb_context=$(pkb_build_context "$project_dir" "$relevant_modules" "standard")
-    use_pkb=true
-    _review_maybe_stderr_log log_info "PKB available — using knowledge base (modules: ${relevant_modules:-all})" "review"
+    if [[ -n "$pkb_problems" ]]; then
+      _review_maybe_stderr_log log_warn "PKB not used: core documents $pkb_problems; reviewing with the whole project in context (rebuild with 'mra analyze $project')" "review"
+    else
+      local relevant_modules
+      relevant_modules=$(pkb_modules_from_files "$changed_files_for_strategy" "$project_dir")
+      # Review uses "standard" tier: sitemap + conventions + architecture + api-surface
+      # Module summaries loaded only by debate Agent B (full tier) when needed
+      pkb_context=$(pkb_build_context "$project_dir" "$relevant_modules" "standard")
+      use_pkb=true
+      _review_maybe_stderr_log log_info "PKB available — using knowledge base (modules: ${relevant_modules:-all})" "review"
+    fi
   fi
   # --- Structural context (issue #25): symbol-level blast radius + affected
   # tests from an existing codegraph index. Best-effort and capped — with no

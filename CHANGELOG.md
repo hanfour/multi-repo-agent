@@ -160,8 +160,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   valid.** It used to check only for `meta.json`, so a PKB with missing or
   invalid documents printed `PKB available` and put whatever documents existed
   into the prompt. Such a PKB is now skipped with one warning naming the
-  documents, and the review keeps the whole project in context. A project with
-  no PKB at all is reviewed as before, without a warning.
+  documents, and the review keeps the whole project in context. The review
+  decides from one look, so a build that writes `meta.json` meanwhile cannot
+  slip a partial PKB in. A project with no PKB at all is reviewed as before,
+  without a warning.
 - **`mra analyze` fails when it keeps no valid core document.** It printed
   `PKB generated: 0 knowledge documents` and exited 0. It now exits 1 with
   `no valid core document`, both with `MRA_PKB_FROM_REF=0` and when a ref build
@@ -180,14 +182,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   retry might.** An empty `base...head`, a project path that does not resolve
   inside the workspace, an invalid range and a missing API key in
   `~/.codex/auth.json` all came back as `invalid_output` with `retryable: true`.
-  They now carry `empty_diff`, `project_unresolved`, `invalid_range` and
-  `provider_auth_missing`, each with `retryable: false`. An empty range is
-  checked before the model is called; its artifact has `analysis.status`
-  `failed` and the error has `category: "request"`. When the review command
-  itself fails, `mra integration review` now writes the artifact instead of
-  exiting with no result file, its summary says `analysis command failed (exit
-  N)`, and a failure that matches no known cause is `analysis_incomplete`,
-  still retryable. These cases still exit 1.
+  mra now checks each of them before the model is called, with the same
+  functions the review uses, and reports `empty_diff`, `project_unresolved`,
+  `invalid_range` or `provider_auth_missing` with `retryable: false` and
+  `analysis.status: failed`. These codes come only from those checks, never
+  from matching stderr, which also carries the provider's own output. The
+  empty-range check reads the review's own changed-file list, and that list
+  now ignores external diff helpers and textconv filters. When the review
+  command itself fails, `mra integration review` now writes the artifact
+  instead of exiting with no result file, its summary says `analysis command
+  failed (exit N)`, and a failure that matches no known cause is
+  `analysis_incomplete`, still retryable. These cases still exit 1.
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.

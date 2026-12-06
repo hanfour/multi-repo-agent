@@ -106,23 +106,8 @@ _review_protocol_event() {
 #
 # The order matters: a size or account error can mention a 4xx/5xx status that
 # the transient matcher would otherwise claim.
-#
-# Failures of the request itself come first: they name mra's own refusals, which
-# no retry changes, and their text could otherwise match a provider pattern.
 _review_protocol_failure() {
   local err_file="$1" provider_output_valid="$2" analysis_rc="${3:-0}" line
-  line=$(grep -aE '\[project-path\] ' "$err_file" 2>/dev/null | tail -1)
-  if [[ -n "$line" ]]; then
-    jq -cn --arg m "$line" '{code:"project_unresolved",retryable:false,message:$m}'; return
-  fi
-  line=$(grep -aE 'review: invalid range/ref' "$err_file" 2>/dev/null | tail -1)
-  if [[ -n "$line" ]]; then
-    jq -cn --arg m "$line" '{code:"invalid_range",retryable:false,message:$m}'; return
-  fi
-  line=$(grep -aE 'requires an owner-controlled ~/\.codex/auth\.json' "$err_file" 2>/dev/null | tail -1)
-  if [[ -n "$line" ]]; then
-    jq -cn --arg m "$line" '{code:"provider_auth_missing",retryable:false,message:$m}'; return
-  fi
   line=$(grep -aiE 'input exceeds the maximum length|context.?length.?exceeded|maximum context length|prompt is too long' "$err_file" 2>/dev/null | tail -1)
   if [[ -n "$line" ]]; then
     jq -cn --arg m "$line" '{code:"input_too_large",retryable:false,message:$m}'; return
@@ -142,6 +127,36 @@ _review_protocol_failure() {
     jq -cn '{code:"invalid_output",retryable:true,message:"provider output was not a valid structured review"}'; return
   fi
   jq -cn '{code:"analysis_incomplete",retryable:true,message:"provider did not produce a complete review"}'
+}
+
+# Why mra itself refuses this request before any model runs, as a failure
+# object; nothing when it can be reviewed. Each check is the one review_project
+# makes, asked here so that a failure no retry can change is named by mra and
+# not guessed from stderr, which carries the provider's output too.
+_review_protocol_preflight() {
+  local workspace="$1" project="$2" range="$3" provider="$4" project_dir auth_dir auth_rc=0
+  if ! project_dir=$(resolve_project_dir "$workspace" "$project"); then
+    jq -cn --arg p "$project" '{category:"request",code:"project_unresolved",retryable:false,
+      message:("checkout does not resolve to project " + $p + " inside its workspace")}'
+    return
+  fi
+  if ! review_range_resolves "$project_dir" "$range"; then
+    jq -cn --arg r "$range" '{category:"request",code:"invalid_range",retryable:false,message:("range does not resolve: " + $r)}'
+    return
+  fi
+  if [[ -z "$(review_diff_files "$project_dir" range "$range")" ]]; then
+    jq -cn --arg r "$range" '{category:"request",code:"empty_diff",retryable:false,message:("no changes in " + $r + "; nothing to review")}'
+    return
+  fi
+  if [[ "$provider" == "codex" ]]; then
+    auth_dir=$(mktemp -d "${TMPDIR:-/tmp}/mra-auth-check.XXXXXX") || return 0
+    _review_codex_auth_install "${HOME:-}" "$auth_dir/auth.json" || auth_rc=$?
+    rm -rf "$auth_dir"
+    if [[ "$auth_rc" -ne 0 ]]; then
+      jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
+        message:"codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY"}'
+    fi
+  fi
 }
 
 review_protocol_review() {
@@ -164,14 +179,12 @@ review_protocol_review() {
     : > "$events_file"; chmod 600 "$events_file"
   fi
   _review_protocol_event "$events_file" "$request_id" "analysis" "started"
-  # Nothing to review is a fact about the request, not a provider hiccup: the
-  # model is never called and a retry gets the same empty range. A git error is
-  # not an empty range; the review below reports it.
-  if git -C "$checkout" diff --quiet "$base...$head" -- 2>/dev/null; then
+  local preflight
+  preflight=$(_review_protocol_preflight "$workspace" "$project" "$base...$head" "$provider")
+  if [[ -n "$preflight" ]]; then
     rm -f "$raw_file"
     _review_protocol_emit "$request_file" "$result_file" "$events_file" "$request_id" "$head" "$base" "$provider" \
-      failed inconclusive "$(review_incomplete_json empty_diff "no changes between ${base:0:12} and ${head:0:12}; nothing to review")" \
-      "$(jq -cn --arg m "no changes in $base...$head; nothing to review" '{category:"request",code:"empty_diff",retryable:false,message:$m}')"
+      failed inconclusive "$(review_incomplete_json preflight_failed "$(jq -r .message <<<"$preflight")")" "$preflight"
     return
   fi
   unset GH_TOKEN GITHUB_TOKEN

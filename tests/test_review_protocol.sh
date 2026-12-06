@@ -154,7 +154,8 @@ expect_failure empty-diff failed empty_diff false
 mkdir -p "$TMP/nokey-home/.codex"
 printf '{"auth_mode":"api_key"}\n' > "$TMP/nokey-home/.codex/auth.json"
 run_request missing-auth "$TMP/request.json" "$TMP/nokey-home"
-expect_failure missing-auth partial provider_auth_missing false
+expect_failure missing-auth failed provider_auth_missing false
+[[ ! -e "$TMP/codex-was-called" ]] && pass "missing auth never reaches the model" || fail "missing auth reached the model"
 [[ "$(jq -r '.errors[0].message' "$TMP/result-missing-auth.json")" == *auth.json* ]] && pass "missing auth message names auth.json" \
   || fail "missing auth message: $(jq -r '.errors[0].message' "$TMP/result-missing-auth.json")"
 
@@ -163,11 +164,47 @@ mkdir -p "$TMP/linked"
 ln -s "$TMP/work/project" "$TMP/linked/project"
 jq --arg c "$TMP/linked/project" '.subject.checkout=$c' "$TMP/request.json" > "$TMP/escape.json"
 run_request project-escape "$TMP/escape.json"
-expect_failure project-escape partial project_unresolved false
+expect_failure project-escape failed project_unresolved false
 [[ ! -e "$TMP/codex-was-called" ]] && pass "unresolvable project never reaches the model" || fail "unresolvable project reached the model"
-[[ "$(jq -r '.summary' "$TMP/result-project-escape.json")" == *"analysis command failed"* ]] \
-  && pass "a failed analysis command is reported as such, not as invalid output" \
-  || fail "summary: $(jq -r '.summary' "$TMP/result-project-escape.json")"
+
+# An external diff helper that trusts its own "same" must not hide a change:
+# the review's own file list would still see it.
+cat > "$TMP/bin/same-diff" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$TMP/bin/same-diff"
+git -C "$TMP/work/project" config diff.external "$TMP/bin/same-diff"
+git -C "$TMP/work/project" config diff.trustExitCode true
+run_request external-diff "$TMP/request.json"
+[[ "$(jq -c '[.analysis.status,(.errors|length)]' "$TMP/result-external-diff.json")" == '["complete",0]' ]] \
+  && pass "an external diff helper cannot turn a change into an empty diff" \
+  || fail "external diff helper: $(jq -c '[.analysis,.errors]' "$TMP/result-external-diff.json")"
+git -C "$TMP/work/project" config --unset diff.external
+git -C "$TMP/work/project" config --unset diff.trustExitCode
+
+# The same words in forwarded provider output decide nothing: only mra's own
+# checks before the model make a failure non-retryable.
+run_with_codex said-project 'echo "--- a/[project-path] helper.sh" >&2; echo "ERROR: unexpected status 503 Service Unavailable" >&2; exit 1'
+expect_error said-project provider_unavailable true
+run_with_codex said-range 'echo "const msg = \"review: invalid range/ref\";" >&2; echo "ERROR: unexpected status 503 Service Unavailable" >&2; exit 1'
+expect_error said-range provider_unavailable true
+run_with_codex said-auth 'echo "docs: codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY" >&2; echo "ERROR: unexpected status 503 Service Unavailable" >&2; exit 1'
+expect_error said-auth provider_unavailable true
+run_with_codex said-nothing-else 'echo "[project-path] project directory does not exist: x" >&2; echo "review: invalid range/ref a...b" >&2; exit 1'
+expect_error said-nothing-else invalid_output true
+
+# A range that does not resolve is refused before the model; no request can
+# carry one past the checks above, so the preflight is called directly.
+preflight_code=$(
+  for lib in colors config project-path args review-diff review-verdict review-provider review-protocol; do
+    # shellcheck source=/dev/null
+    source "$ROOT/lib/$lib.sh"
+  done
+  HOME="$TMP/home" _review_protocol_preflight "$TMP/work" project "$base...0000000000000000000000000000000000000001" codex 2>/dev/null | jq -c '[.code, .retryable]'
+)
+[[ "$preflight_code" == '["invalid_range",false]' ]] && pass "an unresolvable range -> invalid_range (retryable=false)" \
+  || fail "unresolvable range: $preflight_code"
 
 # The classifier itself, for the cases no request can reach end to end.
 classify() {
@@ -181,10 +218,6 @@ classify() {
     _review_protocol_failure "$TMP/classify.err" "$valid" "$rc" | jq -c '[.code, .retryable]'
   )
 }
-[[ "$(classify "[review] review: invalid range/ref 'a...b'" 0 1)" == '["invalid_range",false]' ]] \
-  && pass "invalid range -> invalid_range (retryable=false)" || fail "invalid range: $(classify "[review] review: invalid range/ref 'a...b'" 0 1)"
-[[ "$(classify "[project-path] project directory does not exist: x" 0 1)" == '["project_unresolved",false]' ]] \
-  && pass "missing project directory -> project_unresolved (retryable=false)" || fail "missing project: $(classify "[project-path] project directory does not exist: x" 0 1)"
 [[ "$(classify "something nobody anticipated" 0 3)" == '["analysis_incomplete",true]' ]] \
   && pass "an unrecognised failed command stays retryable" || fail "unrecognised rc: $(classify "something nobody anticipated" 0 3)"
 [[ "$(classify "" 0 0)" == '["invalid_output",true]' ]] \

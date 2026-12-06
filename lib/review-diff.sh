@@ -89,14 +89,21 @@ review_diff_text() {
   _review_generated_summary "$project_dir" "${range[@]}"
 }
 
+# Whether <range> names commits in the project. review_project refuses one that
+# does not, and the integration protocol asks the same question before any model
+# runs.
+review_range_resolves() {
+  git -C "$1" rev-list "$2" -- >/dev/null 2>&1
+}
+
 # The changed-files list is a manifest, not a quote: it stays complete, so the
 # model can always see that a generated file moved even when its content is
 # summarised rather than shown.
 review_diff_files() {
   local project_dir="$1" mode="$2" arg="${3:-}"
   if [[ "$mode" == "working" ]]; then
-    git -C "$project_dir" diff --name-only HEAD 2>/dev/null || echo ""
+    git -C "$project_dir" diff --no-ext-diff --no-textconv --name-only HEAD 2>/dev/null || echo ""
   else
-    git -C "$project_dir" diff --name-only "$arg" 2>/dev/null || echo ""
+    git -C "$project_dir" diff --no-ext-diff --no-textconv --name-only "$arg" 2>/dev/null || echo ""
   fi
 }

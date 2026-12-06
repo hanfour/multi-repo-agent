@@ -273,12 +273,7 @@ _review_without_github_credentials() {
     chmod 700 "$model_home" "$model_home/.config" "$model_home/gh" "$model_home/.codex" "$model_home/.claude"
     if [[ "${MRA_REVIEW_AUTH_PROVIDER:-}" == "codex" ]]; then
       codex_auth_file="$model_home/.codex/auth.json"
-      _review_copy_auth_file "$original_home/.codex/auth.json" "$codex_auth_file"
-      if [[ ! -s "$codex_auth_file" ]] ||
-          ! jq -e '.OPENAI_API_KEY | type == "string" and length > 0' "$codex_auth_file" >/dev/null 2>&1; then
-        log_error "codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY" "review" >&2
-        return 1
-      fi
+      _review_codex_auth_install "$original_home" "$codex_auth_file" || return 1
       codex_sandbox_profile="$model_home/codex-sensitive.sb"
       local -a _sandbox_roots=()
       if [[ -n "${MRA_REVIEW_SANDBOX_WRITABLE_ROOTS:-}" ]]; then
@@ -354,6 +349,19 @@ _review_file_owner_uid() {
     return 0
   fi
   return 1
+}
+
+# Copies the owner's ~/.codex/auth.json to <target> and confirms it carries an
+# API key. The integration protocol runs it before the model to refuse a request
+# no retry can serve.
+_review_codex_auth_install() {
+  local original_home="$1" target="$2"
+  _review_copy_auth_file "$original_home/.codex/auth.json" "$target"
+  if [[ ! -s "$target" ]] ||
+      ! jq -e '.OPENAI_API_KEY | type == "string" and length > 0' "$target" >/dev/null 2>&1; then
+    log_error "codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY" "review" >&2
+    return 1
+  fi
 }
 
 _review_copy_auth_file() {

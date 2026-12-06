@@ -124,5 +124,23 @@ run_review
 grep -q PKB_GATE_MARKER "$PROMPT_FILE" && ok "usable: PKB documents reach the prompt" \
   || fail "usable: PKB documents missing from the prompt"
 
+# --- a build writes meta.json while the review decides ----------------------
+# The first existence check sees nothing; by the next one a build has created
+# meta.json and no documents. The review must decide from one look.
+write_pkb
+pkb_exists_real=$(declare -f pkb_exists)
+PKB_EXISTS_CALLS="$TMP/pkb-exists-calls"
+: > "$PKB_EXISTS_CALLS"
+pkb_exists() {
+  printf 'x' >> "$PKB_EXISTS_CALLS"
+  [[ "$(wc -c < "$PKB_EXISTS_CALLS" | tr -d ' ')" -gt 1 ]]
+}
+run_review
+eval "$pkb_exists_real"
+[[ "$OUT" != *"PKB available"* ]] && ok "racing build: a partial PKB is not used" \
+  || fail "racing build: a PKB that appeared mid-decision was used: $OUT"
+[[ "$(add_dirs)" == "$full_project" ]] && ok "racing build: the whole project stays in context" \
+  || fail "racing build: add-dir narrowed to [$(add_dirs)]"
+
 echo "---"; echo "Passed: $pass"; echo "Failed: $errors"
 exit $((errors > 0 ? 1 : 0))
