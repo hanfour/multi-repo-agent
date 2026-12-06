@@ -17,7 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   blamed twice, as written and ignoring whitespace, both returned and both
   printed when they differ, with `-M -C`: moves inside the file and from files
   changed in the same commit are followed, so a refactor that only moved code
-  is not named as its origin. In a shallow clone, lines blame hands to the
+  is not named as its origin. A `blame.ignoreRevsFile` in the user's git
+  config is cleared, so the normal blame is git's plain answer and a
+  reformatting commit is named as such; the whitespace-ignoring blame stays the
+  separate view. In a shallow clone, lines blame hands to the
   commit the history stops at are reported as "history truncated at <sha>"
   (`historyTruncated`, `history.truncatedAt`) and not attributed. Lockfiles,
   `dist/`, vendored directories, `*.min.*` and files whose header says they
@@ -25,7 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   PRs through GitHub's commit-to-pulls endpoint, with the relation
   `introduced` (one of the PR's commits), `integrated` (its squash or merge
   commit) or `unknown`. Lookups are cached per commit in
-  `~/.mra/knowledge/<project>/commit-prs/`: "no PR" for a day, a found PR until
+  `~/.mra/knowledge/<project>/commit-prs/`, each record naming the GitHub
+  repository it was asked of: "no PR" for a day, a found PR until
   it is re-checked after a week; when that re-check fails the cached PRs answer,
   marked `freshness: unverified`. A commit with no PR is returned with its
   message, author and its diff of the paths its lines lived in (whole lines up
@@ -36,7 +40,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   their diff position, and issues its body and commit messages mention) is kept
   in `~/.mra/knowledge/<project>/prs/<n>/evidence.json` and `raw/`, every source
   with its status: `complete`, `partial` with what was not read, or `unavailable`
-  with gh's error. A failed read is never an empty one. A snapshot is read again
+  with gh's error. A cached lookup or snapshot of another repository (a
+  same-named project in another workspace whose origin is a fork) is a miss,
+  never an answer, also when GitHub cannot be asked. A failed read is never an
+  empty one. A snapshot is read again
   when it is open, not complete, or older than the PR's `updated_at`, and a read
   that finds the same texts rewrites nothing. Texts carry an origin: `mra` for
   mra's summary heading, artifact line and not-posted-inline heading, and for
@@ -46,6 +53,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `unknown` for a severity prefix from any other account, and for unmarked
   text from mra's account, with no author, or from anyone when mra's account
   could not be determined (the output then says so once); `human` otherwise.
+  Logins are compared without regard to case, as GitHub treats them. A commit
+  GitHub links to no account keeps its git display name as `authorName`; the
+  name is not taken for a login, so the commit has no author and is
+  `unknown`.
   Output quotes
   sources verbatim with permalinks the program builds (path segments
   percent-encoded): the PR body by paragraph, review comments on the files the

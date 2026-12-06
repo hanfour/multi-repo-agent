@@ -12,7 +12,10 @@ def linesof($c):
   else "lines \($c.lines.ignoreWhitespace | ranges) (ignoring whitespace)" end;
 def short: .[0:7];
 def subject: (split("\n") | .[0]);
-def who: "@\(.author) (\(.origin))";
+def who:
+  if .author then "@\(.author) (\(.origin))"
+  elif .authorName then "\(.authorName), no GitHub account (\(.origin))"
+  else "no recorded author (\(.origin))" end;
 def q: "\u0027\(.)\u0027";
 def status_text:
   .status + (if .missing then " (\(.missing))" elif .error then " (\(.error))" else "" end);

@@ -411,7 +411,7 @@ check "unchanged snapshot still answers" complete "$(jq -r '.evidence[] | select
 # "No PR" can change (a PR opened later, a lookup GitHub answered before it
 # indexed the commit), so it is kept for a day; a found PR is re-checked weekly.
 days_ago() { jq -rn --argjson d "$1" 'now - $d * 86400 | todate'; }
-cache_lookup() { jq -cn --arg s "$1" --arg at "$(days_ago "$2")" --argjson n "$3" '{sha: $s, fetchedAt: $at, numbers: $n}' > "$STORE/commit-prs/$1.json"; }
+cache_lookup() { jq -cn --arg s "$1" --arg at "$(days_ago "$2")" --argjson n "$3" '{sha: $s, repo: "acme/widget", fetchedAt: $at, numbers: $n}' > "$STORE/commit-prs/$1.json"; }
 C5_LOOKUP=$(list_path "$API/commits/$C5/pulls")
 C4_LOOKUP=$(list_path "$API/commits/$C4/pulls")
 
@@ -634,6 +634,69 @@ while IFS= read -r posted; do
   [[ -n "$posted" ]] || continue
   check "posted marker '$posted' is recognised" mra "$(origin_for mra-bot mra-bot "$posted rest")"
 done < <(grep -oE '\*\*\[[A-Z]+\]\*\* |## MRA Code Review Summary|### MRA: findings that could not be posted inline' "$MRA_DIR/lib/review-post.sh" | sort -u)
+
+# GitHub logins are case-insensitive: the account and bot suffix match in any case.
+check "a finding from mra's account in another case is mra" mra "$(origin_for mra-bot MRA-Bot '**[HIGH]** x is wrong')"
+check "unmarked text from mra's account in another case is unknown" unknown "$(origin_for MRA-Bot mra-bot 'Why a loop here?')"
+check "a bot suffix in another case is bot" bot "$(origin_for mra-bot 'Renovate[Bot]' 'Bump.')"
+
+# --- a commit GitHub links to no account --------------------------------------
+# The API returns author null when the commit email belongs to no account. The
+# git display name is kept, but it is not a login: the text's origin is unknown.
+fx "$API/pulls/2" "$(pr_json 2 'Reformat only.' 2026-04-01T00:00:00Z "$MERGE_2" "$C2")"
+fx "$(list_path "$API/pulls/2/commits")" "[$(pr_commit "$C2" 'Reformat with four-space indent' | jq -c '.author = null')]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+q2=$(jq -c '.evidence[] | select(.number == 2) | .quotes[] | select(.kind == "commit")' <<<"$out")
+check "a commit with no account has no login" null "$(jq -r .author <<<"$q2")"
+check "a commit with no account keeps its display name" "Alice Author" "$(jq -r .authorName <<<"$q2")"
+check "a commit with no account is unknown, not human" unknown "$(jq -r .origin <<<"$q2")"
+check "a commit with no account is noted" 1 "$(jq '[.notes[] | select(test("no author"))] | length' <<<"$out")"
+text=$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)
+contains "text: a commit with no account shows its display name" "by Alice Author, no GitHub account (unknown)" "$text"
+
+# --- blame ignores the user's ignore-revs file ---------------------------------
+# A configured blame.ignoreRevsFile would silently hand the reformat's lines to
+# an older commit. The normal blame is git's plain answer; the whitespace view
+# is separate.
+printf '%s\n' "$C2" > "$TMP/ignore-revs"
+git -C "$PROJECT_DIR" config blame.ignoreRevsFile "$TMP/ignore-revs"
+check "precondition: the ignore-revs file changes plain git blame" no \
+  "$([[ "$(git -C "$PROJECT_DIR" blame --porcelain -L 2,2 origin/main -- src/main.js | head -1 | cut -d' ' -f1)" == "$C2" ]] && echo yes || echo no)"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "with an ignore-revs file, normal blame still names the reformat" "$C2" "$(blame_at normal 2)"
+check "with an ignore-revs file, the whitespace view names the original" "$C1" "$(blame_at ignoreWhitespace 2)"
+git -C "$PROJECT_DIR" config --unset blame.ignoreRevsFile
+
+# --- caches are bound to the GitHub repository ---------------------------------
+# A second workspace has a project of the same name whose origin is a fork.
+# Neither the commit lookup nor the PR snapshot of acme/widget answers for it.
+WS2="$TMP/workspace2"; mkdir -p "$WS2"
+git clone -q "$ORIGIN" "$WS2/$PROJECT"
+git -C "$WS2/$PROJECT" remote set-url origin git@github.com:fork/widget.git
+FAPI="repos/fork/widget"
+fx "$(list_path "$FAPI/commits/$C1/pulls")" "[$(pr_json 1 'Fork body.' 2026-03-01T00:00:00Z "$MERGE_1" "$C1")]"
+fx "$FAPI/pulls/1" "$(pr_json 1 'Fork body.' 2026-03-01T00:00:00Z "$MERGE_1" "$C1")"
+for what in pulls/1/commits issues/1/comments pulls/1/reviews pulls/1/comments; do fx "$(list_path "$FAPI/$what")" '[]'; done
+fork_json() { MRA_WORKSPACE="$WS2" "$MRA" why "$PROJECT" "$@" --json 2>"$TMP/stderr"; }
+body1() { jq -r '.evidence[] | select(.number == 1) | [.quotes[] | select(.kind == "pr-body") | .text] | join("|")' <<<"$1"; }
+why_json src/main.js:1 --as-account mra-bot >/dev/null
+: > "$FAKE_GH_LOG"
+out=$(fork_json src/main.js:1 --as-account mra-bot)
+check "another repository's commit lookup is not used" 1 "$(gh_calls "$(list_path "$FAPI/commits/$C1/pulls")")"
+check "another repository's snapshot is not used" "Fork body." "$(body1 "$out")"
+check "the fork's PR permalink is the fork's" "https://github.com/fork/widget/pull/1" \
+  "$(jq -r '.evidence[] | select(.number == 1) | .url' <<<"$out")"
+check "a commit lookup records its repository" fork/widget "$(jq -r .repo "$STORE/commit-prs/$C1.json")"
+: > "$FAKE_GH_LOG"
+out=$(why_json src/main.js:1 --as-account mra-bot)
+check "back in the first workspace, its own lookup is asked" 1 "$(gh_calls "$(list_path "$API/commits/$C1/pulls")")"
+check "back in the first workspace, its own PR is quoted" "Edited again: refunds too." "$(body1 "$out")"
+fx_fail "$FAPI/pulls/1" 'gh: Server Error (HTTP 502)'
+out=$(fork_json src/main.js:1 --as-account mra-bot)
+check "an unreachable PR is not answered from another repository's snapshot" null \
+  "$(jq -c '.evidence[] | select(.number == 1) | .freshness' <<<"$out")"
+lacks "an unreachable PR quotes nothing of another repository" "Edited again" "$(body1 "$out")"
+fx_unfail "$FAPI/pulls/1"
 
 # --- an output that cannot be assembled is an error, not an empty answer -------
 REAL_JQ=$(command -v jq)

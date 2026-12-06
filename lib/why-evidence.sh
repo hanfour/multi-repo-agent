@@ -22,14 +22,16 @@ _WHY_MRA_FINDING_RE='^\s*(\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*|\[(CRITICAL|HIG
 # is `unknown` from any other. Unmarked text is `human` only when it is known
 # not to come from mra's account: from that account (shared with a person),
 # with that account undetermined, or with no author, it is `unknown`. Machine
-# origins never support a reason on their own.
+# origins never support a reason on their own. GitHub logins are
+# case-insensitive, so both sides are compared in lower case.
 _WHY_ORIGIN_JQ='
 def why_origin($acct; $summary; $finding):
-  (.body // .message // "") as $b | (.author // "") as $l
+  (.body // .message // "") as $b | (.author // "" | ascii_downcase) as $l
+  | ($acct | ascii_downcase) as $a
   | if ($b | test($summary)) then "mra"
-    elif ($b | test($finding)) then (if $acct != "" and $l == $acct then "mra" else "unknown" end)
+    elif ($b | test($finding)) then (if $a != "" and $l == $a then "mra" else "unknown" end)
     elif (.authorType // "") == "Bot" or ($l | endswith("[bot]")) then "bot"
-    elif $acct == "" or $l == "" or $l == $acct then "unknown"
+    elif $a == "" or $l == "" or $l == $a then "unknown"
     else "human" end;
 '
 
@@ -62,7 +64,8 @@ def srcstat($r): {status: $r.status, capturedAt: $now, pagesRead: $r.pagesRead}
         mergeCommitSha: $pr.merge_commit_sha, commitCount: $pr.commits,
         labels: [$pr.labels[]?.name], url: $purl} else null end),
   commits: [$C[0].items[] | {
-        sha, message: (.commit.message // ""), author: (.author.login // .commit.author.name),
+        sha, message: (.commit.message // ""), author: (.author.login // null),
+        authorName: (.commit.author.name // null),
         authorType: (.author.type // null), authoredAt: .commit.author.date,
         url: "\($base)/commit/\(.sha)"}],
   discussion: (
@@ -210,7 +213,11 @@ why_pr_evidence() {
   dir="$(_why_knowledge_dir "$project")/prs/$n"
   snap="$dir/evidence.json"
   tmp=$(mktemp -d)
-  if [[ -f "$snap" ]] && cp "$snap" "$tmp/stored.json"; then stored="$tmp/stored.json"; fi
+  # A snapshot of another repository (a same-named project on a fork) is a miss.
+  if [[ -f "$snap" ]] && cp "$snap" "$tmp/stored.json" \
+     && jq -e --arg s "$slug" '(.repo // "" | ascii_downcase) == ($s | ascii_downcase)' "$tmp/stored.json" >/dev/null 2>&1; then
+    stored="$tmp/stored.json"
+  fi
   pr_res=$(_why_gh_object "repos/$slug/pulls/$n")
   printf '%s' "$pr_res" > "$tmp/pr-result.json"
   if [[ -n "$stored" ]] && jq -e --slurpfile r "$tmp/pr-result.json" '

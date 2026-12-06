@@ -13,7 +13,10 @@
 # named as the origin of code it only moved. Deeper -C levels search every
 # file of the creating commit or of all history: slow on large repositories and
 # prone to tie common boilerplate to unrelated commits, so they are not used.
-# Whole-file renames are followed by blame itself.
+# Whole-file renames are followed by blame itself. A blame.ignoreRevsFile in
+# the user's config would hand lines to an older commit without saying so, so
+# an empty --ignore-revs-file clears it (an empty `-c blame.ignoreRevsFile=`
+# does not). The whitespace-ignoring blame is the separate view.
 
 # shellcheck shell=bash
 
@@ -113,7 +116,7 @@ _why_blame() {
   shift 5
   local shallow
   shallow=$(_why_shallow_commits "$dir" | jq -Rsc 'split("\n") | map(select(length > 0))')
-  git -C "$dir" -c core.quotePath=false blame --line-porcelain "${_WHY_BLAME_FLAGS[@]}" "$@" -L "$start,$end" "$sha" -- "$path" \
+  git -C "$dir" -c core.quotePath=false blame --ignore-revs-file "" --line-porcelain "${_WHY_BLAME_FLAGS[@]}" "$@" -L "$start,$end" "$sha" -- "$path" \
     | awk '
         /^\t/ { printf "%s\t%s\t%s\t%s\t%s\n", fin, sha, orig, fn, boundary; next }
         /^filename / { fn = substr($0, 10); next }
@@ -252,7 +255,7 @@ def quotes($paths):
      else [] end)
   + [.commits[] | select(.message != "")
      | {kind: "commit", sourceId: "commit-\(.sha)", commit: .sha, text: .message,
-        author, origin, url, sha256}]
+        author, authorName, origin, url, sha256}]
   + [.discussion[] | select(.body != "")
      | select(.kind != "review-comment" or (.path as $p | any($paths[]; . == $p)))
      | {kind, id, sourceId: "\(.kind)-\(.id)", text: .body, author, origin, url, sha256,
@@ -283,7 +286,7 @@ def quotes($paths):
              ["The account mra posts as could not be determined (\($ACCT.error // "no answer")), so text without an mra marker is labelled unknown, not human."]
            else [] end)
           + (if any($EV[] | .. | objects | select(has("author") and (has("body") or has("message"))); (.author // "") == "")
-             then ["Some texts have no author (a deleted account, or none recorded), so they are labelled unknown, not human."]
+             then ["Some texts have no author (a deleted account, a commit email linked to no GitHub account, or none recorded), so they are labelled unknown, not human."]
              else [] end)),
   blame: {normal: $N, ignoreWhitespace: $W, whitespaceDiffers: ($N != $W)},
   history: {shallow: $SHALLOW,
