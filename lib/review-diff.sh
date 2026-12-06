@@ -113,3 +113,16 @@ review_diff_files() {
   git -C "$project_dir" -c core.quotepath=false \
     diff --no-ext-diff --no-textconv --name-only "${range[@]}" 2>/dev/null
 }
+
+# The revision whose tree a review reads: the right side of "A...B" or "A..B"
+# (HEAD when empty), and HEAD for the working tree or a single revision, whose
+# diff ends at the working tree.
+review_diff_head() {
+  local mode="$1" arg="${2:-}" head
+  if [[ "$mode" == working || "$arg" != *..* ]]; then
+    printf 'HEAD'
+    return 0
+  fi
+  head="${arg##*..}"
+  printf '%s' "${head:-HEAD}"
+}

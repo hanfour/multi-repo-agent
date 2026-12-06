@@ -12,7 +12,6 @@ export HOME="$TMP/home"
 source "$SCRIPT_DIR/lib/corpus-targets.sh"
 source "$SCRIPT_DIR/lib/rule-schema.sh"
 source "$SCRIPT_DIR/lib/rule-inject.sh"
-source "$SCRIPT_DIR/lib/stack-versions.sh"
 source "$SCRIPT_DIR/lib/review-rules-context.sh"
 
 errors=0; pass=0
@@ -136,7 +135,7 @@ if [[ -x "$old_bash" ]] && "$old_bash" -c \
     "$old_bash" -c 'set -u
       source "$1/lib/rule-schema.sh"; source "$1/lib/rule-inject.sh"; source "$1/lib/review-rules-context.sh"
       MRA_REVIEW_RULES_DIR="$2" review_rules_context_append CTX "$3" "$4"' _ \
-      "$SCRIPT_DIR" "$RULES" "$PROJECT" "$1" 2>&1
+      "$SCRIPT_DIR" "$RULES" "${2:-$PROJECT}" "$1" 2>&1
   }
   has "an old bash under set -u picks rules for a first .tsx file" "$(rules_under_old_bash src/App.tsx)" "[react-base]"
   eq "an old bash under set -u leaves a README-only change alone" "CTX" "$(rules_under_old_bash README.md)"
@@ -144,20 +143,26 @@ else
   echo "SKIP: no bash older than 4.4 at $old_bash"
 fi
 
+# A git repository holding <path> <content> pairs in one commit, whose
+# directory is printed. Package manifests are read from the commit under review.
 project_with() {
   local dir="$TMP/$1"; shift
   local path
+  mkdir -p "$dir"
+  git -C "$dir" init -q -b main
   while [[ $# -gt 1 ]]; do
     path="$dir/$1"
     mkdir -p "$(dirname "$path")"
     printf '%s\n' "$2" > "$path"
     shift 2
   done
+  git -C "$dir" add -A
+  git -C "$dir" -c user.email=t@t.t -c user.name=t commit -qm fixture
   printf '%s' "$dir"
 }
 nest_dependency='{"dependencies":{"@nestjs/core":"^10.0.0"}}'
 picked_for() {
-  MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append "$BASE_CONTEXT" "$1" "$2"
+  MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append "$BASE_CONTEXT" "$@"
 }
 
 NEST_APP=$(project_with nest-app package.json "$nest_dependency")
@@ -167,6 +172,18 @@ has "a NestJS project's controller also selects common rules" "$out" "[common-ba
 lacks "a NestJS project's controller omits Rails rules" "$out" "[rails-base]"
 has "a camelCase service in a single-package NestJS project selects NestJS rules" \
   "$(picked_for "$NEST_APP" "src/auth/authService.ts")" "[nestjs-base]"
+if declare -F rules_under_old_bash >/dev/null; then
+  has "an old bash under set -u picks NestJS rules from the package manifest" \
+    "$(rules_under_old_bash src/auth/authService.ts "$NEST_APP")" "[nestjs-base]"
+fi
+out=$(picked_for "$NEST_APP" $'src/page.tsx\nsrc/client.js')
+has "React files select React rules" "$out" "[react-base]"
+has "plain JavaScript keeps common rules with React" "$out" "[common-base]"
+lacks "React changes omit NestJS rules even in a NestJS package" "$out" "[nestjs-base]"
+
+NEST_DEV=$(project_with nest-dev package.json '{"devDependencies":{"@nestjs/common":"^10.0.0"}}')
+has "a package that declares @nestjs/common in devDependencies selects NestJS rules" \
+  "$(picked_for "$NEST_DEV" "src/app.module.ts")" "[nestjs-base]"
 
 ANGULAR_APP=$(project_with angular-app package.json '{"dependencies":{"@angular/core":"^17.0.0"}}')
 out=$(picked_for "$ANGULAR_APP" "src/app/user.service.ts")
@@ -174,6 +191,9 @@ lacks "a .service.ts file in a project that does not declare NestJS omits NestJS
   "$out" "[nestjs-base]"
 has "a .service.ts file in a project that does not declare NestJS keeps common rules" \
   "$out" "[common-base]"
+out=$(picked_for "$ANGULAR_APP" $'backend/users.ts\napi/client.ts')
+lacks "backend and api TypeScript without NestJS omits NestJS rules" "$out" "[nestjs-base]"
+has "backend and api TypeScript without NestJS gets common rules" "$out" "[common-base]"
 
 MONOREPO=$(project_with monorepo \
   package.json '{"private":true,"devDependencies":{"typescript":"^5.0.0"}}' \
@@ -192,24 +212,43 @@ lacks "a package whose name extends the NestJS package's name does not inherit i
 lacks "a root file in a monorepo does not inherit a workspace package's NestJS" \
   "$(picked_for "$MONOREPO" "scripts/release.ts")" "[nestjs-base]"
 
-stack_versions_detect() { printf '%s\n' '- react 18.0.0 (declared)'; }
-out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
-  "$BASE_CONTEXT" "$PROJECT" "backend/users.ts")
-has "backend TypeScript without NestJS gets common rules" "$out" "[common-base]"
-lacks "backend TypeScript without NestJS omits NestJS rules" "$out" "[nestjs-base]"
+NO_WORKSPACES=$(project_with no-workspaces \
+  package.json '{"private":true,"scripts":{"build":"make"}}' \
+  backend/package.json "$nest_dependency" \
+  frontend/package.json '{"dependencies":{"vue":"^3.0.0"}}')
+has "a NestJS package no workspace list covers still selects NestJS rules" \
+  "$(picked_for "$NO_WORKSPACES" "backend/src/users/usersService.ts")" "[nestjs-base]"
 
-stack_versions_detect() { printf '%s\n' '- @nestjs/core 10.0.0 (declared)'; }
-out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
-  "$BASE_CONTEXT" "$PROJECT" $'api/users.ts\nclient.ts\nclient.js')
-has "NestJS dependency plus an API path selects NestJS rules" "$out" "[nestjs-base]"
-has "NestJS path selection includes common rules" "$out" "[common-base]"
+NEST_ROOT=$(project_with nest-root \
+  package.json '{"workspaces":["packages/*"],"dependencies":{"@nestjs/core":"^10.0.0"}}' \
+  packages/shared/package.json '{"name":"shared","dependencies":{"tiny-format-helper":"^1.0.0"}}' \
+  packages/broken/package.json '{"name": "broken",' \
+  node_modules/left-pad/package.json 'not json')
+out=$(picked_for "$NEST_ROOT" "packages/shared/src/format.ts" 2>"$TMP/nest-root.log")
+lacks "a package with no framework dependencies does not inherit the root's NestJS" \
+  "$out" "[nestjs-base]"
+has "a package with no framework dependencies keeps common rules" "$out" "[common-base]"
+eq "a valid package.json that does not declare NestJS logs nothing extra" \
+  "1" "$(line_count "$TMP/nest-root.log")"
+out=$(picked_for "$NEST_ROOT" "packages/broken/src/index.ts" 2>"$TMP/broken.log")
+lacks "a file whose package.json is not valid JSON does not inherit the root's NestJS" \
+  "$out" "[nestjs-base]"
+has "an invalid package.json is named in the log" "$(<"$TMP/broken.log")" "packages/broken/package.json"
+has "a root file in a package that declares NestJS selects NestJS rules" \
+  "$(picked_for "$NEST_ROOT" "src/main.ts" 2>"$TMP/vendored.log")" "[nestjs-base]"
+lacks "an installed package's manifest is never read" "$(<"$TMP/vendored.log")" "node_modules"
 
-stack_versions_detect() { printf '%s\n' '- react 18.0.0 (declared)'; }
-out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
-  "$BASE_CONTEXT" "$PROJECT" $'src/page.tsx\nsrc/client.js')
-has "React files select React rules" "$out" "[react-base]"
-has "plain JavaScript keeps common rules with React" "$out" "[common-base]"
-lacks "React changes omit NestJS rules" "$out" "[nestjs-base]"
+git -C "$NEST_APP" rm -q package.json
+git -C "$NEST_APP" -c user.email=t@t.t -c user.name=t commit -qm "drop nest"
+reviewed=$(git -C "$NEST_APP" rev-parse HEAD~1)
+has "the package.json of the commit under review decides, not the checkout's" \
+  "$(picked_for "$NEST_APP" "src/users.controller.ts" "$reviewed")" "[nestjs-base]"
+lacks "a commit with no package.json selects no NestJS rules" \
+  "$(picked_for "$NEST_APP" "src/users.controller.ts" HEAD)" "[nestjs-base]"
+
+out=$(picked_for "$PROJECT" "src/client.ts" 2>"$TMP/not-git.log")
+lacks "a project git cannot list selects no NestJS rules" "$out" "[nestjs-base]"
+has "a project git cannot list says so" "$(<"$TMP/not-git.log")" "could not list"
 
 MIXED="$TMP/rules-mixed"
 mkdir -p "$MIXED"
@@ -317,6 +356,21 @@ git -C "$WS/app" add -A && git -C "$WS/app" commit -qm user
 printf 'class User\n  def name; 1; end\nend\n' > "$WS/app/app/models/使用者.rb"
 prompt=$(prompt_sent_to_codex MRA_REVIEW_RULES_DIR="$RULES")
 has "a change touching only a non-ASCII Ruby file sends the Rails rules" "$prompt" "[rails-base]"
+
+git -C "$WS/app" checkout -q -- .
+before_nest=$(git -C "$WS/app" rev-parse HEAD)
+mkdir -p "$WS/app/src"
+printf '%s\n' "$nest_dependency" > "$WS/app/package.json"
+printf 'export class UsersService {}\n' > "$WS/app/src/usersService.ts"
+git -C "$WS/app" add -A && git -C "$WS/app" commit -qm nest
+with_nest=$(git -C "$WS/app" rev-parse HEAD)
+git -C "$WS/app" checkout -q "$before_nest"
+prompt=$(env MRA_REVIEW_RULES_DIR="$RULES" PROMPT_OUT="$TMP/prompt" \
+  MRA_REVIEW_SENTINEL_TOKEN=MRA-REVIEW-COMPLETE MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 \
+  MRA_WORKSPACE="$WS" MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$BIN/codex" \
+  bash "$SCRIPT_DIR/bin/mra.sh" review app --range "$before_nest...$with_nest" --no-debate \
+  >"$TMP/review.log" 2>&1; cat "$TMP/prompt" 2>/dev/null || echo "codex-not-called")
+has "a range review reads package.json at the range's head, not the checkout" "$prompt" "[nestjs-base]"
 
 echo "---"
 echo "Passed: $pass"

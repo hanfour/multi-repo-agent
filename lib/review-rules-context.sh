@@ -1,41 +1,61 @@
 #!/usr/bin/env bash
 # Inject taxonomy rules selected from the files changed in this review.
 
-# Packages stack_versions_detect names, one per line as "<dir>\t<1|0>": the
-# directory relative to the project ("." for the root) and whether it declares
-# NestJS.
-_review_rules_packages() {
-  stack_versions_detect "$1" 2>/dev/null | awk '
-    /^- / {
-      split(substr($0, 3), field, " ")
-      dir = "."; name = field[1]
-      if (field[1] ~ /:$/) { dir = substr(field[1], 1, length(field[1]) - 1); name = field[2] }
-      if (!(dir in nest)) { order[++count] = dir; nest[dir] = 0 }
-      if (name == "@nestjs/core" || name == "@nestjs/common") nest[dir] = 1
+# Each changed .ts file whose package declares NestJS, one per line. A file
+# follows only the deepest package.json at <revision> that contains it: a
+# frontend file under an api/ directory is not NestJS code because a sibling
+# package declares NestJS, and a workspace package does not inherit the root's
+# dependencies. Every package.json counts, whether or not a workspace list
+# covers it.
+_review_rules_nestjs_files() {
+  local project_dir="$1" revision="$2" changed_files="$3"
+  local ts_files listing owned owner path verdict nest_owners=$'\n'
+  ts_files=$(printf '%s\n' "$changed_files" | grep '\.ts$') || return 0
+  listing=$(git -C "$project_dir" -c core.quotepath=false \
+    ls-tree -r --full-tree --name-only "$revision" 2>/dev/null) || {
+    printf 'review rules: could not list package.json files at %s in %s; no nestjs rules\n' \
+      "$revision" "$project_dir" >&2
+    return 0
+  }
+  owned=$(awk '
+    FNR == NR {
+      if ($0 !~ /(^|\/)package\.json$/ || $0 ~ /(^|\/)(node_modules|bower_components|vendor)\//) next
+      dirs[++count] = ($0 == "package.json") ? "." : substr($0, 1, length($0) - 13)
+      next
     }
-    END { for (i = 1; i <= count; i++) printf "%s\t%s\n", order[i], nest[order[i]] }
-  '
-}
+    {
+      best = ""; best_length = -1
+      for (i = 1; i <= count; i++) {
+        if (dirs[i] == ".") length_ = 0
+        else if (index($0, dirs[i] "/") == 1) length_ = length(dirs[i])
+        else continue
+        if (length_ > best_length) { best = dirs[i]; best_length = length_ }
+      }
+      if (best_length >= 0) printf "%s\t%s\n", best, $0
+    }
+  ' <(printf '%s\n' "$listing") <(printf '%s\n' "$ts_files"))
 
-# A file belongs to the deepest package that contains it, and follows only
-# that package's declaration: in a monorepo, a frontend file under an api/
-# directory is not NestJS code because a sibling package declares NestJS.
-_review_rules_file_declares_nestjs() {
-  local packages="$1" file="$2" dir declares length best_length=-1 best_declares=0
-  while IFS=$'\t' read -r dir declares; do
-    if [[ "$dir" == . ]]; then
-      length=0
-    elif [[ "$file" == "$dir"/* ]]; then
-      length=${#dir}
-    else
-      continue
-    fi
-    if (( length > best_length )); then
-      best_length=$length
-      best_declares=$declares
-    fi
-  done <<< "$packages"
-  [[ "$best_declares" == 1 ]]
+  while IFS= read -r owner; do
+    [[ -n "$owner" ]] || continue
+    path=package.json
+    [[ "$owner" == . ]] || path="$owner/package.json"
+    verdict=$(git -C "$project_dir" show "$revision:$path" 2>/dev/null | jq -r '
+      if type == "object" then
+        [(.dependencies, .devDependencies) | objects
+          | has("@nestjs/core") or has("@nestjs/common")] | any
+      else "invalid" end' 2>/dev/null)
+    case "$verdict" in
+      true) nest_owners="$nest_owners$owner"$'\n' ;;
+      false) ;;
+      *) printf 'review rules: %s at %s is not a readable package.json; its files get no nestjs rules\n' \
+           "$path" "$revision" >&2 ;;
+    esac
+  done < <(printf '%s\n' "$owned" | cut -f1 | sort -u)
+
+  while IFS=$'\t' read -r owner path; do
+    [[ -n "$path" && "$nest_owners" == *$'\n'"$owner"$'\n'* ]] && printf '%s\n' "$path"
+  done <<< "$owned"
+  return 0
 }
 
 # The layers, among <candidates>, of the rules a rendered block holds, comma
@@ -59,7 +79,7 @@ _review_rules_block_layers() {
 }
 
 review_rules_context_append() {
-  local context="$1" project_dir="$2" changed_files="$3"
+  local context="$1" project_dir="$2" changed_files="$3" revision="${4:-HEAD}"
   local rules_dir="${MRA_REVIEW_RULES_DIR:-}"
   [[ -n "$rules_dir" ]] || { printf '%s' "$context"; return 0; }
   # The variable is the only switch, so a wrong value must say so instead of
@@ -83,7 +103,7 @@ review_rules_context_append() {
   )
   local -a selected_layers=()
   local file row layer patterns pattern matched file_match
-  local packages="" packages_read=false
+  local nestjs_files="" nestjs_read=false
   local common_only=false
 
   while IFS= read -r file; do
@@ -110,11 +130,11 @@ review_rules_context_append() {
     done
 
     if [[ "$file" == *.ts ]]; then
-      if [[ "$packages_read" == false ]]; then
-        packages=$(_review_rules_packages "$project_dir") || packages=""
-        packages_read=true
+      if [[ "$nestjs_read" == false ]]; then
+        nestjs_files=$(_review_rules_nestjs_files "$project_dir" "$revision" "$changed_files")
+        nestjs_read=true
       fi
-      if _review_rules_file_declares_nestjs "$packages" "$file"; then
+      if grep -qxF -- "$file" <<< "$nestjs_files"; then
         case " ${selected_layers[*]-} " in
           *" nestjs "*) ;;
           *) selected_layers+=(nestjs) ;;

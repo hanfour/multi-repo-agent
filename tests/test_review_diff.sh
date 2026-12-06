@@ -98,6 +98,18 @@ unicode_files=$(review_diff_files "$U" working "")
 [[ "$unicode_files" == "app/models/使用者.rb" ]] \
   || { echo "FAIL: working changed-files should name a non-ASCII file as itself: $unicode_files"; errors=$((errors+1)); }
 
+while IFS='|' read -r mode arg expected; do
+  got=$(review_diff_head "$mode" "$arg")
+  [[ "$got" == "$expected" ]] \
+    || { echo "FAIL: review_diff_head $mode '$arg' should be $expected: $got"; errors=$((errors+1)); }
+done <<'CASES'
+working||HEAD
+range|main...feature/x|feature/x
+range|abc123..def456|def456
+range|main...|HEAD
+range|HEAD~3|HEAD
+CASES
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: review-diff range/working tests passed"
 else

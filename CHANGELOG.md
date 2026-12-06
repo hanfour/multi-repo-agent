@@ -101,9 +101,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   names outside those directories got only `common`; an Angular `.service.ts`
   got `nestjs`; and in a monorepo where `apps/api` declares `@nestjs/core`, a
   frontend file under `apps/frontend/src/lib/api/` got `nestjs` too. A file
-  now belongs to the deepest package `stack_versions_detect` names that
-  contains it (the root in a single-package repo), and picks `nestjs` when that
-  package declares `@nestjs/core` or `@nestjs/common`.
+  now belongs to the deepest `package.json` in the tree of the commit under
+  review whose directory contains it (the root's in a single-package repo;
+  copies under `node_modules`, `bower_components` and `vendor` are skipped),
+  and picks `nestjs` when that manifest lists `@nestjs/core` or
+  `@nestjs/common` in `dependencies` or `devDependencies`. Every package counts,
+  whether or not a workspace list covers it, and a workspace package does not
+  inherit the root's dependencies. For `--range` and `--pr` the commit is the
+  range's head, not the checkout. A `package.json` that cannot be read or is
+  not a JSON object picks nothing and is named in the log.
 - **Every rule layer a review picks contributes at least one rule when the
   rules directory has any for it, and the log names only the layers that
   contributed** (#92). All picked layers' rules shared one citation ranking,

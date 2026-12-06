@@ -342,7 +342,8 @@ ${structural_context}"
   review_instruction_context="$repository_guidance"
   if declare -F review_rules_context_append >/dev/null 2>&1; then
     review_instruction_context=$(review_rules_context_append \
-      "$repository_guidance" "$project_dir" "$changed_files_for_strategy")
+      "$repository_guidance" "$project_dir" "$changed_files_for_strategy" \
+      "$(review_diff_head "$mode" "$range_expr")")
   fi
   if [[ -n "$review_instruction_context" ]]; then
     if [[ -n "$pkb_context" ]]; then
