@@ -115,6 +115,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   green" for all four; gh before 2.50, which has no `gh pr checks --json`,
   falls back to the plain output. A merge that stops prints what merged, where it stopped
   and why, and what was not reached.
+- **Whether a review finished is one field, and withdrawn findings no longer
+  leave a blocking verdict behind.** Review JSON now carries `outcome`
+  (`complete` or `incomplete`), and an incomplete one carries
+  `incompleteReason` (`no_sentinel`, `invalid_output`, `agent_cutoff`,
+  `verifier_incomplete`, `personas_all_failed`, `synth_invalid`,
+  `provider_failed`). One predicate, `review_is_incomplete`, reads it
+  everywhere: the provider gate, the dual-provider merge, notifications, the
+  "Issues found" line, the protocol result, `mra dev` and
+  `scripts/run-backtest.sh`. Before, "incomplete" was decided five different
+  ways, mostly by finding the word REVIEW_INCOMPLETE anywhere in the summary,
+  so a finished review that mentioned the word was treated as unfinished and
+  the PR showed "Issues found: N/A" beside CHANGES_REQUESTED. JSON written
+  before the field existed is still read: a COMMENT whose summary starts with
+  the marker, or the old `REVIEW_INCOMPLETE` status. The summary text of an
+  incomplete review is unchanged.
+  The adjudication, premise, refutation and execution checks now record what
+  they remove in `withdrawn` (`path`, `line`, `severity`, `stage`). When they
+  remove every finding of a CHANGES_REQUESTED review, the verdict becomes
+  COMMENT and the summary opens with how many findings were withdrawn and by
+  which stage. GitHub used to receive REQUEST_CHANGES with no finding and a
+  summary describing the withdrawn issue. A CHANGES_REQUESTED that never
+  itemised a finding still blocks.
+  The three places that read the completion sentinel now share one rule
+  (whole line, surrounding whitespace and CRLF tolerated). The provider gate
+  used to demand an exact line, so a fallback or dual run rejected a CRLF
+  sentinel the main path accepted. With both verdict sentinels present,
+  CHANGES_REQUESTED wins everywhere, so an APPROVED body under both is now
+  incomplete instead of approved.
+
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.

@@ -75,6 +75,9 @@ done
 
 VALID_JSON='{"status":"CHANGES_REQUESTED","summary":"stub 摘要","comments":[{"path":"f.txt","line":1,"severity":"HIGH","body":"stub finding"}]}'
 VALID_APPROVED_JSON='{"status":"APPROVED","summary":"沒有發現問題","comments":[]}'
+# 印出前唯一的改動是 review_reconcile 補上的 outcome 欄位。
+EMITTED_JSON='{"status":"CHANGES_REQUESTED","summary":"stub 摘要","comments":[{"path":"f.txt","line":1,"severity":"HIGH","body":"stub finding"}],"outcome":"complete"}'
+EMITTED_APPROVED_JSON='{"status":"APPROVED","summary":"沒有發現問題","comments":[],"outcome":"complete"}'
 MISSING_COMMENTS_JSON='{"status":"CHANGES_REQUESTED","summary":"缺 comments 欄位"}'
 PROSE_OUTPUT='I could not finish this review because the diff was too large and I ran out of context budget before producing structured output.'
 
@@ -122,7 +125,7 @@ call_review "$TMP/c1.out" "$TMP/c1.err" --base main
 rc=$?
 eq "合法 JSON：退出碼 0" "0" "$rc"
 out_c1="$(cat "$TMP/c1.out")"
-eq "合法 JSON：stdout 原樣等於 synthesize 的輸出(沒有被改寫)" "$VALID_JSON" "$out_c1"
+eq "合法 JSON：stdout 原樣等於 synthesize 的輸出(沒有被改寫)" "$EMITTED_JSON" "$out_c1"
 err_c1="$(cat "$TMP/c1.err")"
 not_contains "合法 JSON：stderr 不該出現「沒有產生合法的 review JSON」診斷" "$err_c1" "沒有產生合法的 review JSON"
 
@@ -132,7 +135,7 @@ call_review "$TMP/c1b.out" "$TMP/c1b.err" --base main
 rc=$?
 eq "合法 APPROVED JSON：退出碼 0" "0" "$rc"
 out_c1b="$(cat "$TMP/c1b.out")"
-eq "合法 APPROVED JSON：stdout 原樣放行，沒有被改寫成 incomplete" "$VALID_APPROVED_JSON" "$out_c1b"
+eq "合法 APPROVED JSON：stdout 原樣放行，沒有被改寫成 incomplete" "$EMITTED_APPROVED_JSON" "$out_c1b"
 
 # --- 案例 1c：synthesize 回被 ```json fence 包住的合法 JSON -----------------
 # 這是實測抓到的真正原因：synthesize 沒有失敗，只是被 fence 包住。這條要能
@@ -145,7 +148,7 @@ out_c1c="$(cat "$TMP/c1c.out")"
 status_c1c="$(printf '%s' "$out_c1c" | jq -r '.status' 2>/dev/null)"
 eq "json code fence：剝掉 fence 後正常解析，status 是原本的 CHANGES_REQUESTED，不是 REVIEW_INCOMPLETE" \
   "CHANGES_REQUESTED" "$status_c1c"
-eq "json code fence：剝掉 fence 後的內容跟原本沒被包住時完全一樣" "$VALID_JSON" "$out_c1c"
+eq "json code fence：剝掉 fence 後的內容跟原本沒被包住時完全一樣" "$EMITTED_JSON" "$out_c1c"
 err_c1c="$(cat "$TMP/c1c.err")"
 not_contains "json code fence：stderr 不該出現「沒有產生合法的 review JSON」診斷" \
   "$err_c1c" "沒有產生合法的 review JSON"
@@ -158,7 +161,7 @@ eq "純 code fence(不帶 json 標記)：退出碼 0" "0" "$rc"
 out_c1d="$(cat "$TMP/c1d.out")"
 status_c1d="$(printf '%s' "$out_c1d" | jq -r '.status' 2>/dev/null)"
 eq "純 code fence(不帶 json 標記)：剝掉 fence 後正常解析，不是 REVIEW_INCOMPLETE" "CHANGES_REQUESTED" "$status_c1d"
-eq "純 code fence(不帶 json 標記)：剝掉 fence 後的內容跟原本沒被包住時完全一樣" "$VALID_JSON" "$out_c1d"
+eq "純 code fence(不帶 json 標記)：剝掉 fence 後的內容跟原本沒被包住時完全一樣" "$EMITTED_JSON" "$out_c1d"
 
 # --- 案例 1e：fence 前後夾著說明文字與空白行 ---------------------------------
 SYNTH_MODE="fenced_with_prose"
@@ -169,7 +172,7 @@ out_c1e="$(cat "$TMP/c1e.out")"
 status_c1e="$(printf '%s' "$out_c1e" | jq -r '.status' 2>/dev/null)"
 eq "fence 前後有說明文字：剝掉 fence 跟前後文字後正常解析，不是 REVIEW_INCOMPLETE" \
   "CHANGES_REQUESTED" "$status_c1e"
-eq "fence 前後有說明文字：剝掉後的內容跟原本沒被包住時完全一樣" "$VALID_JSON" "$out_c1e"
+eq "fence 前後有說明文字：剝掉後的內容跟原本沒被包住時完全一樣" "$EMITTED_JSON" "$out_c1e"
 
 # --- 案例 2：synthesize 回空字串 --------------------------------------------
 SYNTH_MODE="empty"

@@ -447,7 +447,7 @@ $MRA_REVIEW_PR_DISCUSSION"
 
     local review_json synth_exit
     if [[ "$persona_rc" -ne 0 ]]; then
-      review_json=$(review_incomplete_json "所有 persona 都失敗；請查看 stderr 的 PERSONAS_ALL_FAILED 診斷。沒有東西可以 synthesize，這不是核准，請重跑或改為人工檢視。")
+      review_json=$(review_incomplete_json personas_all_failed "所有 persona 都失敗；請查看 stderr 的 PERSONAS_ALL_FAILED 診斷。沒有東西可以 synthesize，這不是核准，請重跑或改為人工檢視。")
     else
       review_json=$(run_synthesize \
         "$project" "$project_dir" "$persona_diff" "$persona_changed" \
@@ -477,11 +477,12 @@ $MRA_REVIEW_PR_DISCUSSION"
         synth_len=$(printf '%s' "$review_json" | wc -c | tr -d '[:space:]')
         synth_prefix=$(printf '%s' "$review_json" | head -c 200)
         _review_maybe_stderr_log log_warn "persona synthesize 沒有產生合法的 review JSON：exit=${synth_exit}，長度=${synth_len} bytes，前 200 字元：${synth_prefix}" "review"
-        review_json=$(review_incomplete_json "persona synthesize 階段沒有完成或輸出不是合法 JSON（exit=${synth_exit}）。實際輸出的前 200 字元已印在 stderr 的診斷訊息裡。這不是核准，請重跑或改為人工檢視。")
+        review_json=$(review_incomplete_json synth_invalid "persona synthesize 階段沒有完成或輸出不是合法 JSON（exit=${synth_exit}）。實際輸出的前 200 字元已印在 stderr 的診斷訊息裡。這不是核准，請重跑或改為人工檢視。")
       fi
     fi
     review_json=$(_review_enforce_adjudication "$review_json" "${MRA_REVIEW_REBUTTED_LOCS:-}")
     review_json=$(_review_enforce_premises "$review_json" "$project_dir")
+    review_json=$(review_reconcile "$review_json")
 
     # 回測旗標：只吐出 review_json 原樣本身，跳過人看格式渲染、通知與 PKB
     # 自動更新。回測要跑幾十個 PR，渲染是多餘的；notify 會對每個 PR 送一次
@@ -510,6 +511,7 @@ $MRA_REVIEW_PR_DISCUSSION"
       "$pkb_context" "$mode" "$range_expr" "$review_provider")
     review_json=$(_review_enforce_adjudication "$review_json" "${MRA_REVIEW_REBUTTED_LOCS:-}")
     review_json=$(_review_enforce_premises "$review_json" "$project_dir")
+    review_json=$(review_reconcile "$review_json")
 
     _review_emit_verdict "$review_json" "$project_dir"
 
@@ -592,10 +594,11 @@ ${prompt}"
       "$model" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file")
     review_json=$(_review_exec_verify_findings "$review_json" "$project_dir" "$review_provider" \
       "$model" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file")
+    review_json=$(review_reconcile "$review_json")
     _review_emit_verdict "$review_json" "$project_dir"
-    # The inline schema only permits APPROVED/CHANGES_REQUESTED, so a COMMENT
-    # status can ONLY be the neutral REVIEW_INCOMPLETE verdict — log it.
-    if [[ "$(printf '%s' "$review_json" | jq -r .status)" == "COMMENT" ]]; then
+    # Not every COMMENT: a finished review whose findings were all withdrawn
+    # is one too, and printing the marker for it would read as incomplete.
+    if review_is_incomplete "$review_json"; then
       _review_maybe_stderr_log log_warn "single-pass review incomplete (no completion sentinel / empty / unparseable) — posting REVIEW_INCOMPLETE" "review"
     fi
 

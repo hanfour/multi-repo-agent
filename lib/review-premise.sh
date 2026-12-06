@@ -98,10 +98,9 @@ _review_enforce_premises() {
   drops_json=$(printf '%s\n' "${drop_idx[@]}" | jq -sc 'map(tonumber)') || { printf '%s' "$review_json"; return 0; }
   # `$drop | index(.key)` would evaluate .key against $drop itself, not the
   # entry — bind the entry first.
-  filtered=$(printf '%s' "$review_json" | jq -c --argjson drop "$drops_json" '
-    .comments = [ .comments | to_entries[] | . as $e
-                  | select(($drop | index($e.key)) == null) | $e.value ]
-  ' 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
+  filtered=$(review_withdraw_comments "$review_json" premise \
+    '. as $e | ($drop | index($e.key)) == null' \
+    --argjson drop "$drops_json" 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
 
   if declare -F log_warn >/dev/null 2>&1; then
     log_warn "dropped ${#drop_idx[@]} finding(s) claiming an existing convention for a symbol absent from the repository: ${missing_note[*]}" "review" >&2

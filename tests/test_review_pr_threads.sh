@@ -19,6 +19,7 @@ MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$MRA_DIR/lib/colors.sh"
 source "$MRA_DIR/lib/review-pr-discussion.sh"
 source "$MRA_DIR/lib/review-pr-threads.sh"
+source "$MRA_DIR/lib/review-verdict.sh"
 source "$MRA_DIR/lib/review-adjudication.sh"
 
 errors=0; pass=0

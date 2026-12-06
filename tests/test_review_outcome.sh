@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Whether a review finished is one field, `outcome`, read by one predicate.
+#
+# It used to be inferred from prose: a COMMENT whose summary contained the
+# word REVIEW_INCOMPLETE. A complete review whose summary merely mentioned the
+# word was then judged unfinished, and the PR showed "Issues found: N/A"
+# beside a CHANGES_REQUESTED verdict. Machine stages that withdraw findings
+# also left the model's CHANGES_REQUESTED standing with nothing behind it, so
+# GitHub got REQUEST_CHANGES with no finding.
+set -uo pipefail
+
+export MRA_REVIEW_SENTINEL_TOKEN="MRA-REVIEW-COMPLETE"
+MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$MRA_DIR/lib/colors.sh"
+source "$MRA_DIR/lib/review-verdict.sh"
+source "$MRA_DIR/lib/review-json.sh"
+source "$MRA_DIR/lib/review-provider.sh"
+source "$MRA_DIR/lib/review-post.sh"
+source "$MRA_DIR/lib/review-adjudication.sh"
+source "$MRA_DIR/lib/review-premise.sh"
+source "$MRA_DIR/lib/review-refute.sh"
+source "$MRA_DIR/lib/review-exec-verify.sh"
+
+errors=0
+ok()   { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; errors=$((errors+1)); }
+expect() { if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1 (expected [$2] got [$3])"; fi; }
+incomplete() { if review_is_incomplete "$1"; then echo yes; else echo no; fi; }
+
+S="===MRA-REVIEW-COMPLETE"
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+
+# --- the predicate ----------------------------------------------------------
+MENTIONS='{"status":"CHANGES_REQUESTED","summary":"This PR changes how REVIEW_INCOMPLETE is detected.","comments":[{"path":"a.sh","line":1,"severity":"HIGH","body":"bug"}]}'
+expect "a complete review that mentions the word is complete" no "$(incomplete "$MENTIONS")"
+expect "a COMMENT that only mentions the word mid-summary is complete" no \
+  "$(incomplete '{"status":"COMMENT","summary":"note: REVIEW_INCOMPLETE is a marker","comments":[]}')"
+expect "legacy placeholder (COMMENT, summary starts with the marker) is incomplete" yes \
+  "$(incomplete '{"status":"COMMENT","summary":"⚠️ REVIEW_INCOMPLETE — cut off","comments":[]}')"
+expect "legacy pseudo-status REVIEW_INCOMPLETE is incomplete" yes \
+  "$(incomplete '{"status":"REVIEW_INCOMPLETE","comments":[]}')"
+expect "outcome wins over the summary" no \
+  "$(incomplete '{"status":"COMMENT","outcome":"complete","summary":"⚠️ REVIEW_INCOMPLETE — quoted","comments":[]}')"
+expect "outcome incomplete is incomplete whatever the status" yes \
+  "$(incomplete '{"status":"APPROVED","outcome":"incomplete","summary":"x","comments":[]}')"
+expect "an unknown outcome value fails closed" yes \
+  "$(incomplete '{"status":"APPROVED","outcome":"done","summary":"x","comments":[]}')"
+expect "unparseable input is incomplete" yes "$(incomplete 'not json')"
+expect "empty input is incomplete" yes "$(incomplete '')"
+
+# --- the incomplete verdict carries its reason --------------------------------
+j=$(review_incomplete_json agent_cutoff "an agent was cut off.")
+expect "incomplete verdict: outcome" incomplete "$(jq -r .outcome <<<"$j")"
+expect "incomplete verdict: reason" agent_cutoff "$(jq -r .incompleteReason <<<"$j")"
+expect "incomplete verdict keeps the summary the gateway matches" \
+  "⚠️ REVIEW_INCOMPLETE — an agent was cut off." "$(jq -r .summary <<<"$j")"
+expect "incomplete verdict stays schema-valid" ok "$(_validate_review_json "$j" && echo ok)"
+j=$(_review_singlepass_body "no sentinel here")
+expect "single-pass without a sentinel: reason no_sentinel" no_sentinel "$(jq -r .incompleteReason <<<"$j")"
+j=$(_review_singlepass_body $'{"status":"APPROVED","summary":"x","comments":[]}\n'"$S: CHANGES_REQUESTED===")
+expect "single-pass whose body disagrees with its sentinel: reason invalid_output" invalid_output "$(jq -r .incompleteReason <<<"$j")"
+
+# --- the provider gate uses the predicate, not a substring --------------------
+if _review_provider_output_complete "$MENTIONS"$'\n'"$S: CHANGES_REQUESTED==="; then
+  ok "provider output whose summary mentions the word counts as complete"
+else
+  fail "provider output whose summary mentions the word was judged incomplete"
+fi
+
+# --- one sentinel rule --------------------------------------------------------
+CRLF="$MENTIONS"$'\r\n'"$S: CHANGES_REQUESTED===  "$'\r'
+expect "verdict_of tolerates CRLF and trailing blanks" CHANGES_REQUESTED "$(review_verdict_of "$CRLF")"
+expect "single-pass tolerates CRLF and trailing blanks" CHANGES_REQUESTED "$(jq -r .status <<<"$(_review_singlepass_body "$CRLF")")"
+if _review_provider_output_complete "$CRLF"; then
+  ok "provider gate tolerates CRLF and trailing blanks, like the other two"
+else
+  fail "provider gate rejects a CRLF sentinel the other two accept"
+fi
+BOTH='{"status":"APPROVED","summary":"x","comments":[]}'$'\n'"$S: CHANGES_REQUESTED==="$'\n'"$S: APPROVED==="
+expect "two sentinels: CHANGES_REQUESTED wins everywhere, so an APPROVED body is not complete" yes \
+  "$(incomplete "$(_review_singlepass_body "$BOTH")")"
+
+# --- display and notification -------------------------------------------------
+expect "Issues found shows the count for a complete review mentioning the word" 1 \
+  "$(_review_issues_display "$MENTIONS" 1)"
+expect "Issues found is N/A for an incomplete review" "N/A (review did not complete)" \
+  "$(_review_issues_display "$(review_incomplete_json no_sentinel)" 0)"
+expect "notify status for a complete review mentioning the word" CHANGES_REQUESTED "$(_review_status_for_notify "$MENTIONS")"
+expect "notify status for an incomplete review" REVIEW_INCOMPLETE "$(_review_status_for_notify "$(review_incomplete_json no_sentinel)")"
+
+# --- every stage records what it withdrew -------------------------------------
+ONE='{"status":"CHANGES_REQUESTED","summary":"The null check is missing.","comments":[{"path":"a.ts","line":3,"severity":"HIGH","body":"missing null check"}]}'
+review_call_model() { printf '%s' '{"comments":[]}'; }
+j=$(_review_refute_findings "$ONE" "$TMP" claude "" "" 6 "")
+expect "refute records the withdrawn finding" '[{"path":"a.ts","line":3,"severity":"HIGH","stage":"refute"}]' "$(jq -c .withdrawn <<<"$j")"
+j=$(_review_enforce_adjudication "$ONE" "a.ts:3")
+expect "adjudication records the withdrawn finding" '[{"path":"a.ts","line":3,"severity":"HIGH","stage":"adjudication"}]' "$(jq -c .withdrawn <<<"$j")"
+mkdir -p "$TMP/repo"; printf 'x\n' > "$TMP/repo/a.ts"
+PREM='{"status":"CHANGES_REQUESTED","summary":"s","comments":[{"path":"a.ts","line":3,"severity":"HIGH","body":"violates the existing `NoSuchHelperAnywhere` convention used across the codebase"}]}'
+j=$(_review_enforce_premises "$PREM" "$TMP/repo")
+expect "premise records the withdrawn finding" '[{"path":"a.ts","line":3,"severity":"HIGH","stage":"premise"}]' "$(jq -c '.withdrawn' <<<"$j")"
+j=$(review_withdraw_comments "$ONE" exec-verify '.key as $i | ([0] | index($i)) | not')
+expect "the shared helper records withdrawals for exec-verify" '[{"path":"a.ts","line":3,"severity":"HIGH","stage":"exec-verify"}]' "$(jq -c .withdrawn <<<"$j")"
+j=$(review_withdraw_comments "$(jq -c '. + {withdrawn:[{"path":"z","line":1,"severity":"LOW","stage":"premise"}]}' <<<"$ONE")" refute 'false')
+expect "withdrawals accumulate across stages" 2 "$(jq '.withdrawn | length' <<<"$j")"
+j=$(review_withdraw_comments "$ONE" refute 'true')
+expect "a stage that withdraws nothing leaves the JSON unchanged" "$(jq -c . <<<"$ONE")" "$j"
+
+# --- one reconcile step -------------------------------------------------------
+WD=$(_review_refute_findings "$ONE" "$TMP" claude "" "" 6 "")
+R=$(review_reconcile "$WD")
+expect "reconcile: CHANGES_REQUESTED with every finding withdrawn becomes COMMENT" COMMENT "$(jq -r .status <<<"$R")"
+expect "reconcile: and it is a complete review" no "$(incomplete "$R")"
+expect "reconcile: outcome is stamped complete" complete "$(jq -r .outcome <<<"$R")"
+expect "reconcile: summary says what was withdrawn, first" \
+  "1 finding withdrawn by machine checks (refute: 1), so the verdict is COMMENT instead of CHANGES_REQUESTED." \
+  "$(jq -r '.summary | split("\n")[0]' <<<"$R")"
+expect "reconcile: the original summary follows" "The null check is missing." "$(jq -r '.summary | split("\n") | last' <<<"$R")"
+expect "reconcile: GitHub gets COMMENT, not REQUEST_CHANGES" COMMENT \
+  "$(_review_event_for_status "$(_review_effective_status "$(jq -r .status <<<"$R")" "$R")" 2>/dev/null)"
+expect "reconcile: Issues found shows 0, not N/A" 0 "$(_review_issues_display "$R" 0)"
+expect "reconcile is idempotent" "$R" "$(review_reconcile "$R")"
+R=$(review_reconcile '{"status":"CHANGES_REQUESTED","summary":"blocker described in prose","comments":[]}')
+expect "reconcile: CHANGES_REQUESTED with no finding and nothing withdrawn stays blocking" CHANGES_REQUESTED "$(jq -r .status <<<"$R")"
+R=$(review_reconcile "$(jq -c '.comments += [{"path":"b.ts","line":1,"severity":"LOW","body":"nit"}]' <<<"$WD")")
+expect "reconcile: a surviving finding keeps CHANGES_REQUESTED" CHANGES_REQUESTED "$(jq -r .status <<<"$R")"
+R=$(review_reconcile "$(review_incomplete_json no_sentinel)")
+expect "reconcile: an incomplete review stays incomplete" incomplete "$(jq -r .outcome <<<"$R")"
+R=$(review_reconcile '{"status":"COMMENT","summary":"⚠️ REVIEW_INCOMPLETE — legacy","comments":[]}')
+expect "reconcile: a legacy placeholder is stamped incomplete" incomplete "$(jq -r .outcome <<<"$R")"
+expect "reconcile: unparseable input passes through untouched" "not json" "$(review_reconcile 'not json')"
+
+if [[ $errors -eq 0 ]]; then
+  echo "PASS: review outcome tests passed"
+else
+  echo "FAIL: $errors review outcome test(s) failed"
+  exit 1
+fi

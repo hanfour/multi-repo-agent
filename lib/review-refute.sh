@@ -83,10 +83,9 @@ _review_refute_findings() {
   # Intersect: the refuter chooses which of the ORIGINAL findings survive. A
   # location it invented is not one of them.
   local filtered after
-  filtered=$(printf '%s' "$review_json" | jq -c --argjson keep "$kept" '
-    .comments = [ .comments[]? | . as $c
-                  | select($keep | any((.path == $c.path) and ((.line // 0) == ($c.line // 0)))) ]
-  ' 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
+  filtered=$(review_withdraw_comments "$review_json" refute \
+    '.value as $c | $keep | any((.path == $c.path) and ((.line // 0) == ($c.line // 0)))' \
+    --argjson keep "$kept" 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
   after=$(printf '%s' "$filtered" | jq '[.comments[]?] | length' 2>/dev/null) || after="$n"
 
   if [[ "$after" -lt "$n" ]] && declare -F log_warn >/dev/null 2>&1; then

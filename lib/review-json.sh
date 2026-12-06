@@ -99,8 +99,9 @@ _review_effective_status() {
     #                       the summary prose (or is a truncated synthesis that
     #                       dropped its findings) — never manufacture that into an
     #                       approval; pass it through as a block.
-    #   anything else    -> non-verdict (bare COMMENT / REVIEW_INCOMPLETE /
-    #                       truncated single-pass) — pass through, never approve.
+    #   anything else    -> non-verdict (bare COMMENT, an incomplete review, or
+    #                       one whose findings were all withdrawn) — pass
+    #                       through, never approve.
     case "$status" in
       APPROVED) ;;
       CHANGES_REQUESTED)
@@ -132,34 +133,29 @@ _review_effective_status() {
 _review_singlepass_body() {
   local raw="$1"
   local sentinel_status
-  sentinel_status=$(printf '%s\n' "$raw" | awk -v token="$MRA_REVIEW_SENTINEL_TOKEN" '
-    $0 ~ "^[[:space:]]*===" token ":[[:space:]]*APPROVED[[:space:]]*===[[:space:]]*$" { status="APPROVED" }
-    $0 ~ "^[[:space:]]*===" token ":[[:space:]]*CHANGES_REQUESTED[[:space:]]*===[[:space:]]*$" { status="CHANGES_REQUESTED" }
-    END { print status }
-  ')
-  if [[ -z "$raw" || -z "$sentinel_status" ]]; then
-    review_incomplete_json; return 0
+  sentinel_status=$(review_verdict_of "$raw")
+  if [[ -z "$raw" || "$sentinel_status" == "NONE" ]]; then
+    review_incomplete_json no_sentinel; return 0
   fi
   # Strip the completion-sentinel line before extraction: extract_json's
   # last-resort "{ ... }" fallback range-matches on separate lines (sed never
   # closes an addr1,addr2 range on the line addr1 matched, in both GNU and
   # BSD sed), so a compact single-line JSON body immediately followed by the
   # sentinel line would otherwise be left un-isolated and fail jq parsing.
-  # The match is anchored to a WHOLE line that IS the sentinel (tolerating
-  # surrounding/internal whitespace) rather than a bare substring: a
+  # Only WHOLE sentinel lines go (the rule in lib/review-verdict.sh): a
   # substring strip would also delete any body/summary line that merely
   # MENTIONS the token (very plausible when mra reviews its own
   # sentinel-mechanism PRs), silently dropping a real HIGH/CRITICAL finding
   # while leaving the resulting JSON still valid — a false green (#8).
   local body
-  body=$(printf '%s\n' "$raw" | grep -vE "^[[:space:]]*===${MRA_REVIEW_SENTINEL_TOKEN}:[[:space:]]*(APPROVED|CHANGES_REQUESTED)[[:space:]]*===[[:space:]]*$") || true
+  body=$(printf '%s\n' "$raw" | grep -vE "$(_review_sentinel_line_re '(APPROVED|CHANGES_REQUESTED)')") || true
   local j json_status
   j=$(extract_json "$body")
   json_status=$(printf '%s' "$j" | jq -r '.status // ""' 2>/dev/null || true)
   if _validate_review_json "$j" && [[ "$sentinel_status" == "$json_status" ]]; then
     printf '%s' "$j"
   else
-    review_incomplete_json
+    review_incomplete_json invalid_output
   fi
 }
 

@@ -266,9 +266,9 @@ _review_exec_verify_findings() {
   drop_json=$(printf '%s\n' "${dropped_indices[@]}" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)') || {
     printf '%s' "$review_json"; return 0;
   }
-  filtered=$(printf '%s' "$review_json" | jq -c --argjson drop "$drop_json" '
-    .comments = [ .comments | to_entries[] | select(.key as $i | ($drop | index($i)) | not) | .value ]
-  ' 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
+  filtered=$(review_withdraw_comments "$review_json" exec-verify \
+    '.key as $i | ($drop | index($i)) | not' \
+    --argjson drop "$drop_json" 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
 
   printf '%s' "$filtered"
 }

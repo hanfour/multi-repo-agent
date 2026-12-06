@@ -24,6 +24,7 @@ set -uo pipefail
 
 MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$MRA_DIR/lib/colors.sh"
+source "$MRA_DIR/lib/review-verdict.sh"
 source "$MRA_DIR/lib/review-premise.sh"
 
 errors=0; pass=0

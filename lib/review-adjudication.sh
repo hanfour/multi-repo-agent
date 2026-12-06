@@ -55,9 +55,9 @@ _review_enforce_adjudication() {
   local locs_json filtered before after
   locs_json=$(printf '%s\n' "${unanswered[@]}" | jq -R . | jq -sc .) || { printf '%s' "$review_json"; return 0; }
   before=$(printf '%s' "$review_json" | jq '[.comments[]?] | length' 2>/dev/null) || before=0
-  filtered=$(printf '%s' "$review_json" | jq -c --argjson drop "$locs_json" '
-    .comments = [ (.comments[]? | select((("\(.path // ""):\(.line // 0)")) as $k | ($drop | index($k)) | not)) ]
-  ' 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
+  filtered=$(review_withdraw_comments "$review_json" adjudication \
+    '("\(.value.path // ""):\(.value.line // 0)") as $k | ($drop | index($k)) | not' \
+    --argjson drop "$locs_json" 2>/dev/null) || { printf '%s' "$review_json"; return 0; }
   after=$(printf '%s' "$filtered" | jq '[.comments[]?] | length' 2>/dev/null) || after=0
 
   if declare -F log_warn >/dev/null 2>&1 && [[ "$before" -gt "$after" ]]; then

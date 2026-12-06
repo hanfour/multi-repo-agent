@@ -29,7 +29,7 @@ assert_eq "valid json -> status readable" "CHANGES_REQUESTED" "$(jq -r .status "
 
 # 2. Empty/garbage that cannot be repaired -> synthetic REVIEW_INCOMPLETE (never APPROVED).
 _review_emit_verdict 'not json at all {{{' "/tmp"
-assert_eq "unparseable -> REVIEW_INCOMPLETE" "REVIEW_INCOMPLETE" "$(jq -r .status "$RF")"
+assert_eq "unparseable -> incomplete, never APPROVED" "incomplete" "$(jq -r .outcome "$RF")"
 
 # 3. APPROVED passes through (the loop, not this fn, applies the verifier gate).
 _review_emit_verdict '{"status":"APPROVED","summary":"clean","comments":[]}' "/tmp"
@@ -41,7 +41,7 @@ RF2=$(mktemp); rm -f "$RF2"
 [[ ! -e "$RF2" ]] && ok "unset channel -> no-op" || fail "unset channel wrote a file"
 
 _review_emit_verdict '{"status":"APPROVED","summary":"bad severity","comments":[{"path":"a.ts","line":1,"severity":"high","body":"bad"}]}' "/tmp"
-assert_eq "unknown severity -> REVIEW_INCOMPLETE" "REVIEW_INCOMPLETE" "$(jq -r .status "$RF")"
+assert_eq "unknown severity -> incomplete" "incomplete" "$(jq -r .outcome "$RF")"
 
 mismatch=$(_review_singlepass_body $'{"status":"APPROVED","summary":"clean","comments":[]}\n===MRA-REVIEW-COMPLETE: CHANGES_REQUESTED===')
 assert_eq "sentinel/status mismatch -> REVIEW_INCOMPLETE" "COMMENT" "$(jq -r .status <<<"$mismatch")"
@@ -51,6 +51,14 @@ source "$SCRIPT_DIR/lib/dev.sh"
 
 printf '{"status":"APPROVED","comments":[]}' > "$RF"
 assert_eq "read_status approved" "APPROVED" "$(_dev_read_status "$RF")"
+review_incomplete_json no_sentinel > "$RF"
+assert_eq "read_status incomplete review -> INCOMPLETE" "REVIEW_INCOMPLETE" "$(_dev_read_status "$RF")"
+printf '{"status":"REVIEW_INCOMPLETE","comments":[]}' > "$RF"
+assert_eq "read_status legacy pseudo-status -> INCOMPLETE" "REVIEW_INCOMPLETE" "$(_dev_read_status "$RF")"
+printf '%s' '{"status":"CHANGES_REQUESTED","summary":"This PR changes how REVIEW_INCOMPLETE is read","comments":[{"path":"a.ts","line":1,"severity":"HIGH","body":"x"}],"outcome":"complete"}' > "$RF"
+assert_eq "read_status: a complete review mentioning the word is not incomplete" "CHANGES_REQUESTED" "$(_dev_read_status "$RF")"
+printf '%s' '{"status":"COMMENT","summary":"1 finding withdrawn","comments":[],"outcome":"complete","withdrawn":[{"path":"a.ts","line":1,"severity":"HIGH","stage":"premise"}]}' > "$RF"
+assert_eq "read_status: all findings withdrawn -> COMMENT (retried, never fixed or approved)" "COMMENT" "$(_dev_read_status "$RF")"
 : > "$RF"
 assert_eq "read_status empty -> INCOMPLETE" "REVIEW_INCOMPLETE" "$(_dev_read_status "$RF")"
 printf 'garbage' > "$RF"

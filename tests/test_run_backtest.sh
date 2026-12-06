@@ -401,14 +401,12 @@ eq "重跑後 missed 也跟著 tolerance=2 重算(變成 1，不是還停在 tol
 eq "重跑後 conditions_source 這種跟 tolerance 無關的欄位維持不變" \
   "unavailable" "$(jq -r '.conditions_source' "$TOL_DIR/runs/tol5/summary.json")"
 
-# --- status=="COMMENT" 只可能是 REVIEW_INCOMPLETE，不能被當成「零發現」計
-# 入彙總：inline schema 只允許 APPROVED/CHANGES_REQUESTED(見 lib/review.sh)，
-# COMMENT 是 _review_singlepass_body 在 raw 為空或找不到完成 sentinel 時的
-# 專屬產物。混進彙總的話，一次沒跑完的 review 會被當成「零發現」，那個 PR
-# 的 expected finding 全數算成漏抓。用獨立的 MRA_BENCHMARK_DIR，不要動到
+# --- 沒跑完的 review(outcome=incomplete)不能被當成「零發現」計入彙總：
+# 混進彙總的話，一次沒跑完的 review 會被當成「零發現」，那個 PR 的
+# expected finding 全數算成漏抓。用獨立的 MRA_BENCHMARK_DIR，不要動到
 # 上面主要 fixture 的 candidates.json。
 #
-# 9201=incomplete(status=COMMENT，expected 1 筆，完全不該計入彙總)
+# 9201=incomplete(outcome=incomplete，expected 1 筆，完全不該計入彙總)
 # 9202=正常(status=CHANGES_REQUESTED，命中 1 筆)
 # 9203=failed(mra 本身 exit 1)
 INC_DIR="$TMP/bench-incomplete"
@@ -432,7 +430,7 @@ case "$*" in
   *"--pr 9201"*)
     echo "[review] running claude (sonnet)..." >&2
     echo "codex transient failure (ec=142)" >&2
-    printf '%s' '{"status":"COMMENT","comments":[]}' ;;
+    printf '%s' '{"status":"COMMENT","summary":"⚠️ REVIEW_INCOMPLETE — cut off","comments":[],"outcome":"incomplete","incompleteReason":"no_sentinel"}' ;;
   *"--pr 9202"*)
     printf '%s' '{"status":"CHANGES_REQUESTED","summary":"x","comments":[
      {"path":"app/b.rb","line":20,"body":"x","severity":"HIGH"}]}' ;;
@@ -473,7 +471,7 @@ eq "failed_prs 清單裡是 acme/rails-app-1#9203" "acme/rails-app-1#9203" \
 err_inc_text="$(cat "$TMP/incomplete.err")"
 has "stderr 印出 REVIEW_INCOMPLETE" "$err_inc_text" "REVIEW_INCOMPLETE"
 has "REVIEW_INCOMPLETE 訊息指名 acme/rails-app-1#9201" "$err_inc_text" "acme/rails-app-1#9201"
-has "REVIEW_INCOMPLETE 訊息裡有 status=COMMENT 的字樣" "$err_inc_text" "status=COMMENT"
+has "REVIEW_INCOMPLETE 訊息裡有 outcome=incomplete 的字樣" "$err_inc_text" "outcome=incomplete"
 
 if [[ -e "$INC_RUN/acme__rails-app-1__9201.json" ]]; then
   fail "incomplete(9201)的輸出檔沒有被刪掉，下次續跑會被 -s 誤判成已完成而跳過"
@@ -498,6 +496,27 @@ else
   fail ".err 檔是空的或不存在：$ERR_9203"
 fi
 has "REVIEW_FAILED(9203)訊息指出 .err 檔路徑" "$err_inc_text" "$ERR_9203"
+
+# --- status=COMMENT 不等於沒跑完：發現全被機器檢查撤回的 review 跑完了，
+# 只是零發現，要計入彙總(這裡是 1 筆漏抓)，不能算成 incomplete。
+WD_DIR="$TMP/bench-withdrawn"
+mkdir -p "$WD_DIR" "$TMP/bin-withdrawn"
+cat > "$WD_DIR/candidates.json" <<'J'
+[
+ {"repo":"acme/rails-app-1","pr":9301,"merged_at":"2026-08-01T00:00:00Z","fix_commits":[],
+  "confirmed":true,
+  "expected_findings":[{"path":"app/a.rb","line":10,"severity":"HIGH","note":"a"}]}
+]
+J
+cat > "$TMP/bin-withdrawn/mra" <<'SHIM'
+#!/usr/bin/env bash
+printf '%s' '{"status":"COMMENT","summary":"1 finding withdrawn by machine checks (refute: 1), so the verdict is COMMENT instead of CHANGES_REQUESTED.\n\nx","comments":[],"outcome":"complete","withdrawn":[{"path":"app/a.rb","line":10,"severity":"HIGH","stage":"refute"}]}'
+SHIM
+chmod +x "$TMP/bin-withdrawn/mra"
+PATH="$TMP/bin-withdrawn:$PATH" MRA_BENCHMARK_DIR="$WD_DIR" \
+  MRA_BACKTEST_MIN_COVERAGE=0 bash "$S" --label withdrawn-test >/dev/null 2>&1
+eq "全部撤回的 COMMENT review 計入彙總" "1" "$(jq -r '.prs' "$WD_DIR/runs/withdrawn-test/summary.json")"
+eq "全部撤回的 COMMENT review 不算 incomplete" "0" "$(jq -r '.incomplete_count' "$WD_DIR/runs/withdrawn-test/summary.json")"
 
 # --- 續跑時 incomplete 的 PR 真的會被重跑，不會被 -s 卡住而永遠跳過 --------
 cat > "$TMP/bin-incomplete/mra" <<'SHIM'

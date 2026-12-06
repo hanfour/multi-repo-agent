@@ -128,7 +128,7 @@ _review_protocol_failure() {
 
 review_protocol_review() {
   local request_file="$1" result_file="$2" events_file="${3:-}"
-  local request_id checkout project head base provider workspace raw_file request_hash raw status analysis_status verdict
+  local request_id checkout project head base provider workspace raw_file request_hash raw analysis_status verdict
   _review_protocol_validate_request "$request_file" || { log_error "invalid integration review request" "integration" >&2; return 2; }
   request_id=$(jq -r '.requestId' "$request_file")
   checkout=$(jq -r '.subject.checkout' "$request_file")
@@ -173,32 +173,26 @@ review_protocol_review() {
       2>&1 >/dev/null | tee "$err_file" >&2
   analysis_rc=${PIPESTATUS[0]}
   if [[ "$analysis_rc" -ne 0 ]]; then
-    printf '{"status":"REVIEW_INCOMPLETE","summary":"analysis command failed","comments":[]}' > "$raw_file"
+    jq -cn '{status:"COMMENT",summary:"analysis command failed",comments:[],outcome:"incomplete",incompleteReason:"provider_failed"}' > "$raw_file"
   fi
   raw=$(cat "$raw_file" 2>/dev/null || printf '{}')
-  status=$(jq -r '.status // "REVIEW_INCOMPLETE"' <<<"$raw" 2>/dev/null || printf REVIEW_INCOMPLETE)
   local blocker_count
   blocker_count=$(jq '[.comments[]? | select(.severity == "CRITICAL" or .severity == "HIGH")] | length' <<<"$raw" 2>/dev/null || printf -1)
-  # A neutral COMMENT whose summary says REVIEW_INCOMPLETE is the placeholder
-  # mra writes when the model gave nothing usable; it is valid JSON, not a review.
+  # An incomplete review is valid JSON, not a review. A complete one is judged
+  # by its blocker ledger, not by the model's status label: MEDIUM/LOW findings
+  # under CHANGES_REQUESTED stay non-blocking, a HIGH under APPROVED still
+  # blocks, and a review whose findings were all withdrawn (status COMMENT,
+  # see review_reconcile) passes.
   local provider_output_valid=0
-  if _validate_review_json "$raw"; then
-    [[ "$status" == "COMMENT" && "$(jq -r '.summary // ""' <<<"$raw")" == *REVIEW_INCOMPLETE* ]] || provider_output_valid=1
-    case "$status:$blocker_count" in
-      APPROVED:0) analysis_status=complete; verdict=pass ;;
-      # MEDIUM/LOW findings are published as non-blocking review comments. The
-      # model's CHANGES_REQUESTED label cannot promote them into blockers.
-      CHANGES_REQUESTED:0) analysis_status=complete; verdict=pass ;;
-      # Nor can an APPROVED label demote a HIGH/CRITICAL finding: the ledger
-      # decides. This used to fall through to "partial", discarding a finished
-      # analysis that had found a real blocker.
-      CHANGES_REQUESTED:*|APPROVED:*) analysis_status=complete; verdict=block ;;
-      *) analysis_status=partial; verdict=inconclusive ;;
-    esac
+  if _validate_review_json "$raw" && ! review_is_incomplete "$raw"; then
+    provider_output_valid=1
+    analysis_status=complete
+    if [[ "$blocker_count" == "0" ]]; then verdict=pass; else verdict=block; fi
   else
     analysis_status=partial
     verdict=inconclusive
-    raw='{"status":"REVIEW_INCOMPLETE","summary":"provider output failed strict validation","comments":[]}'
+    _validate_review_json "$raw" \
+      || raw='{"status":"COMMENT","summary":"provider output failed strict validation","comments":[],"outcome":"incomplete","incompleteReason":"invalid_output"}'
   fi
   local failure='null'
   [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid")

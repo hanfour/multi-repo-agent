@@ -122,6 +122,30 @@ OUT'
 [[ "$(jq -c '[.analysis.status,.analysis.verdict,(.errors|length)]' "$TMP/result-approved-with-blocker.json")" == '["complete","block",0]' ]] \
   && pass "APPROVED with a HIGH finding is a complete block" || fail "APPROVED with blocker: $(jq -c .analysis "$TMP/result-approved-with-blocker.json")"
 
+# A HIGH the refutation pass withdraws leaves nothing to block on. The verdict
+# stays a pass, and the summary now opens by saying what was withdrawn rather
+# than describing the withdrawn issue as if it stood.
+run_with_codex withdrawn 'p=$({ printf "%s\n" "$*"; cat; } 2>/dev/null)
+if [[ "$p" == *"Adversarial verification"* ]]; then echo "{\"comments\":[]}"; exit 0; fi
+cat <<OUT
+{"status":"CHANGES_REQUESTED","summary":"The null check is missing.","comments":[{"path":"app.txt","line":2,"body":"missing null check","severity":"HIGH"}]}
+===MRA-REVIEW-COMPLETE: CHANGES_REQUESTED===
+OUT'
+[[ "$(jq -c '[.analysis.status,.analysis.verdict,(.findings|length),(.blockerLedger|length),(.errors|length)]' "$TMP/result-withdrawn.json")" == '["complete","pass",0,0,0]' ]] \
+  && pass "a review whose only finding was withdrawn is a complete pass" || fail "withdrawn: $(jq -c .analysis "$TMP/result-withdrawn.json")"
+[[ "$(jq -r '.summary | split("\n")[0]' "$TMP/result-withdrawn.json")" == "1 finding withdrawn by machine checks (refute: 1), so the verdict is COMMENT instead of CHANGES_REQUESTED." ]] \
+  && pass "the summary says the finding was withdrawn" || fail "withdrawn summary: $(jq -r .summary "$TMP/result-withdrawn.json")"
+
+# Mentioning the incomplete marker does not make a finished review incomplete.
+run_with_codex mentions 'p=$({ printf "%s\n" "$*"; cat; } 2>/dev/null)
+if [[ "$p" == *"Adversarial verification"* ]]; then echo "{\"comments\":[{\"path\":\"app.txt\",\"line\":2}]}"; exit 0; fi
+cat <<OUT
+{"status":"CHANGES_REQUESTED","summary":"⚠️ REVIEW_INCOMPLETE — is the marker this PR breaks.","comments":[{"path":"app.txt","line":2,"body":"real bug","severity":"HIGH"}]}
+===MRA-REVIEW-COMPLETE: CHANGES_REQUESTED===
+OUT'
+[[ "$(jq -c '[.analysis.status,.analysis.verdict,(.blockerLedger|length)]' "$TMP/result-mentions.json")" == '["complete","block",1]' ]] \
+  && pass "a complete review quoting the marker still blocks" || fail "mentions: $(jq -c .analysis "$TMP/result-mentions.json")"
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: review protocol tests passed"
 else
