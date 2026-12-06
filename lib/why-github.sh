@@ -8,7 +8,9 @@
 # discussion could not be read" lead to opposite conclusions.
 #
 # `gh` runs with whatever credentials the caller's environment gives it
-# (GH_TOKEN, or gh's own login), exactly as the review's own reads do.
+# (GH_TOKEN, or gh's own login), exactly as the review's own reads do. With
+# MRA_WHY_OFFLINE set, gh is never run: every read is `unavailable`, so only
+# what the store already holds can answer.
 
 # shellcheck shell=bash
 
@@ -34,13 +36,146 @@ _why_gh_error() {
   printf '%s' "${msg:0:300}"
 }
 
+_WHY_OFFLINE_ERROR="GitHub is not read here; only evidence captured earlier is used"
+
+# _why_mktemp [-d]: a temporary file or directory under TMPDIR. macOS mktemp
+# ignores TMPDIR without a template, and a caller that cleans up after an
+# interruption (the review) relies on everything landing in its TMPDIR.
+_why_mktemp() { mktemp "$@" "${TMPDIR:-/tmp}/mra-why.XXXXXX"; }
+
+# A caller that bounds or shares work across several lookups (the review)
+# sets these; `mra why` on its own leaves them unset.
+#   MRA_WHY_REQUEST_LOG   a file that gets one line per request sent to GitHub
+#   MRA_WHY_MAX_REQUESTS  no request is sent once the log holds this many
+#   MRA_WHY_DEADLINE      epoch seconds: no request is sent after it, and one
+#                         still running then is stopped
+#   MRA_WHY_BUDGET_STOP   a file that gets "requests" or "seconds" when a
+#                         request is refused or stopped by one of those limits
+#   MRA_WHY_RUN_CACHE     a directory in which _why_memo keeps answers
+_why_budget_stop() {
+  [[ -z "${MRA_WHY_BUDGET_STOP:-}" ]] || printf '%s\n' "$1" > "$MRA_WHY_BUDGET_STOP"
+  printf 'budget: no more GitHub %s for this lookup\n' "$1" >&2
+}
+
+# _why_gh <gh api args...>: `gh api` against github.com, within the budget
+# above. The last argument is the request path, logged as the request.
+_why_gh() {
+  local left="" rc
+  if [[ -n "${MRA_WHY_MAX_REQUESTS:-}" && -n "${MRA_WHY_REQUEST_LOG:-}" ]] \
+     && (( $(wc -l < "$MRA_WHY_REQUEST_LOG") >= MRA_WHY_MAX_REQUESTS )); then
+    _why_budget_stop requests; return 1
+  fi
+  if [[ -n "${MRA_WHY_DEADLINE:-}" ]]; then
+    left=$(( MRA_WHY_DEADLINE - $(date +%s) ))
+    (( left > 0 )) || { _why_budget_stop seconds; return 1; }
+  fi
+  [[ -z "${MRA_WHY_REQUEST_LOG:-}" ]] || printf '%s\n' "${!#}" >> "$MRA_WHY_REQUEST_LOG"
+  # --hostname: only github.com origins are read, so GH_HOST must not send
+  # these requests to another host whose answers would be stored as this one.
+  [[ -n "$left" ]] || { gh api --hostname github.com "$@"; return; }
+  _why_with_timeout "$left" gh api --hostname github.com "$@"; rc=$?
+  (( rc == 124 )) && _why_budget_stop seconds
+  return "$rc"
+}
+
+# _why_with_timeout <seconds> <command...>: the command's status, or 124 once
+# <seconds> pass, after the command and every process it started are killed.
+# macOS has no timeout(1); perl is on macOS and Linux alike. The command runs
+# in its own process group so its children go with it, and a TERM or INT to
+# this process is passed on to that group. Its output is relayed through perl
+# until the last writer closes it: a child left in the background still holds
+# it open, and the caller reading it would otherwise wait for that child, not
+# for the deadline. Once the output ends, what is left of the group is killed.
+# A reader that stops early ends it with status 141, as SIGPIPE would, and any
+# other relay failure with 125, both after the group is killed. A process the
+# command was starting when the group was killed can join it afterwards, so
+# the group is killed until it is empty. Perl runs without the caller's
+# PERL5OPT, PERL_UNICODE and PERLIO, which would decode the arguments or refuse
+# raw reads; the command gets back the ones the caller exported, empty or not.
+_why_with_timeout() {
+  local drop=() keep=() v decl
+  for v in PERL5OPT PERL_UNICODE PERLIO; do
+    drop+=(-u "$v" -u "_WHY_KEEP_$v")
+    decl=$(declare -p "$v" 2>/dev/null) || continue
+    decl=${decl#declare }
+    [[ "${decl%% *}" == *x* && -n "${!v+set}" ]] && keep+=("_WHY_KEEP_$v=${!v}")
+  done
+  env "${drop[@]}" ${keep[@]+"${keep[@]}"} perl -e '
+    my $secs = shift;
+    pipe(my $r, my $w) or exit 125;
+    my $pid = fork;
+    defined $pid or exit 125;
+    if ($pid == 0) {
+      close $r; setpgrp(0, 0); open(STDOUT, ">&", $w) or exit 127; close $w;
+      for my $k (qw(PERL5OPT PERL_UNICODE PERLIO)) {
+        $ENV{$k} = delete $ENV{"_WHY_KEEP_$k"} if exists $ENV{"_WHY_KEEP_$k"};
+      }
+      $SIG{PIPE} = "DEFAULT";
+      exec @ARGV; exit 127;
+    }
+    close $w;
+    setpgrp($pid, $pid);
+    my $empty_group = sub {
+      for (1 .. 200) {
+        kill("KILL", -$pid) or last;
+        select(undef, undef, undef, 0.005);
+      }
+    };
+    my $stop = sub {
+      kill "KILL", -$pid; kill "KILL", $pid; waitpid $pid, 0;
+      $empty_group->(); exit $_[0];
+    };
+    $SIG{ALRM} = sub { $stop->(124) };
+    $SIG{TERM} = sub { $stop->(143) };
+    $SIG{INT} = sub { $stop->(130) };
+    $SIG{PIPE} = "IGNORE";
+    alarm $secs;
+    eval {
+      binmode $r or die; binmode STDOUT or die;
+      while (1) {
+        my $n = sysread($r, my $buf, 65536);
+        next if !defined $n && $!{EINTR};
+        defined $n or die;
+        last if !$n;
+        for (my $off = 0; $off < $n;) {
+          my $m = syswrite(STDOUT, $buf, $n - $off, $off);
+          next if !defined $m && $!{EINTR};
+          defined $m or $stop->($!{EPIPE} ? 141 : 125);
+          $off += $m;
+        }
+      }
+      1;
+    } or $stop->(125);
+    waitpid $pid, 0;
+    my $status = $?;
+    alarm 0;
+    $empty_group->();
+    exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
+  ' "$@"
+}
+
+# _why_memo <key> <command...>: the command's output; with MRA_WHY_RUN_CACHE
+# set, the first answer for <key> is kept there and reused.
+_why_memo() {
+  local key="$1" f
+  shift
+  [[ -n "${MRA_WHY_RUN_CACHE:-}" ]] || { "$@"; return; }
+  f="$MRA_WHY_RUN_CACHE/$(printf '%s' "$key" | _why_sha256)"
+  if [[ ! -f "$f" ]]; then
+    "$@" > "$f.$$" || { rm -f "$f.$$"; return 1; }
+    mv "$f.$$" "$f"
+  fi
+  cat "$f"
+}
+
 # _why_gh_object <api-path>: {status: complete, value} or {status: unavailable, error}.
 _why_gh_object() {
   local path="$1" out err rc
-  err=$(mktemp)
-  # --hostname: only github.com origins are read, so GH_HOST must not send
-  # these requests to another host whose answers would be stored as this one.
-  out=$(gh api --hostname github.com "$path" 2>"$err"); rc=$?
+  if [[ -n "${MRA_WHY_OFFLINE:-}" ]]; then
+    jq -cn --arg e "$_WHY_OFFLINE_ERROR" '{status: "unavailable", error: $e}'; return 0
+  fi
+  err=$(_why_mktemp)
+  out=$(_why_gh "$path" 2>"$err"); rc=$?
   if [[ $rc -eq 0 ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out"; then
     jq -c '{status: "complete", value: .}' <<<"$out"
   else
@@ -56,10 +191,13 @@ _why_gh_object() {
 # the result is `partial`.
 _why_gh_list() {
   local path="$1" sep='?' page=1 dir raw rc headers status="complete" missing="" error=""
+  if [[ -n "${MRA_WHY_OFFLINE:-}" ]]; then
+    jq -cn --arg e "$_WHY_OFFLINE_ERROR" '{status: "unavailable", items: [], pagesRead: 0, error: $e}'; return 0
+  fi
   [[ "$path" == *\?* ]] && sep='&'
-  dir=$(mktemp -d)
+  dir=$(_why_mktemp -d)
   while :; do
-    raw=$(gh api --hostname github.com -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
+    raw=$(_why_gh -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
     raw=${raw//$'\r'/}
     headers=${raw%%$'\n\n'*}
     if [[ $rc -ne 0 ]] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"${raw#*$'\n\n'}"; then

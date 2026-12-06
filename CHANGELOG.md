@@ -7,6 +7,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`MRA_REVIEW_WHY=1`: a review reads why the lines it changes are the way
+  they are.** For each hunk's lines the diff modifies or deletes, `mra why`
+  runs at the commit the diff starts from (the merge base for `base...head`,
+  `A` for `A..B`, `HEAD` for `--working`, asked of git as the diff's end
+  already is) with the old paths and line numbers; added lines have no
+  history and are not looked up, so a diff that only adds lines gets nothing,
+  whatever diff settings are configured (`diff.interHunkContext` no longer
+  merges two additions into one hunk that names the lines between them).
+  The prompt gains a section "Why the lines this PR changes are the way they
+  are": per range, the commits that wrote the lines, the pull requests behind
+  them with their relation, and up to `MRA_REVIEW_WHY_MAX_QUOTES` (3) quotes
+  per PR with permalinks. Only text written by a person is quoted; text by
+  mra, bots or unknown authors is counted as unverified, and sources that are
+  not complete are named. The reviewer is told to use it to judge whether the
+  change undoes a deliberate earlier decision, and not to report a finding
+  only because history exists. A failed lookup is named in the section and
+  never fails the review. The section is cut at `MRA_REVIEW_WHY_MAX_BYTES`
+  (6000) and says so; past `MRA_REVIEW_WHY_MAX_RANGES` (20) ranges the rest are
+  listed as not looked up. Each commit's PR lookup and each PR's evidence is
+  read once per review, and the lookups stop at `MRA_REVIEW_WHY_MAX_REQUESTS`
+  (100) GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS` (90). Both are hard
+  caps enforced on each request: none is sent past the request limit, and one
+  still running at the time limit is stopped, with every process it started,
+  including one left in the background that still holds its output (through
+  `perl`, since macOS has no `timeout`, run without the caller's
+  `PERL5OPT`, `PERL_UNICODE` and `PERLIO`, which the request still gets
+  as the caller exported them, empty or not). A reader that stops early stops
+  the request and its processes too, with status 141, including a process
+  the request was starting at that moment. The range the budget ran out in is
+  listed as "stopped part-way", not answered, and the ranges left as "not looked up: budget";
+  these lists sit after the history, outside `MRA_REVIEW_WHY_MAX_BYTES`, and
+  name at most 10 ranges, then "and N more". Temporary files are removed when
+  the review is interrupted too. Text from git and GitHub sits in a fenced data
+  block no quote can close, with control characters such as NUL replaced by
+  U+FFFD, and a commit found both by plain and whitespace-ignoring blame names
+  both sets of lines. Single-pass, debate and personas all
+  receive it. The integration review holds no GitHub credential, so it sets
+  `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
+  evidence store only, writes nothing for a PR it has no evidence of, and the
+  section says what was not available. Unset or `0`, nothing is looked up and
+  the prompt is the one an enabled review builds when it has no history to add,
+  and byte for byte the one the release before this feature built for the
+  same change, whatever git and Perl settings the environment holds
+  (`tests/fixtures/review-off-prompt.golden`, with the blob ids on the diff's
+  `index` line replaced by `<OID>`; regenerate it with
+  `UPDATE_SNAPSHOTS=1 bash tests/test_review_why.sh` when the prompt is meant
+  to change).
+- **`mra dev`'s agent looks up why lines are the way they are before
+  changing them.** The default allowed tools add one exact pattern,
+  `Bash(<this mra>/bin/mra.sh why <project>:*)`, and the implement and fix
+  prompts tell the agent to run it at `HEAD` on lines before changing or
+  deleting them, read what their pull requests say, and say so in its
+  summary when the lookup fails. `MRA_DEV_ALLOWED_TOOLS` still replaces the
+  whole list.
 - **`mra why <project> <path>[:<start>-<end>] [--ref <ref>] [--as-account <login>]
   [--json]` says which changes produced these lines and what their pull requests
   say, without a model.** Every read is at one SHA: the given ref, or the branch

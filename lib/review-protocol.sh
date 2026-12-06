@@ -223,7 +223,9 @@ review_protocol_review() {
   # under bin/mra.sh's `set -e` it ended this command with no result file.
   local err_file analysis_rc=0
   err_file=$(mktemp "${TMPDIR:-/tmp}/mra-review-stderr.XXXXXX") || { rm -f "$raw_file"; return 1; }
-  MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
+  # MRA_WHY_OFFLINE: with MRA_REVIEW_WHY=1 the history section reads only
+  # evidence captured earlier; gh's own login would otherwise still answer.
+  MRA_WHY_OFFLINE=1 MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
       MRA_REVIEW_POST_MODE=none MRA_REVIEW_RESULT_FILE="$raw_file" \
       MRA_REVIEW_SUPPLIED_CONTEXT="$supplied_context" \
       MRA_REVIEW_SUPPLIED_DISCUSSION="$supplied_discussion" \

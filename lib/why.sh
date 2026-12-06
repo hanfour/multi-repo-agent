@@ -170,7 +170,7 @@ _WHY_MAX_DIFF_BYTES=8000
 _why_commit_diff() {
   local dir="$1" sha="$2" f bytes
   shift 2
-  f=$(mktemp)
+  f=$(_why_mktemp)
   if ! git -C "$dir" -c core.quotePath=false show --no-color --no-ext-diff --format= -M "$sha" -- "$@" > "$f" 2> "$f.err"; then
     jq -cn --arg e "$(tr '\n' ' ' < "$f.err" | sed 's/ *$//' | cut -c1-300)" \
       '{status: "unavailable", paths: $ARGS.positional, error: (if $e == "" then "git show failed" else $e end)}' --args "$@"
@@ -224,17 +224,12 @@ _why_mra_account() {
   fi
 }
 
-# _why_parse_target <target>: "<path>\t<start>\t<end>" (start/end may be empty).
-_why_parse_target() {
-  local target="$1" path="$1" start="" end=""
-  if [[ "$target" =~ ^(.+):([0-9]+)(-([0-9]+))?$ ]]; then
-    path=${BASH_REMATCH[1]}; start=${BASH_REMATCH[2]}; end=${BASH_REMATCH[4]:-$start}
-  fi
-  case "/$path/" in
-    //|*/../*|*/./*) log_error "invalid path: $path" "why"; return 1 ;;
+# _why_check_path <path>: fails unless <path> is relative and plain.
+_why_check_path() {
+  case "/$1/" in
+    //|*/../*|*/./*) log_error "invalid path: $1" "why"; return 1 ;;
   esac
-  [[ "$path" != /* && "$path" != -* ]] || { log_error "path must be relative to the repository: $path" "why"; return 1; }
-  printf '%s\t%s\t%s\n' "$path" "$start" "$end"
+  [[ "$1" != /* && "$1" != -* ]] || { log_error "path must be relative to the repository: $1" "why"; return 1; }
 }
 
 # Per PR: its relation to each candidate commit, the sources and their status,
@@ -303,12 +298,25 @@ def quotes($paths):
        quotes: quotes($paths)}]
 }'
 
-# why_run <project> <project-dir> <target> <ref> <as-account> <json:true|false>
+# why_run <project> <project-dir> <target> <ref> <as-account> <json:true|false>:
+# the CLI's entry. <target> is <path>[:<start>[-<end>]]; a path that itself
+# ends in :<digits> needs the range given.
 why_run() {
-  local project="$1" dir="$2" target="$3" ref_arg="$4" acct_arg="$5" json="$6"
-  local parsed path start end resolved ref ref_source sha nlines slug class
-  parsed=$(_why_parse_target "$target") || return 1
-  IFS=$'\t' read -r path start end <<<"$parsed"
+  local path="$3" start="" end=""
+  if [[ "$3" =~ ^(.+):([0-9]+)(-([0-9]+))?$ ]]; then
+    path=${BASH_REMATCH[1]}; start=${BASH_REMATCH[2]}; end=${BASH_REMATCH[4]:-${BASH_REMATCH[2]}}
+  fi
+  why_lookup "$1" "$2" "$path" "$start" "$end" "$4" "$5" "$6"
+}
+
+# why_lookup <project> <project-dir> <path> <start> <end> <ref> <as-account>
+# <json:true|false>: the answer for those lines; empty <start> and <end> mean
+# the whole file. The path is used exactly as given, whatever it contains.
+why_lookup() {
+  local project="$1" dir="$2" path="$3" start="$4" end="$5" ref_arg="$6" acct_arg="$7" json="$8"
+  local resolved ref ref_source sha nlines slug class
+  _why_check_path "$path" || return 1
+  [[ "$start$end" =~ ^[0-9]*$ ]] || { log_error "invalid line range: $start-$end" "why"; return 1; }
   resolved=$(_why_resolve_ref "$dir" "$ref_arg") || return 1
   IFS=$'\t' read -r ref ref_source sha <<<"$resolved"
   if [[ "$(git -C "$dir" cat-file -t "$sha:$path" 2>/dev/null)" != blob ]]; then
@@ -324,8 +332,8 @@ why_run() {
 
   # Blame and candidate lists can be as large as the file, so they travel
   # between jq calls as files, never as arguments.
-  local tmp acct="null" n c
-  tmp=$(mktemp -d)
+  local tmp acct="null" n c login
+  tmp=$(_why_mktemp -d)
   : > "$tmp/evidence.jsonl"
   printf '[]' > "$tmp/normal.json"; printf '[]' > "$tmp/ws.json"
   printf '[]' > "$tmp/cands.json"; printf '{}' > "$tmp/lookup.json"
@@ -338,12 +346,13 @@ why_run() {
     done | jq -sc . > "$tmp/cands.json"
   fi
   if [[ "$(jq length "$tmp/cands.json")" -gt 0 && -n "$slug" ]]; then
-    acct=$(_why_mra_account "$slug" "$acct_arg")
+    acct=$(_why_memo "account $slug $acct_arg" _why_mra_account "$slug" "$acct_arg")
     jq -r '.[].commit' "$tmp/cands.json" | while IFS= read -r c; do
-      _why_commit_prs "$project" "$slug" "$c" | jq -c --arg c "$c" '{key: $c, value: .}'
+      _why_memo "commit-prs $project $slug $c" _why_commit_prs "$project" "$slug" "$c" | jq -c --arg c "$c" '{key: $c, value: .}'
     done | jq -sc from_entries > "$tmp/lookup.json"
     for n in $(jq -r '[.[].numbers[]] | unique | .[]' "$tmp/lookup.json"); do
-      why_pr_evidence "$project" "$slug" "$n" "$(jq -r '.login // ""' <<<"$acct")" | jq -c . >> "$tmp/evidence.jsonl"
+      login=$(jq -r '.login // ""' <<<"$acct")
+      _why_memo "evidence $project $slug $n $login" why_pr_evidence "$project" "$slug" "$n" "$login" | jq -c . >> "$tmp/evidence.jsonl"
     done
   else
     jq -c 'map({key: .commit, value: {status: "unavailable", numbers: [],

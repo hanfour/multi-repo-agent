@@ -60,6 +60,68 @@ mra review my-api --personas
 
 See [Personas](/features/personas) for the full design.
 
+## History of the changed lines (opt-in)
+
+With `MRA_REVIEW_WHY=1`, the review looks up why the lines the diff modifies
+or deletes are the way they are, with `mra why`, before the model runs. Each
+hunk's old-side lines are read at the commit the diff starts from (the merge
+base for `base...head`, `A` for `A..B`, `HEAD` for `--working`), with the old
+paths and line numbers. Added lines have no history and are not looked up; a
+diff that only adds lines gets no section.
+
+The prompt then carries a section titled "Why the lines this PR changes are
+the way they are": per range, the commits that wrote the lines and the pull
+requests behind them with their relation (`introduced`, `integrated`), and up
+to `MRA_REVIEW_WHY_MAX_QUOTES` quotes per PR, each with its permalink. Only
+text written by a person is quoted; text by mra, bots or unknown authors is
+counted as unverified. Sources that are not complete are named. The reviewer
+is told to use it to judge whether the change undoes a deliberate earlier
+decision, and not to report a finding only because history exists.
+
+Everything the section takes from git or GitHub (paths, commit subjects, PR
+titles, quotes, error texts) sits inside one fenced block whose fence is
+longer than any run of backticks inside it, so no quoted text can end the
+block or add a heading to the prompt; the text above the block says it is
+data, not instructions. The fence is counted over the whole text, whatever
+bytes it holds, and control characters other than tab and newline (NUL among
+them) are replaced with U+FFFD before anything is written. A commit's lines
+found only by the whitespace-ignoring blame are marked `ignoring whitespace`;
+a commit found both ways names both, as in `lines 1; lines 2, ignoring
+whitespace`.
+
+A lookup that fails is named in the section, never dropped, and never fails
+the review; so is a file whose diff header cannot be read. The history is cut
+at `MRA_REVIEW_WHY_MAX_BYTES` bytes before it is fenced, and the section says
+so. The ranges not looked up are listed after the history, not inside the
+limit, so the cut never hides them; each list names at most 10 ranges and
+then "and N more". Single-pass, debate and personas all receive it.
+
+Within one review each commit's PR lookup, each PR's evidence and the account
+mra posts as are read from GitHub once and reused for every range (a cache
+in a temporary directory, removed when the section is built, and also when
+the review is interrupted with INT or TERM). The lookups stop at
+`MRA_REVIEW_WHY_MAX_REQUESTS` GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS`
+seconds, whichever comes first. Both are hard caps: no request is sent past
+the request limit, and a request still running at the time limit is stopped
+(with `perl`, since macOS has no `timeout`). The range the budget ran out in
+is listed as "stopped part-way", never shown as answered, and the ranges left
+are listed as "not looked up: budget".
+
+The integration review (`mra integration review`) holds no GitHub credential,
+so there the section is built only from evidence an earlier `mra why` or
+review captured under `~/.mra/knowledge/<project>/`, and says when evidence
+was not available. A CLI review reads GitHub as `mra why` does.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `MRA_REVIEW_WHY` | unset | `1` adds the section. Unset, the prompt is unchanged. |
+| `MRA_REVIEW_WHY_MAX_BYTES` | `6000` | Size limit of the history inside the section's data block. |
+| `MRA_REVIEW_WHY_MAX_RANGES` | `20` | Changed ranges looked up; the rest are listed as not looked up. |
+| `MRA_REVIEW_WHY_MAX_QUOTES` | `3` | Quotes by people shown per PR. |
+| `MRA_REVIEW_WHY_MAX_REQUESTS` | `100` | GitHub requests the lookups may send per review; ranges left when they are used up are listed as not looked up. |
+| `MRA_REVIEW_WHY_MAX_SECONDS` | `90` | Seconds the lookups may take per review; ranges left when they are used up are listed as not looked up. |
+| `MRA_WHY_OFFLINE` | unset | Set by the integration review. Any value makes `mra why` read only its store, never GitHub. |
+
 ## Read-only guarantee
 
 All review agents run with `--disallowedTools "Write,Edit,NotebookEdit"`. They cannot modify files — only read and report.

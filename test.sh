@@ -52,6 +52,9 @@ run_one() {
     # Prefix every line with the test name: filtering this stream (a grep for
     # a summary line, a CI log search) must still say WHICH test produced it.
     tail -20 "$logfile" | sed "s|^|   [$name] |"
+    # A long test file's failures can sit far above its last 20 lines, and CI
+    # keeps no log file: name every failing check as well.
+    grep -E '^ *(FAIL|not ok)' "$logfile" | sed "s|^|   [$name] failing: |"
   fi
 }
 

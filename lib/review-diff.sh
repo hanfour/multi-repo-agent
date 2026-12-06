@@ -139,3 +139,29 @@ review_diff_head() {
       else if (count != 1) exit 1
     }'
 }
+
+# The commit a review's diff starts from: its old side, where the lines it
+# modifies or deletes were read. Read from the same rev-parse list as
+# review_diff_head: the first excluded commit when there is one (A for A..B,
+# the merge base for A...B, C^ for C^!), otherwise the first listed commit
+# (C diffed against the working tree, the first parent for M^@). For a
+# working-tree review it is HEAD. Fails when git cannot say.
+review_diff_base() {
+  local project_dir="$1" mode="$2" arg="${3:-}" listed
+  if [[ "$mode" == working ]]; then
+    git -C "$project_dir" rev-parse --verify --quiet 'HEAD^{commit}'
+    return
+  fi
+  listed=$(git -C "$project_dir" rev-parse "$arg" -- 2>/dev/null) || return 1
+  printf '%s\n' "$listed" | awk '
+    $0 == "--" { next }
+    /^\^[0-9a-f]+$/ { if (!excluded) excluded = substr($0, 2); next }
+    /^[0-9a-f]+$/ { commit[++count] = $0; next }
+    { unknown = 1 }
+    END {
+      if (unknown || count == 0) exit 1
+      if (excluded != "") printf "%s", excluded
+      else if (count <= 2) printf "%s", commit[1]
+      else exit 1
+    }'
+}

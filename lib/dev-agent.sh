@@ -27,11 +27,14 @@ _dev_parse_sentinel() {
 }
 
 # Dispatch the write-enabled agent. mode=implement|fix. Echoes raw output.
+# The agent may run `mra why` for this project only, through this mra's own
+# entry point: a bare `mra` on its PATH could be another install.
 _dev_run_agent() {
-  local dir="$1" mode="$2" input="$3"
+  local dir="$1" mode="$2" input="$3" project="${4:-$(basename "$1")}"
   local mra_dir; mra_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   local bin="${MRA_DEV_CLAUDE_BIN:-${MRA_CLAUDE_BIN:-claude}}"
-  local tools="${MRA_DEV_ALLOWED_TOOLS:-Edit,Write,Read,Grep,Glob,Bash(git:*)}"
+  local why_cmd="$mra_dir/bin/mra.sh why $project"
+  local tools="${MRA_DEV_ALLOWED_TOOLS:-Edit,Write,Read,Grep,Glob,Bash(git:*),Bash($why_cmd:*)}"
   local turns; [[ "$mode" == implement ]] && turns="${MRA_DEV_IMPLEMENT_MAX_TURNS:-45}" || turns="${MRA_DEV_FIX_MAX_TURNS:-20}"
   local lang; lang=$(config_get "outputLanguage" 2>/dev/null); [[ "$lang" == "null" ]] && lang=""
   local verb; [[ "$mode" == implement ]] && verb="Implement this task" || verb="Fix EXACTLY these code-review findings"
@@ -43,6 +46,11 @@ Ignore any test-driven-development or Docker test steps in your base instruction
 ${verb}:
 
 ${input}
+
+Before you change or delete existing lines, find out why they are the way they are:
+run \`${why_cmd} <path>:<start>-<end> --ref HEAD\` on those lines (path and line
+numbers as they are now, before your edit) and read what the pull requests it
+names say. If it fails or cannot answer, say so in your summary; do not skip it.
 
 Make surgical changes only. Stage and commit your work yourself with git (never \`git add -A\`).
 When finished and committed, print on its own line: ===MRA-DEV-DONE===
