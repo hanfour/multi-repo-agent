@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP/home"
+mkdir -p "$HOME" "$TMP/rules"
+
+errors=0; pass=0
+ok() { echo "PASS: $1"; pass=$((pass + 1)); }
+fail() { echo "FAIL: $1"; errors=$((errors + 1)); }
+has() {
+  if [[ "$2" == *"$3"* ]]; then ok "$1"; else fail "$1 — missing [$3] in [$2]"; fi
+}
+
+for layer in rails common; do
+  cat > "$TMP/rules/$layer-base.md" <<RULE
+---
+id: $layer-base
+layer: $layer
+frameworks: []
+severity_default: MEDIUM
+---
+
+## 觸發訊號
+Signal.
+
+## 判準
+Apply when present.
+
+## 嚴重度
+MEDIUM
+
+## 反例
+Not when absent.
+
+## 出處
+- https://example.invalid/reviews/$layer-base
+RULE
+done
+
+REPO="$TMP/repo"
+mkdir -p "$REPO/app"
+git -C "$REPO" init -q -b main
+printf 'class Item\nend\n' > "$REPO/app/item.rb"
+git -C "$REPO" add -A && git -C "$REPO" -c user.email=t@t.t -c user.name=t commit -qm a
+base=$(git -C "$REPO" rev-parse HEAD)
+printf 'class Item\n  def total; 1; end\nend\n' > "$REPO/app/item.rb"
+git -C "$REPO" add -A && git -C "$REPO" -c user.email=t@t.t -c user.name=t commit -qm b
+head=$(git -C "$REPO" rev-parse HEAD)
+missing=0000000000000000000000000000000000000000
+printf '%s\t%s\t%s\n' "$REPO" "$base" "$head" "$REPO" "$missing" "$head" "$REPO" "$base" "$missing" \
+  > "$TMP/rows.tsv"
+
+replay_with() {
+  "$1" "$SCRIPT_DIR/scripts/rules-selection-replay.sh" --before-ref HEAD --rules "$TMP/rules" \
+    "$TMP/rows.tsv" >"$TMP/out.tsv" 2>"$TMP/err.log"
+}
+
+if replay_with bash; then ok "a replay with an unreadable row finishes"; else fail "a replay with an unreadable row exits non-zero"; fi
+summary=$(<"$TMP/err.log")
+has "a readable row reports the layers both sides pick" "$(head -1 "$TMP/out.tsv")" $'rails,common\trails-base common-base\tsame'
+has "a row whose diff fails is printed as an error" "$(sed -n 2p "$TMP/out.tsv")" $'ERROR\tbefore: git diff failed'
+has "a row whose head cannot be read is printed as an error" "$(sed -n 3p "$TMP/out.tsv")" $'ERROR\tmanifests:'
+has "failed rows are counted as errors, not as same" "$summary" "rows=3 same=1 changed=0 errors=2"
+
+old_bash=/bin/bash
+if [[ -x "$old_bash" ]] && "$old_bash" -c '(( BASH_VERSINFO[0] < 4 ))'; then
+  if replay_with "$old_bash"; then ok "the replay runs under bash 3"; else fail "the replay fails under bash 3: $(<"$TMP/err.log")"; fi
+  has "bash 3 reports the same summary" "$(<"$TMP/err.log")" "rows=3 same=1 changed=0 errors=2"
+else
+  echo "SKIP: no bash older than 4 at $old_bash"
+fi
+
+echo "---"
+echo "Passed: $pass"
+echo "Failed: $errors"
+exit $((errors > 0 ? 1 : 0))

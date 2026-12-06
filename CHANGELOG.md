@@ -12,9 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   model.** Each input row names a repository and a base and head commit (or a
   project and a saved file list). The script runs this checkout's `lib/` and
   the `lib/` of `--before-ref` (default `origin/main`) on the same rules
-  directory and prints the picked layers and rule ids side by side, with a
-  count of rows whose selection changed. It only reads the repositories it is
-  given (`git ls-tree`, `show` and `diff`).
+  directory and prints the picked layers and rule ids side by side, with
+  counts of rows whose selection stayed the same, changed, or could not be
+  computed. A row whose diff or manifests cannot be read is printed as an
+  `ERROR` row and never counted as unchanged. It runs on bash 3.2 and only
+  reads the repositories it is given (`git ls-tree`, `show` and `diff`).
 - **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
   outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code
   unchanged. `action` is one of `opened`, `exists`, `would_open`,
