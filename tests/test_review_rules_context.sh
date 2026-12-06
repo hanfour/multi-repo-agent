@@ -144,11 +144,53 @@ else
   echo "SKIP: no bash older than 4.4 at $old_bash"
 fi
 
-out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \
-  "$BASE_CONTEXT" "$PROJECT" "src/users.controller.ts")
-has "NestJS marker selects NestJS rules" "$out" "[nestjs-base]"
-has "NestJS marker also selects common rules" "$out" "[common-base]"
-lacks "NestJS marker omits Rails rules" "$out" "[rails-base]"
+project_with() {
+  local dir="$TMP/$1"; shift
+  local path
+  while [[ $# -gt 1 ]]; do
+    path="$dir/$1"
+    mkdir -p "$(dirname "$path")"
+    printf '%s\n' "$2" > "$path"
+    shift 2
+  done
+  printf '%s' "$dir"
+}
+nest_dependency='{"dependencies":{"@nestjs/core":"^10.0.0"}}'
+picked_for() {
+  MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append "$BASE_CONTEXT" "$1" "$2"
+}
+
+NEST_APP=$(project_with nest-app package.json "$nest_dependency")
+out=$(picked_for "$NEST_APP" "src/users.controller.ts")
+has "a NestJS project's controller selects NestJS rules" "$out" "[nestjs-base]"
+has "a NestJS project's controller also selects common rules" "$out" "[common-base]"
+lacks "a NestJS project's controller omits Rails rules" "$out" "[rails-base]"
+has "a camelCase service in a single-package NestJS project selects NestJS rules" \
+  "$(picked_for "$NEST_APP" "src/auth/authService.ts")" "[nestjs-base]"
+
+ANGULAR_APP=$(project_with angular-app package.json '{"dependencies":{"@angular/core":"^17.0.0"}}')
+out=$(picked_for "$ANGULAR_APP" "src/app/user.service.ts")
+lacks "a .service.ts file in a project that does not declare NestJS omits NestJS rules" \
+  "$out" "[nestjs-base]"
+has "a .service.ts file in a project that does not declare NestJS keeps common rules" \
+  "$out" "[common-base]"
+
+MONOREPO=$(project_with monorepo \
+  package.json '{"private":true,"devDependencies":{"typescript":"^5.0.0"}}' \
+  pnpm-workspace.yaml $'packages:\n  - apps/*' \
+  apps/api/package.json "$nest_dependency" \
+  apps/api-gateway/package.json '{"dependencies":{"express":"^4.0.0"}}' \
+  apps/frontend/package.json '{"dependencies":{"react":"^18.0.0"}}')
+out=$(picked_for "$MONOREPO" "apps/frontend/src/lib/api/http.ts")
+lacks "a frontend file under an api directory omits NestJS rules when only another package declares NestJS" \
+  "$out" "[nestjs-base]"
+has "a frontend file under an api directory keeps common rules" "$out" "[common-base]"
+has "a camelCase file in the monorepo package that declares NestJS selects NestJS rules" \
+  "$(picked_for "$MONOREPO" "apps/api/src/users/usersService.ts")" "[nestjs-base]"
+lacks "a package whose name extends the NestJS package's name does not inherit it" \
+  "$(picked_for "$MONOREPO" "apps/api-gateway/src/proxy.ts")" "[nestjs-base]"
+lacks "a root file in a monorepo does not inherit a workspace package's NestJS" \
+  "$(picked_for "$MONOREPO" "scripts/release.ts")" "[nestjs-base]"
 
 stack_versions_detect() { printf '%s\n' '- react 18.0.0 (declared)'; }
 out=$(MRA_REVIEW_RULES_DIR="$RULES" review_rules_context_append \

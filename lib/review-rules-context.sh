@@ -1,11 +1,41 @@
 #!/usr/bin/env bash
 # Inject taxonomy rules selected from the files changed in this review.
 
-_review_rules_has_path_segment() {
-  case "/$1/" in
-    */backend/*|*/server/*|*/api/*) return 0 ;;
-    *) return 1 ;;
-  esac
+# Packages stack_versions_detect names, one per line as "<dir>\t<1|0>": the
+# directory relative to the project ("." for the root) and whether it declares
+# NestJS.
+_review_rules_packages() {
+  stack_versions_detect "$1" 2>/dev/null | awk '
+    /^- / {
+      split(substr($0, 3), field, " ")
+      dir = "."; name = field[1]
+      if (field[1] ~ /:$/) { dir = substr(field[1], 1, length(field[1]) - 1); name = field[2] }
+      if (!(dir in nest)) { order[++count] = dir; nest[dir] = 0 }
+      if (name == "@nestjs/core" || name == "@nestjs/common") nest[dir] = 1
+    }
+    END { for (i = 1; i <= count; i++) printf "%s\t%s\n", order[i], nest[order[i]] }
+  '
+}
+
+# A file belongs to the deepest package that contains it, and follows only
+# that package's declaration: in a monorepo, a frontend file under an api/
+# directory is not NestJS code because a sibling package declares NestJS.
+_review_rules_file_declares_nestjs() {
+  local packages="$1" file="$2" dir declares length best_length=-1 best_declares=0
+  while IFS=$'\t' read -r dir declares; do
+    if [[ "$dir" == . ]]; then
+      length=0
+    elif [[ "$file" == "$dir"/* ]]; then
+      length=${#dir}
+    else
+      continue
+    fi
+    if (( length > best_length )); then
+      best_length=$length
+      best_declares=$declares
+    fi
+  done <<< "$packages"
+  [[ "$best_declares" == 1 ]]
 }
 
 review_rules_context_append() {
@@ -23,17 +53,17 @@ review_rules_context_append() {
     return 0
   fi
 
-  # Changed-file suffixes select their matching taxonomy layer. NestJS path
-  # segments additionally require @nestjs/core in stack_versions_detect output.
+  # Changed-file suffixes select their matching taxonomy layer. A .ts file
+  # selects nestjs when the package it belongs to declares NestJS.
+  local -a layer_order=(rails vue react nestjs)
   local -a layer_map=(
     'rails|.rb .rake Gemfile'
     'vue|.vue'
     'react|.tsx .jsx'
-    'nestjs|.controller.ts .service.ts .module.ts .guard.ts .dto.ts'
   )
   local -a selected_layers=()
-  local file row layer patterns pattern matched file_match nest_checked=false has_nestjs=false
-  local stack_versions=""
+  local file row layer patterns pattern matched file_match
+  local packages="" packages_read=false
   local common_only=false
 
   while IFS= read -r file; do
@@ -59,14 +89,12 @@ review_rules_context_append() {
       done
     done
 
-    if [[ "$file" == *.ts && "$matched" == false ]] \
-      && _review_rules_has_path_segment "$file"; then
-      if [[ "$nest_checked" == false ]]; then
-        stack_versions=$(stack_versions_detect "$project_dir") || stack_versions=""
-        nest_checked=true
-        [[ "$stack_versions" == *@nestjs/core* ]] && has_nestjs=true
+    if [[ "$file" == *.ts ]]; then
+      if [[ "$packages_read" == false ]]; then
+        packages=$(_review_rules_packages "$project_dir") || packages=""
+        packages_read=true
       fi
-      if [[ "$has_nestjs" == true ]]; then
+      if _review_rules_file_declares_nestjs "$packages" "$file"; then
         case " ${selected_layers[*]-} " in
           *" nestjs "*) ;;
           *) selected_layers+=(nestjs) ;;
@@ -81,8 +109,7 @@ review_rules_context_append() {
   done <<< "$changed_files"
 
   local -a ordered_layers=()
-  for row in "${layer_map[@]}"; do
-    layer="${row%%|*}"
+  for layer in "${layer_order[@]}"; do
     case " ${selected_layers[*]-} " in
       *" $layer "*) ordered_layers+=("$layer") ;;
     esac

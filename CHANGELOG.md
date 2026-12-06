@@ -86,6 +86,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   baseline run that inherited it can be told apart.
 
 ### Fixed
+- **With `MRA_REVIEW_RULES_DIR` set, a `.ts` file picks the `nestjs` rule layer
+  only when the package it belongs to declares NestJS** (#92). The layer used
+  to follow file-name suffixes (`.controller.ts`, `.service.ts`) and
+  `backend`/`server`/`api` path segments. A NestJS service with camelCase file
+  names outside those directories got only `common`; an Angular `.service.ts`
+  got `nestjs`; and in a monorepo where `apps/api` declares `@nestjs/core`, a
+  frontend file under `apps/frontend/src/lib/api/` got `nestjs` too. A file
+  now belongs to the deepest package `stack_versions_detect` names that
+  contains it (the root in a single-package repo), and picks `nestjs` when that
+  package declares `@nestjs/core` or `@nestjs/common`.
 - **Posting a review reports what reached the PR, and fails when nothing
   did.** All four outcomes used to return 0 and log success. The plain-comment
   fallback ignored gh's result, so a token without write access printed
