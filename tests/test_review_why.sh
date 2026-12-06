@@ -169,6 +169,10 @@ review origin/main...origin/notes --strategy standard
 contains "the review still runs with a failed lookup" "$HEADING" "$(cat "$TMP/prompt.txt" 2>/dev/null)"
 
 # --- the section is bounded --------------------------------------------------
+capped=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+contains "ranges past the limit are listed as not looked up" "Not looked up (more than 0 changed ranges): src/money.js 2-2" "$capped"
+lacks "a range past the limit is not looked up" "### src/money.js" "$capped"
+lacks "a skipped range leaves no stray blank lines" $'\n\n\n' "$capped"
 small=$(MRA_REVIEW_WHY_MAX_BYTES=500 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 contains "a section over the limit says it is truncated" "This section is truncated" "$small"
 body=${small%%$'\n\n(This section is truncated'*}
