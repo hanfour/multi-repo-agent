@@ -229,10 +229,22 @@ why_pr_evidence() {
   elif [[ -n "$stored" ]] && [[ "$(jq -r .status <<<"$pr_res")" != complete ]]; then
     # GitHub cannot be asked whether the snapshot is current; answer from it
     # and say so, rather than replacing it with a capture of nothing. The
-    # snapshot itself is left as it is.
+    # snapshot itself is left as it is. Offline, an account nobody could name
+    # is the one the snapshot was labelled against when it was captured.
+    if [[ -z "$acct" && -n "${MRA_WHY_OFFLINE:-}" ]]; then
+      acct=$(jq -r '.mraAccount // ""' "$stored")
+    fi
     _why_relabel "$acct" < "$stored" > "$tmp/labelled.json"
     jq --arg e "$(jq -r .error <<<"$pr_res")" --arg h "$(_why_sha256 < "$stored")" \
       '.freshness = {status: "unverified", error: $e} | .snapshotSha256 = $h' "$tmp/labelled.json"
+    rm -rf "$tmp"
+    return 0
+  elif [[ -n "${MRA_WHY_OFFLINE:-}" ]]; then
+    # Nothing captured and GitHub not read: say so, and store nothing, since
+    # a capture of nothing would stand in for the PR until it was read again.
+    _why_capture "$slug" "$n" "$tmp/pr-result.json" "$tmp"
+    _why_relabel "$acct" < "$tmp/evidence.json" \
+      | jq '.snapshotSha256 = null | .snapshotStatus = {status: "unavailable", error: "no evidence was captured for this PR"}'
     rm -rf "$tmp"
     return 0
   else

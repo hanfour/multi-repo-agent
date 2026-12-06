@@ -8,7 +8,9 @@
 # discussion could not be read" lead to opposite conclusions.
 #
 # `gh` runs with whatever credentials the caller's environment gives it
-# (GH_TOKEN, or gh's own login), exactly as the review's own reads do.
+# (GH_TOKEN, or gh's own login), exactly as the review's own reads do. With
+# MRA_WHY_OFFLINE set, gh is never run: every read is `unavailable`, so only
+# what the store already holds can answer.
 
 # shellcheck shell=bash
 
@@ -34,9 +36,14 @@ _why_gh_error() {
   printf '%s' "${msg:0:300}"
 }
 
+_WHY_OFFLINE_ERROR="GitHub is not read here; only evidence captured earlier is used"
+
 # _why_gh_object <api-path>: {status: complete, value} or {status: unavailable, error}.
 _why_gh_object() {
   local path="$1" out err rc
+  if [[ -n "${MRA_WHY_OFFLINE:-}" ]]; then
+    jq -cn --arg e "$_WHY_OFFLINE_ERROR" '{status: "unavailable", error: $e}'; return 0
+  fi
   err=$(mktemp)
   # --hostname: only github.com origins are read, so GH_HOST must not send
   # these requests to another host whose answers would be stored as this one.
@@ -56,6 +63,9 @@ _why_gh_object() {
 # the result is `partial`.
 _why_gh_list() {
   local path="$1" sep='?' page=1 dir raw rc headers status="complete" missing="" error=""
+  if [[ -n "${MRA_WHY_OFFLINE:-}" ]]; then
+    jq -cn --arg e "$_WHY_OFFLINE_ERROR" '{status: "unavailable", items: [], pagesRead: 0, error: $e}'; return 0
+  fi
   [[ "$path" == *\?* ]] && sep='&'
   dir=$(mktemp -d)
   while :; do

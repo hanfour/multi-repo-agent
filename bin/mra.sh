@@ -31,7 +31,7 @@ MRA_LIBS=(
   test-audit pkb pkb-cache pkb-query pkb-prompts pkb-source
   eval eval-probe eval-ablation dev-agent dev
   prd prd-issues prd-scaffold
-  why-github why-evidence why why-render
+  why-github why-evidence why why-render review-why
   cmd-workspace cmd-repo cmd-review cmd-prd cmd-launch cmd-knowledge
 )
 

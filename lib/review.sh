@@ -360,6 +360,20 @@ ${pkb_context}"
     fi
   fi
 
+  # --- Why the lines this diff modifies or deletes are the way they are
+  # (MRA_REVIEW_WHY=1, lib/review-why.sh). Carried in pkb_context because every
+  # path (single-pass, debate, personas) reads it. Off, nothing here runs. ---
+  if [[ "${MRA_REVIEW_WHY:-0}" == "1" ]]; then
+    local why_section=""
+    why_section=$(review_why_section "$project" "$project_dir" "$mode" "$range_expr" 2>/dev/null) || why_section=""
+    if [[ -n "$why_section" ]]; then
+      pkb_context="${pkb_context:+$pkb_context
+
+}$why_section"
+      _review_maybe_stderr_log log_info "history of the changed lines loaded (MRA_REVIEW_WHY)" "review"
+    fi
+  fi
+
   # --- PR discussion context: let the review see the PR's existing comments /
   # reviews so it doesn't re-report already-raised issues or fight the author's
   # clarifications. Only on the --pr path; best-effort + gated (MRA_REVIEW_PR_CONTEXT=0
