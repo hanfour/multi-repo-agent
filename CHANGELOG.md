@@ -193,7 +193,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mra now checks each of them before the model is called, with the same
   functions the review uses, and reports `empty_diff`, `project_unresolved`,
   `invalid_range` or `provider_auth_missing` with `retryable: false` and
-  `analysis.status: failed`. These codes come only from those checks, never
+  `analysis.status: failed`; the review JSON in that result carries
+  `incompleteReason: preflight_failed`. These codes come only from those checks, never
   from matching stderr, which also carries the provider's own output. The
   empty-range check reads the review's own changed-file list, and that list
   now ignores external diff helpers and textconv filters. A listing git could
