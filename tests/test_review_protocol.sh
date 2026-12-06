@@ -206,6 +206,57 @@ preflight_code=$(
 [[ "$preflight_code" == '["invalid_range",false]' ]] && pass "an unresolvable range -> invalid_range (retryable=false)" \
   || fail "unresolvable range: $preflight_code"
 
+# A changed-file listing that fails is not an empty diff. The range check
+# passes; then every `git diff --name-only` exits 128, as a partial clone does
+# when the lazy fetch of a tree times out.
+mkdir -p "$TMP/failing-git"
+cat > "$TMP/failing-git/git" <<STUB
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "--name-only" ]]; then
+    echo "fatal: unable to read tree (simulated lazy fetch failure)" >&2
+    exit 128
+  fi
+done
+exec "$(command -v git)" "\$@"
+STUB
+chmod +x "$TMP/failing-git/git"
+rm -f "$TMP/codex-was-called"
+env PATH="$TMP/failing-git:$PATH" HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CLAUDE_RETRY_DELAY=0 MRA_CODEX_MAX_RETRIES=0 \
+  MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-marker" \
+  "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-list-fails.json" \
+  >/dev/null 2>"$TMP/stderr-list-fails" || true
+got=$(jq -c '[.errors[0].code, .errors[0].retryable]' "$TMP/result-list-fails.json" 2>/dev/null || echo missing)
+[[ "$got" != *empty_diff* && "$got" == *",true]" ]] && pass "a failed file listing stays retryable, never empty_diff ($got)" \
+  || fail "a failed file listing: $got"
+[[ ! -e "$TMP/codex-was-called" ]] && pass "a failed file listing never reaches the model" || fail "a failed file listing reached the model"
+
+# The preflight's copy of the API key is removed however the check ends.
+AUTH_TMP="$TMP/auth-tmp"
+mkdir -p "$AUTH_TMP"
+(
+  for lib in colors config project-path args review-diff review-verdict review-provider review-protocol; do
+    # shellcheck source=/dev/null
+    source "$ROOT/lib/$lib.sh"
+  done
+  _review_codex_auth_install() {
+    cp "$TMP/home/.codex/auth.json" "$2"
+    printf '%s\n' "$BASHPID" > "$TMP/auth-check-pid"
+    sleep 30 & wait "$!"
+  }
+  TMPDIR="$AUTH_TMP" HOME="$TMP/home" _review_protocol_preflight "$TMP/work" project "$base...$head" codex >/dev/null 2>&1
+) &
+preflight_job=$!
+for _ in $(seq 100); do [[ -s "$TMP/auth-check-pid" ]] && break; sleep 0.05; done
+[[ -n "$(find "$AUTH_TMP" -name auth.json)" ]] && pass "the auth check holds a key copy while it runs" || fail "the auth check made no key copy"
+auth_pid=$(cat "$TMP/auth-check-pid" 2>/dev/null || true)
+kill -TERM "$auth_pid" 2>/dev/null || true
+wait "$preflight_job" 2>/dev/null || true
+pkill -P "$auth_pid" sleep 2>/dev/null || true
+[[ -z "$(find "$AUTH_TMP" -name auth.json)" ]] && pass "a terminated auth check leaves no key copy" \
+  || fail "a terminated auth check left: $(find "$AUTH_TMP" -name auth.json)"
+find "$AUTH_TMP" -mindepth 1 | grep -q . && fail "a terminated auth check left its directory" || pass "a terminated auth check leaves no directory"
+
 # The classifier itself, for the cases no request can reach end to end.
 classify() {
   local err="$1" valid="$2" rc="$3"

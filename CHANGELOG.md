@@ -178,6 +178,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Both built in place without it, so they could run alongside a ref build or
   each other. A held lock now stops them with `PKB analysis already running`
   (`mra dev` carries on without a PKB, as it did when a build failed).
+- **A review whose changed-file list git could not produce fails instead of
+  reporting nothing to review.** The listing swallowed git errors and came back
+  empty, so a partial clone whose lazy fetch of a tree failed, for example on a
+  network timeout or a full disk, read as "no changes" and the review exited 0
+  without looking at anything. It now exits 1 with `could not list changed
+  files`. `mra eval` reports such a sample as producing no valid review, and
+  `mra test` in its integration and auto modes fails instead of treating the
+  change as low-risk.
 - **`mra integration review` tells a failure no retry can fix from one that a
   retry might.** An empty `base...head`, a project path that does not resolve
   inside the workspace, an invalid range and a missing API key in
@@ -188,7 +196,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `analysis.status: failed`. These codes come only from those checks, never
   from matching stderr, which also carries the provider's own output. The
   empty-range check reads the review's own changed-file list, and that list
-  now ignores external diff helpers and textconv filters. When the review
+  now ignores external diff helpers and textconv filters. A listing git could
+  not produce is not an empty range: the check leaves it to the review, which
+  fails retryably. The check's temporary copy of the API key is removed
+  however the check ends, a signal included. When the review
   command itself fails, `mra integration review` now writes the artifact
   instead of exiting with no result file, its summary says `analysis command
   failed (exit N)`, and a failure that matches no known cause is

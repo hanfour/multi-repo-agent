@@ -78,7 +78,7 @@ eval_review() {
   # Capture the review JSON before it's posted
   # We'll run the review in capture mode by intercepting post_inline_review
   local mra_review_json
-  mra_review_json=$(_eval_run_review "$workspace" "$project" "$pr_number" "$base_ref" "$model" "$strategy")
+  mra_review_json=$(_eval_run_review "$workspace" "$project" "$pr_number" "$base_ref" "$model" "$strategy") || mra_review_json=""
 
   if [[ -z "$mra_review_json" ]] || ! echo "$mra_review_json" | jq . &>/dev/null; then
     log_error "MRA review did not produce valid JSON" "eval"
@@ -208,10 +208,10 @@ _eval_run_review() {
   prompt=$(build_review_prompt \
     "$project" "$project_dir" "$graph_file" "$resolved_base" \
     "$project_type" "$consumers" "$deps" "$has_api_change" \
-    "$output_language" "inline" "range" "${resolved_base}...HEAD")
+    "$output_language" "inline" "range" "${resolved_base}...HEAD") || return 1
 
   local changed_files
-  changed_files=$(review_diff_files "$project_dir" range "${resolved_base}...HEAD")
+  changed_files=$(review_diff_files "$project_dir" range "${resolved_base}...HEAD") || return 1
 
   # PKB context (MRA_EVAL_DISABLE_PKB=1 = the ablation off-arm, issue #27)
   local pkb_ctx=""

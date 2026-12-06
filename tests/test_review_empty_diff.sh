@@ -100,5 +100,26 @@ review_project "$WS" proj --base main >/dev/null 2>&1; nrc=$?
 [[ -e "$MODEL_MARKER" ]] && fail "branch review with no changes still called the model" \
                          || ok "branch review with no changes skips the model"
 
+# --- A changed-file listing that fails is a failed review, not an empty one ---
+git -C "$R" checkout -q feature
+FAILING_GIT="$TMP/failing-git"
+mkdir -p "$FAILING_GIT"
+cat > "$FAILING_GIT/git" <<STUB
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  [[ "\$arg" == "--name-only" ]] && { echo "fatal: simulated" >&2; exit 128; }
+done
+exec "$(command -v git)" "\$@"
+STUB
+chmod +x "$FAILING_GIT/git"
+rm -f "$MODEL_MARKER"
+out=$(PATH="$FAILING_GIT:$PATH" review_project "$WS" proj --base main 2>&1); frc=$?
+[[ $frc -ne 0 ]] && ok "a failed file listing fails the review (rc=$frc)" || fail "a failed file listing exited 0: $out"
+[[ -e "$MODEL_MARKER" ]] && fail "a failed file listing still called the model" || ok "a failed file listing skips the model"
+[[ "$out" == *"could not list"* ]] && ok "the error says the listing failed" || fail "error: $out"
+[[ "$out" == *"nothing to review"* ]] && fail "a failed listing was reported as nothing to review" || ok "a failed listing is not called empty"
+PATH="$FAILING_GIT:$PATH" review_diff_files "$R" range "main...HEAD" >/dev/null 2>&1 \
+  && fail "review_diff_files hides a git failure" || ok "review_diff_files reports a git failure"
+
 echo "---"; echo "Passed: $pass"; echo "Failed: $errors"
 exit $((errors > 0 ? 1 : 0))

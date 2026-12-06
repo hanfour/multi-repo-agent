@@ -118,7 +118,9 @@ run_cross_repo_tests() {
   project_type=$(jq -r --arg p "$project" '.projects[$p].type // "unknown"' "$graph_file")
 
   local change_level
-  change_level=$(is_api_change "$project_dir" "$project_type" range "$(get_default_branch "$project_dir")...HEAD")
+  change_level=$(is_api_change "$project_dir" "$project_type" range "$(get_default_branch "$project_dir")...HEAD") || {
+    log_error "could not list changed files in $project" "integration-test"; return 1
+  }
   local level="${change_level%%|*}"
   local reasons="${change_level#*|}"
 

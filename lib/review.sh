@@ -239,7 +239,9 @@ review_project() {
 
   # --- Auto-select strategy based on diff size ---
   local changed_files_for_strategy
-  changed_files_for_strategy=$(review_diff_files "$project_dir" "$mode" "$range_expr")
+  changed_files_for_strategy=$(review_diff_files "$project_dir" "$mode" "$range_expr") || {
+    log_error "review: could not list changed files in '${range_expr:-the working tree}'" "review"; return 1
+  }
   local changed_count
   changed_count=$(printf '%s\n' "$changed_files_for_strategy" | { grep -c '[^[:space:]]' 2>/dev/null || true; } | tr -d '[:space:]')
   [[ -z "$changed_count" ]] && changed_count=0
@@ -441,7 +443,9 @@ $MRA_REVIEW_PR_DISCUSSION"
     local persona_diff persona_changed
     persona_diff=$(review_diff_text "$project_dir" "$mode" "$range_expr")
     [[ -z "$persona_diff" ]] && persona_diff="(diff unavailable)"
-    persona_changed=$(review_diff_files "$project_dir" "$mode" "$range_expr")
+    persona_changed=$(review_diff_files "$project_dir" "$mode" "$range_expr") || {
+      log_error "review: could not list changed files in '${range_expr:-the working tree}'" "review"; return 1
+    }
     local persona_lang=""
     [[ -n "$output_language" ]] && persona_lang="Use ${output_language} for all output."
     local persona_focused="$claude_focused_dirs_str"
@@ -520,7 +524,9 @@ $MRA_REVIEW_PR_DISCUSSION"
       "$project" "$project_dir" "$graph_file" "$base_ref" \
       "$project_type" "$consumers" "$deps" "$has_api_change" \
       "$output_language" "$model" "$claude_add_dirs_str" "$claude_focused_dirs_str" \
-      "$pkb_context" "$mode" "$range_expr" "$review_provider")
+      "$pkb_context" "$mode" "$range_expr" "$review_provider") || {
+      log_error "review: debate review failed before producing a result" "review"; return 1
+    }
     review_json=$(_review_enforce_adjudication "$review_json" "${MRA_REVIEW_REBUTTED_LOCS:-}")
     review_json=$(_review_enforce_premises "$review_json" "$project_dir")
     review_json=$(review_reconcile "$review_json")
@@ -551,7 +557,9 @@ $MRA_REVIEW_PR_DISCUSSION"
   prompt=$(build_review_prompt \
     "$project" "$project_dir" "$graph_file" "$base_ref" \
     "$project_type" "$consumers" "$deps" "$has_api_change" \
-    "$output_language" "$output_mode" "$mode" "$range_expr")
+    "$output_language" "$output_mode" "$mode" "$range_expr") || {
+    log_error "review: could not build the review prompt" "review"; return 1
+  }
   prompt=$(_review_prompt_with_pr_discussion "$prompt")
 
   # Inject PKB context into prompt if available

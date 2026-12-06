@@ -134,7 +134,7 @@ _review_protocol_failure() {
 # makes, asked here so that a failure no retry can change is named by mra and
 # not guessed from stderr, which carries the provider's output too.
 _review_protocol_preflight() {
-  local workspace="$1" project="$2" range="$3" provider="$4" project_dir auth_dir auth_rc=0
+  local workspace="$1" project="$2" range="$3" provider="$4" project_dir changed
   if ! project_dir=$(resolve_project_dir "$workspace" "$project"); then
     jq -cn --arg p "$project" '{category:"request",code:"project_unresolved",retryable:false,
       message:("checkout does not resolve to project " + $p + " inside its workspace")}'
@@ -144,20 +144,30 @@ _review_protocol_preflight() {
     jq -cn --arg r "$range" '{category:"request",code:"invalid_range",retryable:false,message:("range does not resolve: " + $r)}'
     return
   fi
-  if [[ -z "$(review_diff_files "$project_dir" range "$range")" ]]; then
+  # A listing git could not produce decides nothing; the review reports it.
+  changed=$(review_diff_files "$project_dir" range "$range") || return 0
+  if [[ -z "$changed" ]]; then
     jq -cn --arg r "$range" '{category:"request",code:"empty_diff",retryable:false,message:("no changes in " + $r + "; nothing to review")}'
     return
   fi
-  if [[ "$provider" == "codex" ]]; then
-    auth_dir=$(mktemp -d "${TMPDIR:-/tmp}/mra-auth-check.XXXXXX") || return 0
-    _review_codex_auth_install "${HOME:-}" "$auth_dir/auth.json" || auth_rc=$?
-    rm -rf "$auth_dir"
-    if [[ "$auth_rc" -ne 0 ]]; then
-      jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
-        message:"codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY"}'
-    fi
+  if [[ "$provider" == "codex" ]] && ! _review_protocol_codex_auth_ready; then
+    jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
+      message:"codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY"}'
   fi
 }
+
+# The review's own auth install, into a directory that is removed however the
+# check ends: it holds a copy of the API key. A subshell keeps the traps local.
+# A check that cannot run (no temporary directory) does not refuse the request.
+_review_protocol_codex_auth_ready() (
+  local auth_dir
+  auth_dir=$(mktemp -d "${TMPDIR:-/tmp}/mra-auth-check.XXXXXX") || exit 0
+  trap 'rm -rf "$auth_dir"' EXIT
+  trap 'rm -rf "$auth_dir"; exit 130' INT
+  trap 'rm -rf "$auth_dir"; exit 143' TERM
+  trap 'rm -rf "$auth_dir"; exit 129' HUP
+  _review_codex_auth_install "${HOME:-}" "$auth_dir/auth.json"
+)
 
 review_protocol_review() {
   local request_file="$1" result_file="$2" events_file="${3:-}"
