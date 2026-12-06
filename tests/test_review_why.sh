@@ -73,7 +73,14 @@ git -C "$SEED" add -A; WB=$(commit 2026-01-06T10:00:00Z "Indent fmt")
 git -C "$SEED" checkout -q -b wsmod
 printf 'a\n  B\nc\n' > "$SEED/src/fmt.js"
 git -C "$SEED" commit -qam "change fmt"
-git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod
+SP_PATH='src/with space.js'; QP_PATH='src/say "hi" now.js'
+branch spbase
+printf 'a\nb\nc\n' > "$SEED/$SP_PATH"; printf 'a\nb\nc\n' > "$SEED/$QP_PATH"
+git -C "$SEED" add -A; SP=$(commit 2026-01-07T10:00:00Z "Add files with spaces and quotes")
+git -C "$SEED" checkout -q -b spmod
+printf 'a\nB\nc\n' > "$SEED/$SP_PATH"; printf 'a\nB\nc\n' > "$SEED/$QP_PATH"
+git -C "$SEED" commit -qam "change them"
+git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod spbase spmod
 git clone -q "$ORIGIN" "$P"
 git -C "$P" remote set-url origin git@github.com:acme/widget.git
 git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
@@ -102,6 +109,7 @@ fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: Server Error (HTTP 502)'
 fx "$(list_path "$API/commits/$ODD/pulls")" '[]'
 fx "$(list_path "$API/commits/$WA/pulls")" '[]'
 fx "$(list_path "$API/commits/$WB/pulls")" '[]'
+fx "$(list_path "$API/commits/$SP/pulls")" '[]'
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -213,6 +221,22 @@ contains "an answer about other lines is reported as failed" \
   "history lookup failed: the answer is about src/other.js lines 1-3, not the lines asked" "$mismatch"
 lacks "an answer about other lines is not shown" "src/other.js lines 1-3:" "${mismatch/the answer is about src\/other.js lines 1-3, not/}"
 
+# --- file headers git decorates or quotes -------------------------------------
+sp=$(review_why_section "$PROJECT" "$P" range origin/spbase...origin/spmod)
+contains "a path with a space is looked up" "### src/with space.js lines 2-2"$'\n'"- commit ${SP:0:7} (lines 2): no PR" "$sp"
+contains "a quoted path is looked up" "### src/say \"hi\" now.js lines 2-2"$'\n'"- commit ${SP:0:7} (lines 2): no PR" "$sp"
+odd_header=$(git() {
+    if [[ " $* " == *" diff "* ]]; then
+      printf 'diff --git "a/caf\\303\\251.js" "b/caf\\303\\251.js"\n--- "a/caf\\303\\251.js"\n+++ "b/caf\\303\\251.js"\n@@ -2 +2 @@\n-b\n+B\n'
+      printf 'diff --git a/src/money.js b/src/money.js\n--- a/src/money.js\n+++ b/src/money.js\n@@ -2 +2 @@\n-x\n+y\n'
+    else command git "$@"; fi; }
+  review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+contains "a header that cannot be read is named with its reason" \
+  'history unavailable for "a/caf\303\251.js": ' "$odd_header"
+contains "the other files of the diff are still looked up" "### src/money.js lines 2-2" "$odd_header"
+bad=$(review_why_section "$PROJECT" "$P" range origin/main...origin/no-such-branch)
+contains "a diff that cannot be read is named, not dropped" "history unavailable for the diff: " "$bad"
+
 # --- the attribution method is named -----------------------------------------
 ws=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/wsmod)
 contains "a commit found only ignoring whitespace says so" "commit ${WA:0:7} (lines 2, ignoring whitespace): no PR" "$ws"
@@ -283,7 +307,7 @@ protocol
 lacks "integration, off: no section" "$HEADING" "$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)"
 
 if [[ -n "${MRA_TEST_SHOW_SECTION:-}" ]]; then
-  printf '%s\n' "$section"; printf '%s\n' "$notes"; printf '%s\n' "$small"
+  printf '%s\n' "$section"; printf '%s\n' "$notes"; printf '%s\n' "$small"; printf "%s\n" "$odd_header" "$bad" "$sp"
   sed -n "/^$HEADING/,/^## Changed Files/p" "$TMP/uncaptured-prompt.txt"
 fi
 echo "---"; echo "Passed: $passes"; echo "Failed: $errors"

@@ -23,33 +23,58 @@ _REVIEW_WHY_QUOTE_CHARS=400
 # modifies or deletes. -U0 makes a hunk header's old count exactly its removed
 # lines, so a header with count 0 is an added-only hunk. A file header is read
 # only between `diff --git` and the first hunk: inside a hunk a removed line
-# starting with "-- " prints as "--- ". Generated files the review does not
-# quote are not looked up either.
+# starting with "-- " prints as "--- ". git ends a header naming a path with a
+# space in a TAB; a path that itself holds a TAB is always C-quoted, so one
+# trailing TAB is git's and is dropped. Generated files the review does not
+# quote are not looked up either. What cannot be read is a {label, status:
+# "unreadable", error} line instead, so the section can name it.
 _review_why_ranges() {
-  local project_dir="$1" mode="$2" arg="${3:-}" glob
+  local project_dir="$1" mode="$2" arg="${3:-}" glob diff err
   local -a range=("$arg") exclude=()
   [[ "$mode" == working ]] && range=(HEAD)
   while IFS= read -r glob; do
     [[ -n "$glob" ]] && exclude+=(":(exclude,glob)$glob")
   done < <(_review_generated_globs)
-  git -C "$project_dir" -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv \
-      -U0 -M --src-prefix=a/ --dst-prefix=b/ "${range[@]}" -- "${exclude[@]}" \
-    | awk '
-        /^diff --git / { header = 1; path = ""; next }
-        header && /^--- / { path = substr($0, 5); next }
-        /^@@ / {
-          header = 0
-          if (path == "" || path == "/dev/null") next
-          old = substr($2, 2); n = split(old, o, ",")
-          count = (n == 1) ? 1 : o[2]
-          if (count > 0) printf "%s\t%d\t%d\n", path, o[1], o[1] + count - 1
-        }' \
-    | jq -Rc 'split("\t") | (.[0] | if startswith("\"") and endswith("\"") and length > 1
-          then .[1:-1] | gsub("\\\\(?<c>[\"\\\\tn])";
-                              if .c == "t" then "\t" elif .c == "n" then "\n" else .c end)
-          else . end | ltrimstr("a/")) as $p
-        | {path: $p, start: (.[1] | tonumber), end: (.[2] | tonumber)}'
+  diff=$(mktemp) || return 1
+  err=$(mktemp) || { rm -f "$diff"; return 1; }
+  if ! git -C "$project_dir" -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv \
+      -U0 -M --src-prefix=a/ --dst-prefix=b/ "${range[@]}" -- "${exclude[@]}" > "$diff" 2> "$err"; then
+    jq -cn --arg e "$(grep -v '^[[:space:]]*$' "$err" | head -1 | cut -c1-300)" \
+      '{label: "the diff", status: "unreadable", error: (if $e == "" then "git diff failed" else $e end)}'
+    rm -f "$diff" "$err"; return 0
+  fi
+  awk '
+      /^diff --git / { header = 1; path = ""; next }
+      header && /^--- / { path = substr($0, 5); sub(/\t$/, "", path); next }
+      /^@@ / {
+        header = 0
+        if (path == "" || path == "/dev/null") next
+        old = substr($2, 2); n = split(old, o, ",")
+        count = (n == 1) ? 1 : o[2]
+        if (count > 0) printf "%s\t%d\t%d\n", path, o[1], o[1] + count - 1
+      }' "$diff" \
+    | jq -Rc "$_REVIEW_WHY_UNQUOTE_JQ"'
+        split("\t") as $f
+        | try ({path: ($f[0] | git_unquote | ltrimstr("a/")), start: ($f[1] | tonumber), end: ($f[2] | tonumber)})
+          catch {label: $f[0], status: "unreadable", error: "the file header could not be read (\(.))"}'
+  rm -f "$diff" "$err"
 }
+
+# git_unquote: a path as git C-quotes it (core.quotePath=false), decoded. A
+# byte escape above 0x7f (part of a multi-byte name) is an error, not a guess.
+_REVIEW_WHY_UNQUOTE_JQ='
+def git_unquote:
+  if startswith("\"") and endswith("\"") and length > 1 then
+    .[1:-1] | gsub("\\\\(?<c>[0-7]{3}|.)";
+      .c as $c
+      | {"a": "\u0007", "b": "\b", "t": "\t", "n": "\n", "v": "\u000b", "f": "\f", "r": "\r",
+         "\"": "\"", "\\": "\\"}[$c]
+        // (if ($c | test("^[0-7]{3}$")) then
+              ($c | explode | map(. - 48) | .[0] * 64 + .[1] * 8 + .[2]) as $b
+              | if $b < 128 then [$b] | implode else error("byte escape \\\($c) in a quoted path") end
+            else error("unknown escape \\\($c) in a quoted path") end))
+  else . end;
+'
 
 # _review_why_lookups <project> <project-dir> <base-sha> <ranges-file> <max>:
 # one JSON object per range: {path, start, end, status: "answered", answer}
@@ -60,6 +85,9 @@ _review_why_lookups() {
   err=$(mktemp) || return 1
   out=$(mktemp) || { rm -f "$err"; return 1; }
   while IFS= read -r r; do
+    if jq -e 'has("status")' <<<"$r" >/dev/null; then
+      printf '%s\n' "$r"; continue
+    fi
     n=$((n + 1))
     if (( n > max )); then
       jq -c '. + {status: "skipped"}' <<<"$r"; continue
@@ -145,6 +173,7 @@ def answered:
 (.[] | select(.status != "skipped") | "",
   if .status == "answered" then answered
   elif .status == "failed" then "### \(.path) lines \(.start)-\(.end)", "- history lookup failed: \(.error)"
+  elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
   else empty end),
 ([.[] | select(.status == "skipped") | "\(.path) \(.start)-\(.end)"]
  | if length > 0 then "", "Not looked up (more than \($maxr) changed ranges): \(join(", "))" else empty end)
@@ -186,7 +215,7 @@ review_why_section() {
     _review_why_lookups "$project" "$dir" "$base" "$tmp/ranges.jsonl" "$max_ranges" > "$tmp/results.jsonl" || true
   else
     base="unknown"
-    jq -c '. + {status: "failed", error: "the commit the diff starts from could not be determined"}' \
+    jq -c 'if has("status") then . else . + {status: "failed", error: "the commit the diff starts from could not be determined"} end' \
       "$tmp/ranges.jsonl" > "$tmp/results.jsonl"
   fi
   jq -rs --arg base "$base" --argjson offline "$offline" --argjson maxq "$max_quotes" \
