@@ -58,7 +58,14 @@ git -C "$SEED" add -A; git -C "$SEED" commit -qm "add only"
 branch notes
 printf 'export const notes = 2;\n' > "$SEED/src/notes.js"
 git -C "$SEED" commit -qam "change notes"
-git -C "$SEED" push -q origin modify addonly notes
+ODD_PATH=$'src/money.js\nextra.js'
+branch oddbase
+printf 'one\ntwo\nthree\n' > "$SEED/$ODD_PATH"
+git -C "$SEED" add -A; ODD=$(commit 2026-01-04T10:00:00Z "Add a file whose name has a newline")
+git -C "$SEED" checkout -q -b oddmod
+printf 'one\nTWO\nthree\n' > "$SEED/$ODD_PATH"
+git -C "$SEED" commit -qam "change the odd file"
+git -C "$SEED" push -q origin modify addonly notes oddbase oddmod
 git clone -q "$ORIGIN" "$P"
 git -C "$P" remote set-url origin git@github.com:acme/widget.git
 git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
@@ -84,6 +91,7 @@ fx "$(list_path "$API/pulls/1/reviews")" "$(jq -cn --argjson u "$(user mra-bot)"
 fx "$(list_path "$API/pulls/1/comments")" "[$(comment 31 mra-bot User '**[HIGH]** rounding loses precision' src/money.js),$(comment 32 carol User 'Half up matches the bank statements.' src/money.js)]"
 fx user "$(user mra-bot)"
 fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: Server Error (HTTP 502)'
+fx "$(list_path "$API/commits/$ODD/pulls")" '[]'
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -124,6 +132,23 @@ lacks "off: no history section" "$HEADING" "$off_prompt"
 check "off: GitHub is not read" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
 MRA_REVIEW_WHY=0 review origin/main...origin/modify --strategy standard
 check "MRA_REVIEW_WHY=0 leaves the prompt byte-identical" "$off_prompt" "$(cat "$TMP/prompt.txt")"
+main_ref=$(git -C "$MRA_DIR" rev-parse --verify --quiet main || git -C "$MRA_DIR" rev-parse --verify --quiet origin/main) || main_ref=""
+if [[ -n "$main_ref" ]] && main_base=$(git -C "$MRA_DIR" merge-base HEAD "$main_ref"); then
+  mkdir -p "$TMP/main-mra"
+  git -C "$MRA_DIR" archive "$main_base" | tar -x -C "$TMP/main-mra"
+  MAIN_MRA="$TMP/main-mra" OUT="$TMP/main-prompt.txt" STUB_JSON="$STUB_JSON" WS="$WS" PROJECT="$PROJECT" \
+    bash -c '
+    eval "$(sed -n "/^MRA_LIBS=(/,/^)/p" "$MAIN_MRA/bin/mra.sh")"
+    for lib in "${MRA_LIBS[@]}"; do source "$MAIN_MRA/lib/${lib}.sh"; done
+    review_call_model() { printf "%s" "$3" > "$OUT"; printf "%s" "$STUB_JSON"; }
+    _review_singlepass_body() { printf "%s" "$STUB_JSON"; }
+    _review_pkb_auto_update() { :; }
+    review_project "$WS" "$PROJECT" --range origin/main...origin/modify --strategy standard >/dev/null
+    wait' 2>/dev/null
+  check "off: the prompt is byte-identical to the one main builds" "$(cat "$TMP/main-prompt.txt" 2>/dev/null)" "$off_prompt"
+else
+  echo "SKIP: off-equals-main (no main or origin/main ref in $MRA_DIR)"
+fi
 
 # --- on: a modified line -------------------------------------------------------
 export MRA_REVIEW_WHY=1
@@ -163,10 +188,20 @@ check "added-only: the prompt is the same as with the feature off" "$(cat "$TMP/
 notes=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
 contains "a failed PR lookup is named" "its PRs could not be looked up: gh: Server Error (HTTP 502)" "$notes"
 contains "the commit is still named" "commit ${C2:0:7} (lines 1)" "$notes"
-hard=$(why_run() { echo "why: something broke" >&2; return 1; }; review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+hard=$(why_lookup() { echo "why: something broke" >&2; return 1; }; review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 contains "a lookup that fails outright is reported" "- history lookup failed: why: something broke" "$hard"
 review origin/main...origin/notes --strategy standard
 contains "the review still runs with a failed lookup" "$HEADING" "$(cat "$TMP/prompt.txt" 2>/dev/null)"
+
+# --- a path is passed as a path, never re-split ------------------------------
+odd=$(review_why_section "$PROJECT" "$P" range origin/oddbase...origin/oddmod)
+contains "a path with a newline is looked up as that path" "commit ${ODD:0:7} (lines 2): no PR" "$odd"
+lacks "a path with a newline never answers for another file" "PR #1" "$odd"
+mismatch=$(why_lookup() { jq -cn '{path: "src/other.js", range: {start: 1, end: 3}, candidates: [], evidence: []}'; }
+           review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+contains "an answer about other lines is reported as failed" \
+  "history lookup failed: the answer is about src/other.js lines 1-3, not the lines asked" "$mismatch"
+lacks "an answer about other lines is not shown" "src/other.js lines 1-3:" "${mismatch/the answer is about src\/other.js lines 1-3, not/}"
 
 # --- the section is bounded --------------------------------------------------
 capped=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)

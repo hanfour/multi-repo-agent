@@ -64,10 +64,15 @@ _review_why_lookups() {
     if (( n > max )); then
       jq -c '. + {status: "skipped"}' <<<"$r"; continue
     fi
-    path=$(jq -r .path <<<"$r"); start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
-    if why_run "$project" "$dir" "$path:$start-$end" "$base" "" true > "$out" 2> "$err" \
+    path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
+    if why_lookup "$project" "$dir" "$path" "$start" "$end" "$base" "" true > "$out" 2> "$err" \
        && jq -e 'type == "object"' "$out" >/dev/null 2>&1; then
-      jq -c --argjson r "$r" '$r + {status: "answered", answer: .}' "$out"
+      jq -c --argjson r "$r" '
+        if .path == $r.path and .range.start == $r.start and .range.end == $r.end
+        then $r + {status: "answered", answer: .}
+        else $r + {status: "failed",
+                   error: "the answer is about \(.path) lines \(.range.start)-\(.range.end), not the lines asked; it is not shown"}
+        end' "$out"
     else
       jq -cn --argjson r "$r" --arg e "$(sed $'s/\x1b\\[[0-9;]*m//g' "$err" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)" \
         '$r + {status: "failed", error: (if $e == "" then "mra why gave no answer" else $e end)}'

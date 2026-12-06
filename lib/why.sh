@@ -224,17 +224,12 @@ _why_mra_account() {
   fi
 }
 
-# _why_parse_target <target>: "<path>\t<start>\t<end>" (start/end may be empty).
-_why_parse_target() {
-  local target="$1" path="$1" start="" end=""
-  if [[ "$target" =~ ^(.+):([0-9]+)(-([0-9]+))?$ ]]; then
-    path=${BASH_REMATCH[1]}; start=${BASH_REMATCH[2]}; end=${BASH_REMATCH[4]:-$start}
-  fi
-  case "/$path/" in
-    //|*/../*|*/./*) log_error "invalid path: $path" "why"; return 1 ;;
+# _why_check_path <path>: fails unless <path> is relative and plain.
+_why_check_path() {
+  case "/$1/" in
+    //|*/../*|*/./*) log_error "invalid path: $1" "why"; return 1 ;;
   esac
-  [[ "$path" != /* && "$path" != -* ]] || { log_error "path must be relative to the repository: $path" "why"; return 1; }
-  printf '%s\t%s\t%s\n' "$path" "$start" "$end"
+  [[ "$1" != /* && "$1" != -* ]] || { log_error "path must be relative to the repository: $1" "why"; return 1; }
 }
 
 # Per PR: its relation to each candidate commit, the sources and their status,
@@ -303,12 +298,25 @@ def quotes($paths):
        quotes: quotes($paths)}]
 }'
 
-# why_run <project> <project-dir> <target> <ref> <as-account> <json:true|false>
+# why_run <project> <project-dir> <target> <ref> <as-account> <json:true|false>:
+# the CLI's entry. <target> is <path>[:<start>[-<end>]]; a path that itself
+# ends in :<digits> needs the range given.
 why_run() {
-  local project="$1" dir="$2" target="$3" ref_arg="$4" acct_arg="$5" json="$6"
-  local parsed path start end resolved ref ref_source sha nlines slug class
-  parsed=$(_why_parse_target "$target") || return 1
-  IFS=$'\t' read -r path start end <<<"$parsed"
+  local path="$3" start="" end=""
+  if [[ "$3" =~ ^(.+):([0-9]+)(-([0-9]+))?$ ]]; then
+    path=${BASH_REMATCH[1]}; start=${BASH_REMATCH[2]}; end=${BASH_REMATCH[4]:-${BASH_REMATCH[2]}}
+  fi
+  why_lookup "$1" "$2" "$path" "$start" "$end" "$4" "$5" "$6"
+}
+
+# why_lookup <project> <project-dir> <path> <start> <end> <ref> <as-account>
+# <json:true|false>: the answer for those lines; empty <start> and <end> mean
+# the whole file. The path is used exactly as given, whatever it contains.
+why_lookup() {
+  local project="$1" dir="$2" path="$3" start="$4" end="$5" ref_arg="$6" acct_arg="$7" json="$8"
+  local resolved ref ref_source sha nlines slug class
+  _why_check_path "$path" || return 1
+  [[ "$start$end" =~ ^[0-9]*$ ]] || { log_error "invalid line range: $start-$end" "why"; return 1; }
   resolved=$(_why_resolve_ref "$dir" "$ref_arg") || return 1
   IFS=$'\t' read -r ref ref_source sha <<<"$resolved"
   if [[ "$(git -C "$dir" cat-file -t "$sha:$path" 2>/dev/null)" != blob ]]; then
