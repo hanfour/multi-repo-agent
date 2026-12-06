@@ -497,7 +497,7 @@ else
 fi
 has "REVIEW_FAILED(9203)訊息指出 .err 檔路徑" "$err_inc_text" "$ERR_9203"
 
-# --- status=COMMENT 不等於沒跑完：發現全被機器檢查撤回的 review 跑完了，
+# --- status=COMMENT 不等於沒跑完：outcome=complete 的 COMMENT review 跑完了，
 # 只是零發現，要計入彙總(這裡是 1 筆漏抓)，不能算成 incomplete。
 WD_DIR="$TMP/bench-withdrawn"
 mkdir -p "$WD_DIR" "$TMP/bin-withdrawn"
@@ -510,13 +510,13 @@ cat > "$WD_DIR/candidates.json" <<'J'
 J
 cat > "$TMP/bin-withdrawn/mra" <<'SHIM'
 #!/usr/bin/env bash
-printf '%s' '{"status":"COMMENT","summary":"1 finding withdrawn by machine checks (refute: 1), so the verdict is COMMENT instead of CHANGES_REQUESTED.\n\nx","comments":[],"outcome":"complete","withdrawn":[{"path":"app/a.rb","line":10,"severity":"HIGH","stage":"refute"}]}'
+printf '%s' '{"status":"COMMENT","summary":"nothing to report","comments":[],"outcome":"complete"}'
 SHIM
 chmod +x "$TMP/bin-withdrawn/mra"
 PATH="$TMP/bin-withdrawn:$PATH" MRA_BENCHMARK_DIR="$WD_DIR" \
   MRA_BACKTEST_MIN_COVERAGE=0 bash "$S" --label withdrawn-test >/dev/null 2>&1
-eq "全部撤回的 COMMENT review 計入彙總" "1" "$(jq -r '.prs' "$WD_DIR/runs/withdrawn-test/summary.json")"
-eq "全部撤回的 COMMENT review 不算 incomplete" "0" "$(jq -r '.incomplete_count' "$WD_DIR/runs/withdrawn-test/summary.json")"
+eq "跑完的 COMMENT review 計入彙總" "1" "$(jq -r '.prs' "$WD_DIR/runs/withdrawn-test/summary.json")"
+eq "跑完的 COMMENT review 不算 incomplete" "0" "$(jq -r '.incomplete_count' "$WD_DIR/runs/withdrawn-test/summary.json")"
 
 # --- 續跑時 incomplete 的 PR 真的會被重跑，不會被 -s 卡住而永遠跳過 --------
 cat > "$TMP/bin-incomplete/mra" <<'SHIM'

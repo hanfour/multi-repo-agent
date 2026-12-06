@@ -483,6 +483,9 @@ $MRA_REVIEW_PR_DISCUSSION"
     review_json=$(_review_enforce_adjudication "$review_json" "${MRA_REVIEW_REBUTTED_LOCS:-}")
     review_json=$(_review_enforce_premises "$review_json" "$project_dir")
     review_json=$(review_reconcile "$review_json")
+    # The verdict file, like the debate and single-pass paths: without it a
+    # caller that set MRA_REVIEW_RESULT_FILE read an empty file as incomplete.
+    _review_emit_verdict "$review_json" "$project_dir"
 
     # 回測旗標：只吐出 review_json 原樣本身，跳過人看格式渲染、通知與 PKB
     # 自動更新。回測要跑幾十個 PR，渲染是多餘的；notify 會對每個 PR 送一次

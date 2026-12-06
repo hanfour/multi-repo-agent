@@ -126,6 +126,10 @@ rc=$?
 eq "合法 JSON：退出碼 0" "0" "$rc"
 out_c1="$(cat "$TMP/c1.out")"
 eq "合法 JSON：stdout 原樣等於 synthesize 的輸出(沒有被改寫)" "$EMITTED_JSON" "$out_c1"
+
+# personas 也跟 debate／single-pass 一樣寫 verdict 檔。
+MRA_REVIEW_RESULT_FILE="$TMP/c1-verdict.json" call_review "$TMP/c1v.out" "$TMP/c1v.err" --base main
+eq "合法 JSON：verdict 檔寫的是同一份 review" "$EMITTED_JSON" "$(cat "$TMP/c1-verdict.json" 2>/dev/null)"
 err_c1="$(cat "$TMP/c1.err")"
 not_contains "合法 JSON：stderr 不該出現「沒有產生合法的 review JSON」診斷" "$err_c1" "沒有產生合法的 review JSON"
 

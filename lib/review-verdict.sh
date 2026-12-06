@@ -147,14 +147,12 @@ review_withdraw_comments() {
 }
 
 # review_reconcile <review-json>: the one step between the machine stages and
-# every consumer of the verdict. It stamps `outcome`, and when the stages
-# withdrew every finding of a CHANGES_REQUESTED review it lowers the status to
-# COMMENT and says so in the summary's first line. Without this, GitHub got
-# REQUEST_CHANGES with no finding and a summary describing the withdrawn one.
-# COMMENT, not APPROVED: a CHANGES_REQUESTED review may keep its blocker in
-# the summary prose (see _review_effective_status). A CHANGES_REQUESTED with
-# no findings and nothing withdrawn is left blocking for the same reason.
-# Unparseable input is returned untouched.
+# every consumer of the verdict. It stamps `outcome` and, when the stages
+# withdrew findings, opens the summary with one line naming each one and the
+# stage that withdrew it. It never changes the status: mra cannot tell whether
+# a CHANGES_REQUESTED rested only on the findings it listed, since the blocker
+# may be in the summary prose or in a dual-provider blocker ledger. Run it once
+# per review, after the last stage. Unparseable input is returned untouched.
 review_reconcile() {
   local review_json="$1"
   printf '%s' "$review_json" | jq -e 'type == "object"' >/dev/null 2>&1 || { printf '%s' "$review_json"; return 0; }
@@ -162,11 +160,9 @@ review_reconcile() {
     (if review_is_incomplete then "incomplete" else "complete" end) as $outcome
     | (if (.withdrawn | type) == "array" then .withdrawn else [] end) as $gone
     | .outcome = $outcome
-    | if $outcome == "complete" and .status == "CHANGES_REQUESTED"
-         and ((.comments // []) | length) == 0 and ($gone | length) > 0
-      then .status = "COMMENT"
-        | .summary = ("\($gone | length) finding\(if ($gone | length) == 1 then "" else "s" end) withdrawn by machine checks ("
-            + ($gone | group_by(.stage) | map("\(.[0].stage): \(length)") | join(", "))
-            + "), so the verdict is COMMENT instead of CHANGES_REQUESTED.\n\n" + (.summary // ""))
+    | if ($gone | length) > 0
+      then .summary = ("\($gone | length) finding\(if ($gone | length) == 1 then "" else "s" end) withdrawn by machine checks: "
+          + ($gone | map("\(.path):\(.line) \(.severity) (\(.stage))") | join(", "))
+          + ".\n\n" + (.summary // ""))
       else . end'
 }

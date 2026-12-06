@@ -447,12 +447,14 @@ Rules for line numbers:
 - Use line numbers from the NEW (right-side) version of the diff.
 - Lines MUST be within a diff hunk. If the issue is on a deleted line, use the nearest remaining line in the same hunk."
 
-  local _ad_arr=()
+  local _ad_arr=() out rc=0
   expand_add_dir_string _ad_arr "$claude_add_dirs"
-  _review_without_github_credentials claude_invoke debate -p "$prompt" \
+  out=$(_review_without_github_credentials claude_invoke debate -p "$prompt" \
     "${_ad_arr[@]}" \
     --model "$model" \
     --max-turns "$max_turns" \
     --disallowedTools "$MRA_CLAUDE_DISALLOWED_TOOLS" \
-    --setting-sources "project"
+    --setting-sources "project") || rc=$?
+  review_from_model "$out"
+  return "$rc"
 }

@@ -45,10 +45,10 @@ _render_review_json() {
       # review is lost. Ask a fast model to re-emit corrected JSON before
       # giving up.
       local repaired
-      repaired=$(extract_json "$(_repair_review_json "$review_json" "$project_dir")")
+      repaired=$(review_from_model "$(_repair_review_json "$review_json" "$project_dir")")
       if [[ -n "$repaired" ]] && echo "$repaired" | jq . &>/dev/null; then
         log_info "review JSON was malformed; self-repair succeeded" "review"
-        review_json="$repaired"
+        review_json=$(review_reconcile "$repaired")
       else
         log_error "${source_label} did not produce valid JSON. Raw output:" "review"
         echo "$review_json"
@@ -72,7 +72,9 @@ _review_emit_verdict() {
   j=$(extract_json "$review_json")
   j=$(_review_redact_secrets_json "$j")
   if ! printf '%s' "$j" | jq . >/dev/null 2>&1; then
-    j=$(extract_json "$(_repair_review_json "$j" "$project_dir")")
+    # Repaired output is the model's again, and it never went through the
+    # stages or review_reconcile.
+    j=$(review_reconcile "$(review_from_model "$(_repair_review_json "$j" "$project_dir")")")
   fi
   if _validate_review_json "$j"; then
     printf '%s' "$j" > "$MRA_REVIEW_RESULT_FILE"

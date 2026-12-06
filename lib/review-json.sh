@@ -150,12 +150,28 @@ _review_singlepass_body() {
   local body
   body=$(printf '%s\n' "$raw" | grep -vE "$(_review_sentinel_line_re '(APPROVED|CHANGES_REQUESTED)')") || true
   local j json_status
-  j=$(extract_json "$body")
+  j=$(review_from_model "$body")
   json_status=$(printf '%s' "$j" | jq -r '.status // ""' 2>/dev/null || true)
   if _validate_review_json "$j" && [[ "$sentinel_status" == "$json_status" ]]; then
     printf '%s' "$j"
   else
     review_incomplete_json invalid_output
+  fi
+}
+
+# Every place a model's review JSON enters mra goes through here: extract it,
+# then drop outcome, incompleteReason and withdrawn. Those fields are mra's own
+# record of whether the review finished and what its checks removed; a model
+# that wrote them could turn its finished review into an unfinished one, or
+# claim findings were withdrawn that no check withdrew. Output that is not a
+# JSON object comes back as given, for the caller to judge.
+review_from_model() {
+  local raw="$1" j
+  j=$(extract_json "$raw")
+  if printf '%s' "$j" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    printf '%s' "$j" | jq -c 'del(.outcome, .incompleteReason, .withdrawn)'
+  else
+    printf '%s' "$raw"
   fi
 }
 

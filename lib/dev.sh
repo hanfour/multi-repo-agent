@@ -14,9 +14,7 @@ _dev_teardown() {
 }
 
 # The loop's verdict: REVIEW_INCOMPLETE for a review that did not finish (an
-# empty or unreadable file included), else the review's status. A COMMENT that
-# did finish is a review whose findings were all withdrawn: nothing to fix and
-# nothing approved, so the loop retries it like an incomplete one.
+# empty or unreadable file included), else the review's status.
 _dev_read_status() {
   local rf="$1" review
   review=$(cat "$rf" 2>/dev/null || true)

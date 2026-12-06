@@ -117,6 +117,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and why, and what was not reached.
 - **Whether a review finished is one field, and withdrawn findings no longer
   leave a blocking verdict behind.** Review JSON now carries `outcome`
+- **Whether a review finished is one field, and a withdrawn finding is named
+  as withdrawn.** Review JSON now carries `outcome`
   (`complete` or `incomplete`), and an incomplete one carries
   `incompleteReason` (`no_sentinel`, `invalid_output`, `agent_cutoff`,
   `verifier_incomplete`, `personas_all_failed`, `synth_invalid`,
@@ -131,19 +133,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the marker, or the old `REVIEW_INCOMPLETE` status. The summary text of an
   incomplete review is unchanged.
   The adjudication, premise, refutation and execution checks now record what
-  they remove in `withdrawn` (`path`, `line`, `severity`, `stage`). When they
-  remove every finding of a CHANGES_REQUESTED review, the verdict becomes
-  COMMENT and the summary opens with how many findings were withdrawn and by
-  which stage. GitHub used to receive REQUEST_CHANGES with no finding and a
-  summary describing the withdrawn issue. A CHANGES_REQUESTED that never
-  itemised a finding still blocks.
+  they remove in `withdrawn` (`path`, `line`, `severity`, `stage`), and the
+  summary opens with one line naming each withdrawn finding and the check that
+  withdrew it. The verdict stays as the model gave it: a CHANGES_REQUESTED may
+  rest on a blocker named only in the summary, so mra does not lower it. Before,
+  the summary went on describing a withdrawn issue as if it stood.
+  `outcome`, `incompleteReason` and `withdrawn` are written only by mra: they
+  are dropped from model output wherever it enters (single-pass, synthesis,
+  the JSON repair pass), so a model cannot mark its own review unfinished or
+  claim findings were withdrawn. Persona synthesis now comes back extracted
+  from any code fence, so a fenced debate synthesis reaches the checks instead
+  of skipping them, and the personas strategy writes `MRA_REVIEW_RESULT_FILE`
+  like the other strategies.
   The three places that read the completion sentinel now share one rule
   (whole line, surrounding whitespace and CRLF tolerated). The provider gate
   used to demand an exact line, so a fallback or dual run rejected a CRLF
   sentinel the main path accepted. With both verdict sentinels present,
   CHANGES_REQUESTED wins everywhere, so an APPROVED body under both is now
   incomplete instead of approved.
-
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.
