@@ -412,6 +412,11 @@ for _ in $(seq 80); do [[ -z "$(left)" ]] && break; sleep 0.1; done
 [[ -s "$TMP/mktemp.log" ]] && pass "the interrupted lookup made temporary files" || fail "no temporary file was recorded"
 check "an interrupted lookup leaves no temporary files" "" "$(left)"
 fx_unsleep "$API/pulls/5"
+# running: the process exists and is not a zombie. A killed child whose new
+# parent has not reaped it yet still answers kill -0 (seen on Linux CI runners).
+running() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null) && [[ -n $st && $st != Z* ]]; }
+# group_running: some member of process group $1 is not a zombie.
+group_running() { ps -A -o pgid=,stat= | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'; }
 # A process the request leaves running in the background still holds its
 # output open, so the caller would wait for it, not for the request.
 t0=$(date +%s)
@@ -421,7 +426,7 @@ took=$(( $(date +%s) - t0 ))
   || fail "a 1s limit took ${took}s with a background process holding the output"
 check "output held past the time limit is a timeout" 124 "$rc"
 check "output written before the time limit is passed on" early "$held"
-kill -0 "$(cat "$TMP/held.pid")" 2>/dev/null && fail "the background process outlived the time limit" \
+running "$(cat "$TMP/held.pid")" && fail "the background process outlived the time limit" \
   || pass "the background process is killed at the time limit"
 quick=$(_why_with_timeout 5 /bin/sh -c 'echo finished; exit 3'); rc=$?
 check "a command that ends in time keeps its status" 3 "$rc"
@@ -445,7 +450,7 @@ took=$(( $(date +%s) - t0 ))
 check "a reader that stops early ends the command with SIGPIPE's status" 141 "$rc"
 (( took <= 2 )) && pass "a reader that stops early does not wait for the command" \
   || fail "the call took ${took}s after its reader stopped"
-kill -0 "$(cat "$TMP/piped.pid" 2>/dev/null || echo 0)" 2>/dev/null && fail "the command outlived a reader that stopped early" \
+running "$(cat "$TMP/piped.pid" 2>/dev/null || echo 0)" && fail "the command outlived a reader that stopped early" \
   || pass "the command is killed when its reader stops early"
 # The reader can stop while the command is starting another process. That
 # process joins the group after the group is killed; it must not survive to
@@ -464,8 +469,8 @@ for n in 1 2 3; do
   (( took < 1500 )) && pass "race $n: the call returns once its reader stops (${took}ms)" \
     || fail "race $n: the call took ${took}ms after its reader stopped"
   alive=""
-  while read -r p; do kill -0 "$p" 2>/dev/null && alive+="$p "; done < "$TMP/race.pids"
-  kill -0 -- "-$(head -n 1 "$TMP/race.pids")" 2>/dev/null && alive+="group "
+  while read -r p; do running "$p" && alive+="$p "; done < "$TMP/race.pids"
+  group_running "$(head -n 1 "$TMP/race.pids")" && alive+="group "
   check "race $n: no process of the command is left" "" "$alive"
 done
 # The command's own environment is the caller's: only the three Perl settings
