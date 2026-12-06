@@ -413,7 +413,7 @@ _pkb_dirty_hashes() {
 # deleted). Rename entries yield the NEW path; porcelain quoting is stripped.
 _pkb_git_dirty_paths() {
   local project_dir="$1" line path
-  git -C "$project_dir" status --porcelain 2>/dev/null | while IFS= read -r line; do
+  git -C "$project_dir" -c core.quotepath=false status --porcelain 2>/dev/null | while IFS= read -r line; do
     path="${line:3}"
     path="${path##* -> }"
     path="${path%\"}"; path="${path#\"}"
@@ -457,7 +457,7 @@ pkb_stale_files() {
   snap_dirty=$(jq -c '.snapshotDirty // {}' "$meta_file" 2>/dev/null)
 
   {
-    git -C "$project_dir" diff --name-only "$snap_commit" HEAD 2>/dev/null || true
+    git -C "$project_dir" -c core.quotepath=false diff --name-only "$snap_commit" HEAD 2>/dev/null || true
     local path hash recorded
     while IFS= read -r path; do
       [[ -z "$path" ]] && continue

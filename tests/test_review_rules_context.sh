@@ -311,6 +311,13 @@ has "the rules codex receives match the changed Ruby file" "$prompt" "[rails-bas
 has "the rules codex receives include common rules" "$prompt" "[common-base]"
 lacks "the rules codex receives omit layers no changed file selects" "$prompt" "[vue-base]"
 
+git -C "$WS/app" checkout -q -- .
+printf 'class User\nend\n' > "$WS/app/app/models/使用者.rb"
+git -C "$WS/app" add -A && git -C "$WS/app" commit -qm user
+printf 'class User\n  def name; 1; end\nend\n' > "$WS/app/app/models/使用者.rb"
+prompt=$(prompt_sent_to_codex MRA_REVIEW_RULES_DIR="$RULES")
+has "a change touching only a non-ASCII Ruby file sends the Rails rules" "$prompt" "[rails-base]"
+
 echo "---"
 echo "Passed: $pass"
 echo "Failed: $errors"

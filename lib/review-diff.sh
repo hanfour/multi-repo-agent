@@ -103,11 +103,13 @@ review_range_resolves() {
 # Fails when git fails. An empty list means "no changes" and nothing else: a
 # listing that could not be read (a partial clone whose lazy fetch of a tree
 # timed out) used to come back empty, and callers took it for an empty diff.
+#
+# Names are printed as themselves: by default git prints a non-ASCII name as
+# "app/\344\275\277.rb", which no suffix or module-path match recognises.
 review_diff_files() {
   local project_dir="$1" mode="$2" arg="${3:-}"
-  if [[ "$mode" == "working" ]]; then
-    git -C "$project_dir" diff --no-ext-diff --no-textconv --name-only HEAD 2>/dev/null
-  else
-    git -C "$project_dir" diff --no-ext-diff --no-textconv --name-only "$arg" 2>/dev/null
-  fi
+  local -a range=("$arg")
+  [[ "$mode" == "working" ]] && range=(HEAD)
+  git -C "$project_dir" -c core.quotepath=false \
+    diff --no-ext-diff --no-textconv --name-only "${range[@]}" 2>/dev/null
 }

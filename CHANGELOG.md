@@ -104,6 +104,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the log said `layers=rails,vue,common`. Each layer's top rule now goes in
   first; the rest of the budget follows the shared ranking as before. A
   single-layer selection renders exactly as it did.
+- **A review's changed-file list and the PKB's stale-file list name non-ASCII
+  files as themselves** (#92). git printed them as
+  `"app/models/\344\275\277...rb"`, so the trailing quote defeated the suffix
+  match: a change touching only such files got no review rules, and the PKB
+  module mapping fed from the same list missed them. The PKB snapshot recorded
+  a file already dirty at snapshot time under that quoted name, found no such
+  file, and so never reported a later edit to it as stale. Both lists now come
+  from `git -c core.quotepath=false`.
 - **Posting a review reports what reached the PR, and fails when nothing
   did.** All four outcomes used to return 0 and log success. The plain-comment
   fallback ignored gh's result, so a token without write access printed

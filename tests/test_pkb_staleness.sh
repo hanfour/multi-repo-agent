@@ -138,6 +138,29 @@ else
 fi
 rm -rf "$PROJ"
 
+# --- 10. Non-ASCII file names: named as themselves, and an edit to one that
+# was already dirty at snapshot time is still noticed ---
+PROJ=$(mktemp -d); make_project "$PROJ"
+printf 'v1\n' > "$PROJ/說明.txt"
+git -C "$PROJ" add . && git -C "$PROJ" commit -qm unicode
+printf 'dirty at snapshot\n' > "$PROJ/草稿.txt"
+pkb_record_snapshot "$PROJ" 2>/dev/null
+printf 'v2\n' > "$PROJ/說明.txt"
+git -C "$PROJ" commit -qam drift
+printf 'edited after snapshot\n' >> "$PROJ/草稿.txt"
+stale=$(pkb_stale_files "$PROJ")
+if printf '%s\n' "$stale" | grep -qxF "說明.txt"; then
+  pass "committed drift names a non-ASCII file as itself"
+else
+  fail "committed drift did not name 說明.txt as itself: $stale"
+fi
+if printf '%s\n' "$stale" | grep -qxF "草稿.txt"; then
+  pass "an edit to a non-ASCII file dirty at snapshot time is stale"
+else
+  fail "an edit to 草稿.txt after the snapshot was not reported: $stale"
+fi
+rm -rf "$PROJ"
+
 rm -f "$MRA_CONFIG"
 if [[ $errors -eq 0 ]]; then
   echo "PASS: pkb staleness tests passed"
