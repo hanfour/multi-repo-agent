@@ -87,27 +87,43 @@ _why_gh() {
 # it open, and the caller reading it would otherwise wait for that child, not
 # for the deadline. Once the output ends, what is left of the group is killed.
 # A reader that stops early ends it with status 141, as SIGPIPE would, and any
-# other relay failure with 125, both after the group is killed. Perl runs
-# without the caller's PERL5OPT, PERL_UNICODE and PERLIO, which would decode
-# the arguments or refuse raw reads; the command gets them back.
+# other relay failure with 125, both after the group is killed. A process the
+# command was starting when the group was killed can join it afterwards, so
+# the group is killed until it is empty. Perl runs without the caller's
+# PERL5OPT, PERL_UNICODE and PERLIO, which would decode the arguments or refuse
+# raw reads; the command gets back the ones the caller exported, empty or not.
 _why_with_timeout() {
-  local keep=() v
+  local drop=() keep=() v decl
   for v in PERL5OPT PERL_UNICODE PERLIO; do
-    [[ -z "${!v+set}" ]] || keep+=("_WHY_KEEP_$v=${!v}")
+    drop+=(-u "$v" -u "_WHY_KEEP_$v")
+    decl=$(declare -p "$v" 2>/dev/null) || continue
+    decl=${decl#declare }
+    [[ "${decl%% *}" == *x* && -n "${!v+set}" ]] && keep+=("_WHY_KEEP_$v=${!v}")
   done
-  env -u PERL5OPT -u PERL_UNICODE -u PERLIO ${keep[@]+"${keep[@]}"} perl -e '
+  env "${drop[@]}" ${keep[@]+"${keep[@]}"} perl -e '
     my $secs = shift;
     pipe(my $r, my $w) or exit 125;
     my $pid = fork;
     defined $pid or exit 125;
     if ($pid == 0) {
       close $r; setpgrp(0, 0); open(STDOUT, ">&", $w) or exit 127; close $w;
-      for my $k (grep { s/^_WHY_KEEP_// } keys %ENV) { $ENV{$k} = delete $ENV{"_WHY_KEEP_$k"}; }
+      for my $k (qw(PERL5OPT PERL_UNICODE PERLIO)) {
+        $ENV{$k} = delete $ENV{"_WHY_KEEP_$k"} if exists $ENV{"_WHY_KEEP_$k"};
+      }
       exec @ARGV; exit 127;
     }
     close $w;
     setpgrp($pid, $pid);
-    my $stop = sub { kill "KILL", -$pid; kill "KILL", $pid; waitpid $pid, 0; exit $_[0]; };
+    my $empty_group = sub {
+      for (1 .. 200) {
+        kill("KILL", -$pid) or last;
+        select(undef, undef, undef, 0.005);
+      }
+    };
+    my $stop = sub {
+      kill "KILL", -$pid; kill "KILL", $pid; waitpid $pid, 0;
+      $empty_group->(); exit $_[0];
+    };
     $SIG{ALRM} = sub { $stop->(124) };
     $SIG{TERM} = sub { $stop->(143) };
     $SIG{INT} = sub { $stop->(130) };
@@ -132,7 +148,7 @@ _why_with_timeout() {
     waitpid $pid, 0;
     my $status = $?;
     alarm 0;
-    kill "KILL", -$pid;
+    $empty_group->();
     exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
   ' "$@"
 }

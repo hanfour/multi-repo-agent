@@ -32,10 +32,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   still running at the time limit is stopped, with every process it started,
   including one left in the background that still holds its output (through
   `perl`, since macOS has no `timeout`, run without the caller's
-  `PERL5OPT`, `PERL_UNICODE` and `PERLIO`, which the request still gets). A
-  reader that stops early stops the request and its processes too, with
-  status 141. The range the budget ran out in is listed as "stopped
-  part-way", not answered, and the ranges left as "not looked up: budget";
+  `PERL5OPT`, `PERL_UNICODE` and `PERLIO`, which the request still gets
+  as the caller exported them, empty or not). A reader that stops early stops
+  the request and its processes too, with status 141, including a process
+  the request was starting at that moment. The range the budget ran out in is
+  listed as "stopped part-way", not answered, and the ranges left as "not looked up: budget";
   these lists sit after the history, outside `MRA_REVIEW_WHY_MAX_BYTES`, and
   name at most 10 ranges, then "and N more". Temporary files are removed when
   the review is interrupted too. Text from git and GitHub sits in a fenced data

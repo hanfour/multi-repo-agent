@@ -434,6 +434,37 @@ check "a reader that stops early ends the command with SIGPIPE's status" 141 "$r
   || fail "the call took ${took}s after its reader stopped"
 kill -0 "$(cat "$TMP/piped.pid" 2>/dev/null || echo 0)" 2>/dev/null && fail "the command outlived a reader that stopped early" \
   || pass "the command is killed when its reader stops early"
+# The reader can stop while the command is starting another process. That
+# process joins the group after the group is killed; it must not survive to
+# hold the caller's stderr open. Each process records its PID as it starts.
+ms() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+for n in 1 2 3; do
+  # A process that keeps stderr makes the caller wait; one that drops it
+  # would run on unnoticed.
+  redirect=""; (( n == 3 )) && redirect="2>/dev/null"
+  : > "$TMP/race.pids"; t0=$(ms)
+  race=$( ( set -o pipefail
+    _why_with_timeout 2 /bin/sh -c 'echo $$ >> "$0"; echo ready; sleep .15; printf payload
+      /bin/sh -c "echo \$\$ >> \"\$0\"; exec sleep 3 $1" "$0"; sleep 3' "$TMP/race.pids" "$redirect" \
+      | head -n 1 >/dev/null ) 2>&1; printf '%s' "$?" ); took=$(( $(ms) - t0 ))
+  check "race $n: a reader that stops early during a fork ends with SIGPIPE's status" 141 "$race"
+  (( took < 1500 )) && pass "race $n: the call returns once its reader stops (${took}ms)" \
+    || fail "race $n: the call took ${took}ms after its reader stopped"
+  alive=""
+  while read -r p; do kill -0 "$p" 2>/dev/null && alive+="$p "; done < "$TMP/race.pids"
+  kill -0 -- "-$(head -n 1 "$TMP/race.pids")" 2>/dev/null && alive+="group "
+  check "race $n: no process of the command is left" "" "$alive"
+done
+# The command's own environment is the caller's: only the three Perl settings
+# are carried past perl, only when the caller exported them, empty or not.
+check "an inherited _WHY_KEEP_PERL5OPT does not set PERL5OPT" unset \
+  "$(env -u PERL5OPT _WHY_KEEP_PERL5OPT=-w bash -c 'source "$1"; _why_with_timeout 2 /bin/sh -c "printf %s \${PERL5OPT-unset}"' _ "$MRA_DIR/lib/why-github.sh")"
+check "an inherited _WHY_KEEP_PATH does not replace PATH" "$PATH" \
+  "$(_WHY_KEEP_PATH=/nowhere _why_with_timeout 2 /bin/sh -c 'printf %s "$PATH"')"
+check "an empty PERL_UNICODE stays set and empty" "set:" \
+  "$(PERL_UNICODE='' _why_with_timeout 2 /bin/sh -c 'printf %s "${PERL_UNICODE+set}:$PERL_UNICODE"')"
+check "a Perl setting the caller did not export is not exported" unset \
+  "$(env -u PERL_UNICODE bash -c 'PERL_UNICODE=S; source "$1"; _why_with_timeout 2 /bin/sh -c "printf %s \${PERL_UNICODE-unset}"' _ "$MRA_DIR/lib/why-github.sh")"
 pipe_err=$(_why_with_timeout 5 /bin/sh -c 'yes | head -n 1 >/dev/null' 2>&1)
 check "the command gets SIGPIPE as usual" "" "$pipe_err"
 : > "$FAKE_GH_LOG"
