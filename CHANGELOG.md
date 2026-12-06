@@ -109,9 +109,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and picks `nestjs` when that manifest lists `@nestjs/core` or
   `@nestjs/common` in `dependencies` or `devDependencies`. Every package counts,
   whether or not a workspace list covers it, and a workspace package does not
-  inherit the root's dependencies. For `--range` and `--pr` the commit is the
-  range's head, not the checkout. A `package.json` that cannot be read or is
-  not a JSON object picks nothing and is named in the log.
+  inherit the root's dependencies. The manifests are read where the diff ends.
+  For `--working`, and for `--range C`, whose diff runs from C to the working
+  tree, that is the working tree: tracked and untracked `package.json` files
+  on disk, so a change under review that adds or removes `@nestjs/core`, or
+  adds a nested `package.json`, decides the layer. For `--pr`, `--range A..B`
+  and `--range A...B` it is B's tree (HEAD when B is empty), and for
+  `--range C^!`, `C^-` and `C^-N` it is C's tree, not the checkout. A range in
+  any other form (`C^@`, for one) adds no rules and says so in the log rather
+  than guess which tree to read. A `package.json` that cannot be read or is not
+  a JSON object picks nothing and is named in the log.
 - **Every rule layer a review picks contributes at least one rule when the
   rules directory has any for it, and the log names only the layers that
   contributed** (#92). All picked layers' rules shared one citation ranking,

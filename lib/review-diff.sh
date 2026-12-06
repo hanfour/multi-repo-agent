@@ -114,15 +114,23 @@ review_diff_files() {
     diff --no-ext-diff --no-textconv --name-only "${range[@]}" 2>/dev/null
 }
 
-# The revision whose tree a review reads: the right side of "A...B" or "A..B"
-# (HEAD when empty), and HEAD for the working tree or a single revision, whose
-# diff ends at the working tree.
+# The commit a review's diff ends at, whose tree a review reads. Prints nothing
+# when the diff ends at the working tree. The forms it places:
+#   --working, C        the working tree (git diff C compares C with it)
+#   A..B, A...B         B; HEAD when B is empty (A.., A...)
+#   C^!, C^-, C^-N      C (each is a parent of C against C)
+# Any other form (C^@, A^!..B, A..B..C) returns 1: a caller that guessed would
+# read the wrong tree without saying so.
 review_diff_head() {
-  local mode="$1" arg="${2:-}" head
-  if [[ "$mode" == working || "$arg" != *..* ]]; then
-    printf 'HEAD'
-    return 0
+  local mode="$1" arg="${2:-}" head="" rest="${2:-}"
+  [[ "$mode" == working ]] && return 0
+  if [[ "$arg" =~ ^(.+)\^(!|-[0-9]*)$ ]]; then
+    head="${BASH_REMATCH[1]}"; rest="$head"
+  elif [[ "$arg" == *..* ]]; then
+    head="${arg#*..}"; head="${head#.}"
+    rest="${arg%%..*} $head"
+    head="${head:-HEAD}"
   fi
-  head="${arg##*..}"
-  printf '%s' "${head:-HEAD}"
+  [[ "$rest" != *..* && "$rest" != *^[@!-]* ]] || return 1
+  printf '%s' "$head"
 }

@@ -1,20 +1,51 @@
 #!/usr/bin/env bash
 # Inject taxonomy rules selected from the files changed in this review.
 
+# The package.json paths a review can see, relative to the repository root.
+# With an empty <revision> the diff ends at the working tree, so the manifests
+# are the ones on disk, tracked or untracked but not ignored; otherwise they are
+# the ones in <revision>'s tree.
+_review_rules_manifests() {
+  local project_dir="$1" revision="$2" top listing path
+  if [[ -n "$revision" ]]; then
+    git -C "$project_dir" -c core.quotepath=false \
+      ls-tree -r --full-tree --name-only "$revision" 2>/dev/null
+    return
+  fi
+  top=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+  listing=$(git -C "$top" -c core.quotepath=false \
+    ls-files --cached --others --exclude-standard -- '*package.json' 2>/dev/null) || return 1
+  # A tracked manifest deleted on disk is still in the index.
+  while IFS= read -r path; do
+    [[ -n "$path" && -f "$top/$path" ]] && printf '%s\n' "$path"
+  done <<< "$listing"
+  return 0
+}
+
+_review_rules_manifest_text() {
+  local project_dir="$1" revision="$2" path="$3" top
+  if [[ -n "$revision" ]]; then
+    git -C "$project_dir" show "$revision:$path" 2>/dev/null
+  else
+    top=$(git -C "$project_dir" rev-parse --show-toplevel 2>/dev/null) && cat "$top/$path" 2>/dev/null
+  fi
+}
+
 # Each changed .ts file whose package declares NestJS, one per line. A file
-# follows only the deepest package.json at <revision> that contains it: a
-# frontend file under an api/ directory is not NestJS code because a sibling
-# package declares NestJS, and a workspace package does not inherit the root's
-# dependencies. Every package.json counts, whether or not a workspace list
-# covers it.
+# follows only the deepest package.json that contains it (see
+# _review_rules_manifests for which ones count): a frontend file under an api/
+# directory is not NestJS code because a sibling package declares NestJS, and a
+# workspace package does not inherit the root's dependencies. Every
+# package.json counts, whether or not a workspace list covers it.
 _review_rules_nestjs_files() {
   local project_dir="$1" revision="$2" changed_files="$3"
   local ts_files listing owned owner path verdict nest_owners=$'\n'
+  local where="at $revision"
+  [[ -n "$revision" ]] || where="in the working tree"
   ts_files=$(printf '%s\n' "$changed_files" | grep '\.ts$') || return 0
-  listing=$(git -C "$project_dir" -c core.quotepath=false \
-    ls-tree -r --full-tree --name-only "$revision" 2>/dev/null) || {
-    printf 'review rules: could not list package.json files at %s in %s; no nestjs rules\n' \
-      "$revision" "$project_dir" >&2
+  listing=$(_review_rules_manifests "$project_dir" "$revision") || {
+    printf 'review rules: could not list package.json files %s of %s; no nestjs rules\n' \
+      "$where" "$project_dir" >&2
     return 0
   }
   owned=$(awk '
@@ -39,7 +70,7 @@ _review_rules_nestjs_files() {
     [[ -n "$owner" ]] || continue
     path=package.json
     [[ "$owner" == . ]] || path="$owner/package.json"
-    verdict=$(git -C "$project_dir" show "$revision:$path" 2>/dev/null | jq -r '
+    verdict=$(_review_rules_manifest_text "$project_dir" "$revision" "$path" | jq -r '
       if type == "object" then
         [(.dependencies, .devDependencies) | objects
           | has("@nestjs/core") or has("@nestjs/common")] | any
@@ -47,8 +78,8 @@ _review_rules_nestjs_files() {
     case "$verdict" in
       true) nest_owners="$nest_owners$owner"$'\n' ;;
       false) ;;
-      *) printf 'review rules: %s at %s is not a readable package.json; its files get no nestjs rules\n' \
-           "$path" "$revision" >&2 ;;
+      *) printf 'review rules: %s %s is not a readable package.json; its files get no nestjs rules\n' \
+           "$path" "$where" >&2 ;;
     esac
   done < <(printf '%s\n' "$owned" | cut -f1 | sort -u)
 
@@ -78,8 +109,10 @@ _review_rules_block_layers() {
   printf '%s' "${out#,}"
 }
 
+# Appends the rules the changed files select to <context>. <revision> is the
+# commit the diff ends at (HEAD when omitted); an empty one is the working tree.
 review_rules_context_append() {
-  local context="$1" project_dir="$2" changed_files="$3" revision="${4:-HEAD}"
+  local context="$1" project_dir="$2" changed_files="$3" revision="${4-HEAD}"
   local rules_dir="${MRA_REVIEW_RULES_DIR:-}"
   [[ -n "$rules_dir" ]] || { printf '%s' "$context"; return 0; }
   # The variable is the only switch, so a wrong value must say so instead of

@@ -246,6 +246,35 @@ has "the package.json of the commit under review decides, not the checkout's" \
 lacks "a commit with no package.json selects no NestJS rules" \
   "$(picked_for "$NEST_APP" "src/users.controller.ts" HEAD)" "[nestjs-base]"
 
+WT_ADD=$(project_with wt-add package.json '{"dependencies":{"express":"^4.0.0"}}' src/app.ts 'export {}')
+printf '%s\n' "$nest_dependency" > "$WT_ADD/package.json"
+has "a working-tree review sees NestJS added to package.json and not yet committed" \
+  "$(picked_for "$WT_ADD" "src/app.ts" "")" "[nestjs-base]"
+lacks "a review of HEAD ignores the uncommitted package.json" \
+  "$(picked_for "$WT_ADD" "src/app.ts" HEAD)" "[nestjs-base]"
+
+WT_DROP=$(project_with wt-drop package.json "$nest_dependency" src/app.ts 'export {}')
+printf '%s\n' '{"dependencies":{"express":"^4.0.0"}}' > "$WT_DROP/package.json"
+lacks "a working-tree review sees NestJS removed from package.json" \
+  "$(picked_for "$WT_DROP" "src/app.ts" "")" "[nestjs-base]"
+rm "$WT_DROP/package.json"
+out=$(picked_for "$WT_DROP" "src/app.ts" "" 2>"$TMP/wt-drop.log")
+lacks "a working-tree review sees package.json deleted and not yet staged" "$out" "[nestjs-base]"
+lacks "a deleted package.json is not reported as unreadable" "$(<"$TMP/wt-drop.log")" "not a readable"
+
+WT_NEW=$(project_with wt-new package.json "$nest_dependency" web/src/page.ts 'export {}')
+printf '%s\n' '{"name":"web"}' > "$WT_NEW/web/package.json"
+printf 'node_modules/\n' > "$WT_NEW/.gitignore"
+mkdir -p "$WT_NEW/node_modules/x" "$WT_NEW/src/sub"
+printf 'not json\n' > "$WT_NEW/node_modules/x/package.json"
+lacks "a working-tree review sees an untracked nested package.json" \
+  "$(picked_for "$WT_NEW" "web/src/page.ts" "")" "[nestjs-base]"
+out=$(cd "$WT_NEW/src/sub" && picked_for "$WT_NEW/src/sub" "src/main.ts" "" 2>"$TMP/wt-new.log")
+has "a working-tree review from a subdirectory reads manifests from the repository root" \
+  "$out" "[nestjs-base]"
+lacks "a working-tree review never reads an ignored node_modules manifest" \
+  "$(<"$TMP/wt-new.log")" "node_modules"
+
 out=$(picked_for "$PROJECT" "src/client.ts" 2>"$TMP/not-git.log")
 lacks "a project git cannot list selects no NestJS rules" "$out" "[nestjs-base]"
 has "a project git cannot list says so" "$(<"$TMP/not-git.log")" "could not list"
@@ -371,6 +400,36 @@ prompt=$(env MRA_REVIEW_RULES_DIR="$RULES" PROMPT_OUT="$TMP/prompt" \
   bash "$SCRIPT_DIR/bin/mra.sh" review app --range "$before_nest...$with_nest" --no-debate \
   >"$TMP/review.log" 2>&1; cat "$TMP/prompt" 2>/dev/null || echo "codex-not-called")
 has "a range review reads package.json at the range's head, not the checkout" "$prompt" "[nestjs-base]"
+
+review_range() {
+  rm -f "$TMP/prompt"
+  env MRA_REVIEW_RULES_DIR="$RULES" PROMPT_OUT="$TMP/prompt" \
+    MRA_REVIEW_SENTINEL_TOKEN=MRA-REVIEW-COMPLETE MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 \
+    MRA_WORKSPACE="$WS" MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$BIN/codex" \
+    bash "$SCRIPT_DIR/bin/mra.sh" review app "$@" --no-debate >"$TMP/review.log" 2>&1 || true
+  cat "$TMP/prompt" 2>/dev/null || echo "codex-not-called"
+}
+has "a --range C^! review reads package.json at C, not the checkout" \
+  "$(review_range --range "$with_nest^!")" "[nestjs-base]"
+has "a --range C^- review reads package.json at C, not the checkout" \
+  "$(review_range --range "$with_nest^-")" "[nestjs-base]"
+printf 'class Item\nend\n# edited\n' >> "$WS/app/app/models/item.rb"
+prompt=$(review_range --range "$with_nest^@")
+git -C "$WS/app" checkout -q -- .
+has "a range whose end cannot be placed is still reviewed" "$prompt" "item.rb"
+lacks "a range whose end cannot be placed adds no rules" "$prompt" "$RULES_HEADING"
+has "a range whose end cannot be placed says so" "$(<"$TMP/review.log")" "cannot tell which revision"
+
+git -C "$WS/app" checkout -q "$with_nest"
+printf '%s\n' '{"dependencies":{"express":"^4.0.0"}}' > "$WS/app/package.json"
+git -C "$WS/app" commit -qam "drop nest"
+printf '%s\n' "$nest_dependency" > "$WS/app/package.json"
+printf 'export class UsersService { n = 1 }\n' > "$WS/app/src/usersService.ts"
+has "a --working review reads the package.json being changed" \
+  "$(review_range --working)" "[nestjs-base]"
+has "a --range C review, which ends at the working tree, reads the package.json being changed" \
+  "$(review_range --range "$with_nest")" "[nestjs-base]"
+git -C "$WS/app" checkout -q -- .
 
 echo "---"
 echo "Passed: $pass"

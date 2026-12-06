@@ -341,9 +341,14 @@ ${structural_context}"
   repository_guidance=$(review_context_build "$project_dir")
   review_instruction_context="$repository_guidance"
   if declare -F review_rules_context_append >/dev/null 2>&1; then
-    review_instruction_context=$(review_rules_context_append \
-      "$repository_guidance" "$project_dir" "$changed_files_for_strategy" \
-      "$(review_diff_head "$mode" "$range_expr")")
+    local diff_end
+    if diff_end=$(review_diff_head "$mode" "$range_expr"); then
+      review_instruction_context=$(review_rules_context_append \
+        "$repository_guidance" "$project_dir" "$changed_files_for_strategy" "$diff_end")
+    elif [[ -n "${MRA_REVIEW_RULES_DIR:-}" ]]; then
+      printf 'review rules: cannot tell which revision --range %s ends at; no rules added\n' \
+        "$range_expr" >&2
+    fi
   fi
   if [[ -n "$review_instruction_context" ]]; then
     if [[ -n "$pkb_context" ]]; then

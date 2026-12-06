@@ -99,15 +99,22 @@ unicode_files=$(review_diff_files "$U" working "")
   || { echo "FAIL: working changed-files should name a non-ASCII file as itself: $unicode_files"; errors=$((errors+1)); }
 
 while IFS='|' read -r mode arg expected; do
-  got=$(review_diff_head "$mode" "$arg")
-  [[ "$got" == "$expected" ]] \
-    || { echo "FAIL: review_diff_head $mode '$arg' should be $expected: $got"; errors=$((errors+1)); }
+  if got=$(review_diff_head "$mode" "$arg"); then status=placed; else status=unplaced; fi
+  [[ "$status:$got" == "$expected" ]] \
+    || { echo "FAIL: review_diff_head $mode '$arg' should be [$expected]: [$status:$got]"; errors=$((errors+1)); }
 done <<'CASES'
-working||HEAD
-range|main...feature/x|feature/x
-range|abc123..def456|def456
-range|main...|HEAD
-range|HEAD~3|HEAD
+working||placed:
+range|main...feature/x|placed:feature/x
+range|abc123..def456|placed:def456
+range|main...|placed:HEAD
+range|main..|placed:HEAD
+range|abc123^!|placed:abc123
+range|abc123^-|placed:abc123
+range|abc123^-2|placed:abc123
+range|HEAD~3|placed:
+range|abc123^@|unplaced:
+range|abc123^!..def456|unplaced:
+range|a..b..c|unplaced:
 CASES
 
 if [[ $errors -eq 0 ]]; then
