@@ -54,7 +54,7 @@ run_one() {
     tail -20 "$logfile" | sed "s|^|   [$name] |"
     # A long test file's failures can sit far above its last 20 lines, and CI
     # keeps no log file: name every failing check as well.
-    grep -E '^ *(FAIL|not ok)' "$logfile" | sed "s|^|   [$name] failing: |"
+    { grep -E '^ *(FAIL|not ok)' "$logfile" || true; } | sed "s|^|   [$name] failing: |"
   fi
 }
 
