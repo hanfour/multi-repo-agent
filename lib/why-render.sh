@@ -30,7 +30,8 @@ def diff_lines:
     (if .diff.truncated then "  (diff truncated: the first \(.diff.text | utf8bytelength) of \(.diff.bytes) bytes shown)" else empty end)
   else empty end;
 def blame_lines($b):
-  $b[] | "  lines \(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end)  \(.commit | short)  \(.origPath)";
+  $b[] | "  lines \(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end)  "
+         + (if .historyTruncated then "history truncated at \(.commit | short)" else "\(.commit | short)  \(.origPath)" end);
 
 . as $r
 | "mra why \(.project) \(.path):\(.range.start)-\(.range.end) at \(.sha[0:12]) (\(.ref), \(.refSource))",
@@ -42,6 +43,9 @@ def blame_lines($b):
      "Blame (\(.blamePolicy)):",
      blame_lines(.blame.normal),
      (if .blame.whitespaceDiffers then "", "Blame ignoring whitespace (differs from the above):", blame_lines(.blame.ignoreWhitespace) else empty end),
+     (if (.history.truncatedAt | length) > 0 then
+        "", "This is a shallow clone and its history stops at \(.history.truncatedAt | map(short) | join(", ")). Lines marked \"history truncated\" were written there or earlier, so they are not attributed to a change. Fetch the full history (git fetch --unshallow) to attribute them."
+      else empty end),
      (if .mraAccount and .mraAccount.login == null then
         "", "The account mra posts as is unknown, so text from it cannot be told from a person\u0027s."
       else empty end),

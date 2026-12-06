@@ -358,6 +358,26 @@ text=$("$MRA" why "$PROJECT" "src/menu list.js:3-4" --ref origin/i18n --as-accou
 contains "text shows the no-PR commit's diff" '+export const phrase0 = "phrase number 0";' "$text"
 contains "text says the diff was truncated" "diff truncated" "$text"
 
+# --- a shallow clone: lines older than its history are not attributed ---------
+# Depth 3 from C6 keeps C6, C5 and C4; C4 is the boundary, so blame hands it
+# every line written before it as well as its own.
+git clone -q --depth 3 "file://$ORIGIN" "$WORKSPACE/widget-shallow"
+git -C "$WORKSPACE/widget-shallow" remote set-url origin git@github.com:acme/widget.git
+: > "$FAKE_GH_LOG"
+out=$("$MRA" why widget-shallow src/main.js --json --as-account mra-bot 2>"$TMP/stderr"); rc=$?
+check "a shallow clone answers" 0 "$rc"
+check "the answer says the clone is shallow" true "$(jq -r .history.shallow <<<"$out")"
+check "the answer names where history is truncated" "[\"$C4\"]" "$(jq -c .history.truncatedAt <<<"$out")"
+check "lines before the boundary are marked truncated" '[{"start":1,"end":6,"historyTruncated":true}]' \
+  "$(jq -c '[.blame.normal[] | select(.historyTruncated) | {start, end, historyTruncated}]' <<<"$out")"
+check "the boundary commit is not a candidate" '[]' \
+  "$(jq -c --arg c "$C4" '[.candidates[] | select(.commit == $c)]' <<<"$out")"
+check "lines after the boundary are still attributed" "$C5" "$(jq -r '.candidates[0].commit' <<<"$out")"
+check "no PR is looked up for the boundary commit" 0 "$(gh_calls "$(list_path "$API/commits/$C4/pulls")")"
+text=$("$MRA" why widget-shallow src/main.js --as-account mra-bot 2>/dev/null)
+contains "text says history is truncated" "history truncated at ${C4:0:7}" "$text"
+contains "text says why those lines are not attributed" "shallow clone" "$text"
+
 # --- text rendering of the same facts ----------------------------------------
 text=$("$MRA" why "$PROJECT" src/main.js --as-account mra-bot 2>/dev/null)
 contains "text names the SHA and ref" "at ${C6:0:12} (origin/main" "$text"

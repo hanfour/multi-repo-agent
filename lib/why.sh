@@ -90,8 +90,20 @@ _why_classify() {
   jq -cn --arg k "$kind" --arg r "$reason" '{kind: $k, reason: $r}'
 }
 
+# _why_shallow_commits <project-dir>: the commits a shallow clone's history
+# stops at, one per line; nothing for a full clone.
+_why_shallow_commits() {
+  [[ "$(git -C "$1" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] || return 0
+  cat "$(git -C "$1" rev-parse --path-format=absolute --git-path shallow)" 2>/dev/null || true
+}
+
 # _why_blame <project-dir> <sha> <path> <start> <end> [-w]: line ranges, each
-# {start, end, commit, origPath, origStart}.
+# {start, end, commit, origPath, origStart, historyTruncated}.
+# Blame marks a commit whose parents it cannot see as `boundary`. In a full
+# clone that is a root commit, which did write its lines. In a shallow clone
+# the commit the history stops at is a boundary too, and blame hands it every
+# line written before it as well as its own: those lines are
+# historyTruncated, not attributed to it.
 # Porcelain C-quotes a path git considers unusual. With core.quotePath=false
 # non-ASCII names come through as they are; a name with a quote, backslash,
 # tab or newline is still quoted, and decode_path undoes that, so origPath
@@ -99,25 +111,29 @@ _why_classify() {
 _why_blame() {
   local dir="$1" sha="$2" path="$3" start="$4" end="$5"
   shift 5
+  local shallow
+  shallow=$(_why_shallow_commits "$dir" | jq -Rsc 'split("\n") | map(select(length > 0))')
   git -C "$dir" -c core.quotePath=false blame --line-porcelain "${_WHY_BLAME_FLAGS[@]}" "$@" -L "$start,$end" "$sha" -- "$path" \
     | awk '
-        /^\t/ { printf "%s\t%s\t%s\t%s\n", fin, sha, orig, fn; next }
+        /^\t/ { printf "%s\t%s\t%s\t%s\t%s\n", fin, sha, orig, fn, boundary; next }
         /^filename / { fn = substr($0, 10); next }
-        $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 && NF >= 3 { sha = $1; orig = $2; fin = $3 }
+        /^boundary$/ { boundary = 1; next }
+        $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 && NF >= 3 { sha = $1; orig = $2; fin = $3; boundary = 0 }
       ' \
-    | jq -Rsc 'def decode_path:
+    | jq -Rsc --argjson shallow "$shallow" 'def decode_path:
           if startswith("\"") and endswith("\"") and length > 1
           then .[1:-1] | gsub("\\\\(?<c>[\"\\\\tn])";
                               if .c == "t" then "\t" elif .c == "n" then "\n" else .c end)
           else . end;
       split("\n") | map(select(length > 0) | split("\t")
-        | {line: (.[0] | tonumber), commit: .[1], origLine: (.[2] | tonumber), origPath: (.[3] | decode_path)})
+        | {line: (.[0] | tonumber), commit: .[1], origLine: (.[2] | tonumber), origPath: (.[3] | decode_path),
+           truncated: (.[4] == "1" and (.[1] as $c | any($shallow[]; . == $c)))})
       | reduce .[] as $l ([];
           if length > 0 and .[length - 1].commit == $l.commit and .[length - 1].origPath == $l.origPath
              and .[length - 1].end + 1 == $l.line
           then .[length - 1].end = $l.line
           else . + [{start: $l.line, end: $l.line, commit: $l.commit,
-                     origPath: $l.origPath, origStart: $l.origLine}] end)'
+                     origPath: $l.origPath, origStart: $l.origLine, historyTruncated: $l.truncated}] end)'
 }
 
 # _why_candidates <normal-blame-file> <ws-blame-file>: each distinct commit of
@@ -125,7 +141,7 @@ _why_blame() {
 _why_candidates() {
   jq -cn --slurpfile Nf "$1" --slurpfile Wf "$2" '
     $Nf[0] as $N | $Wf[0] as $W
-    | ($N + $W) as $all
+    | ($N + $W | map(select(.historyTruncated | not))) as $all
     | (reduce $all[].commit as $c ([]; if any(.[]; . == $c) then . else . + [$c] end))
     | map(. as $c | {commit: $c,
         lines: {normal: [$N[] | select(.commit == $c) | {start, end}],
@@ -257,6 +273,8 @@ def quotes($paths):
   blamePolicy: "-M -C (moves within the file and from files changed in the same commit); renames followed",
   mraAccount: $ACCT,
   blame: {normal: $N, ignoreWhitespace: $W, whitespaceDiffers: ($N != $W)},
+  history: {shallow: $SHALLOW,
+            truncatedAt: ([$N[], $W[] | select(.historyTruncated) | .commit] | unique)},
   candidates: $cands,
   evidence: [$EV[] | . as $e
     | ([$path] + [$cands[] | select(any(.prs[]; .number == $e.number)) | .paths[]] | unique) as $paths
@@ -321,6 +339,7 @@ why_run() {
   out=$(jq -s --arg project "$project" --arg slug "$slug" --arg ref "$ref" --arg refSource "$ref_source" \
     --arg sha "$sha" --arg path "$path" --argjson start "$start" --argjson end "$end" \
     --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
+    --argjson SHALLOW "$([[ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] && echo true || echo false)" \
     --slurpfile Nf "$tmp/normal.json" --slurpfile Wf "$tmp/ws.json" \
     --slurpfile Cf "$tmp/cands.json" --slurpfile Lf "$tmp/lookup.json" \
     '. as $EV | $Nf[0] as $N | $Wf[0] as $W | $Cf[0] as $C | $Lf[0] as $LOOKUP | '"$_WHY_ASSEMBLE_JQ" "$tmp/evidence.jsonl") \
