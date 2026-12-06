@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`scripts/rules-selection-replay.sh` replays which review rules a set of
+  changes picks, before and after a change to the selection code, with no
+  model.** Each input row names a repository and a base and head commit (or a
+  project and a saved file list). The script runs this checkout's `lib/` and
+  the `lib/` of `--before-ref` (default `origin/main`) on the same rules
+  directory and prints the picked layers and rule ids side by side, with a
+  count of rows whose selection changed. It only reads the repositories it is
+  given (`git ls-tree`, `show` and `diff`).
 - **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
   outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code
   unchanged. `action` is one of `opened`, `exists`, `would_open`,
