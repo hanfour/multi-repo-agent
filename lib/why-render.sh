@@ -24,7 +24,9 @@ def quote_line:
   elif .kind == "review-comment" then "\(who) wrote in a review comment on \(.path):\(.line // "?"): \(.text | q) \(.url)"
   else "issue \(.repo)#\(.number), mentioned in the PR text, opened by \(who), says: \(.text | q) \(.url)" end;
 def diff_lines:
-  if .diff then
+  if .diff.status == "unavailable" then
+    "  the diff of \(.diff.paths | join(", ")) in \(.commit | short) could not be read: \(.diff.error)"
+  elif .diff then
     "  diff of \(.diff.paths | join(", ")) in \(.commit | short):",
     (.diff.text | rtrimstr("\n") | split("\n")[] | "    \(.)"),
     (if .diff.truncated then "  (diff truncated: the first \(.diff.text | utf8bytelength) of \(.diff.bytes) bytes shown)" else empty end)
@@ -46,9 +48,7 @@ def blame_lines($b):
      (if (.history.truncatedAt | length) > 0 then
         "", "This is a shallow clone and its history stops at \(.history.truncatedAt | map(short) | join(", ")). Lines marked \"history truncated\" were written there or earlier, so they are not attributed to a change. Fetch the full history (git fetch --unshallow) to attribute them."
       else empty end),
-     (if .mraAccount and .mraAccount.login == null then
-        "", "The account mra posts as is unknown, so text from it cannot be told from a person\u0027s."
-      else empty end),
+     (if (.notes | length) > 0 then "", .notes[] else empty end),
      (.candidates[] | . as $c
       | "",
         (if $c.prLookup.status != "complete" then
@@ -70,7 +70,8 @@ def blame_lines($b):
         "PR #\(.number) \"\(.title // "(title not read)")\" \(.url), \(.state // "state not read")\(if .mergedAt then " \(.mergedAt)" else "" end)",
         "  sources: PR: \(.sources.pr | status_text); commits: \(.sources.commits | status_text); comments: \(.sources.issueComments | status_text); reviews: \(.sources.reviews | status_text); review comments: \(.sources.reviewComments | status_text)",
         (.mentions[] | "  issue \(.repo)#\(.number) \(.status) (\(.foundIn | join(", "))): \(.fetch | status_text)"),
-        "  snapshot: \(.snapshot) (sha256 \(.snapshotSha256))",
+        (if .snapshotSha256 then "  snapshot: \(.snapshot) (sha256 \(.snapshotSha256))"
+         else "  snapshot: not saved (\(.snapshotStatus.error)); these quotes cannot be checked against a stored file" end),
         (if .freshness then "  this snapshot from \(.capturedAt) could not be re-checked: \(.freshness.error)" else empty end),
         (.quotes[] | "PR #\($e.number) (\($rel)): \(quote_line)"))
    end)

@@ -159,20 +159,27 @@ _why_commit_facts() {
 }
 
 # _why_commit_diff <project-dir> <sha> <path>...: what the commit changed in
-# those paths, as {paths, text, bytes, truncated, limitBytes}. The text keeps
-# whole lines up to the limit; bytes is the size of the whole diff.
+# those paths, as {status: "complete", paths, text, bytes, truncated,
+# limitBytes}. The text keeps whole lines up to the limit; bytes is the size of
+# the whole diff. When git fails, whatever it printed is dropped:
+# {status: "unavailable", paths, error}.
 _WHY_MAX_DIFF_BYTES=8000
 _why_commit_diff() {
   local dir="$1" sha="$2" f bytes
   shift 2
   f=$(mktemp)
-  git -C "$dir" -c core.quotePath=false show --no-color --no-ext-diff --format= -M "$sha" -- "$@" > "$f"
+  if ! git -C "$dir" -c core.quotePath=false show --no-color --no-ext-diff --format= -M "$sha" -- "$@" > "$f" 2> "$f.err"; then
+    jq -cn --arg e "$(tr '\n' ' ' < "$f.err" | sed 's/ *$//' | cut -c1-300)" \
+      '{status: "unavailable", paths: $ARGS.positional, error: (if $e == "" then "git show failed" else $e end)}' --args "$@"
+    rm -f "$f" "$f.err"
+    return 0
+  fi
   bytes=$(wc -c < "$f" | tr -d ' ')
   LC_ALL=C awk -v max="$_WHY_MAX_DIFF_BYTES" '{ n += length($0) + 1; if (n > max) exit; print }' "$f" > "$f.cut"
   jq -cn --rawfile t "$f.cut" --argjson bytes "$bytes" --argjson max "$_WHY_MAX_DIFF_BYTES" \
-    '{paths: $ARGS.positional, text: $t, bytes: $bytes, truncated: ($bytes > $max), limitBytes: $max}' \
+    '{status: "complete", paths: $ARGS.positional, text: $t, bytes: $bytes, truncated: ($bytes > $max), limitBytes: $max}' \
     --args "$@"
-  rm -f "$f" "$f.cut"
+  rm -f "$f" "$f.cut" "$f.err"
 }
 
 # _why_add_diffs <project-dir> <candidates-file> <lookup-file>: each candidate
@@ -272,6 +279,12 @@ def quotes($paths):
   classification: $CLASS,
   blamePolicy: "-M -C (moves within the file and from files changed in the same commit); renames followed",
   mraAccount: $ACCT,
+  notes: ((if ($ACCT | type) == "object" and $ACCT.login == null then
+             ["The account mra posts as could not be determined (\($ACCT.error // "no answer")), so text without an mra marker is labelled unknown, not human."]
+           else [] end)
+          + (if any($EV[] | .. | objects | select(has("author") and (has("body") or has("message"))); (.author // "") == "")
+             then ["Some texts have no author (a deleted account, or none recorded), so they are labelled unknown, not human."]
+             else [] end)),
   blame: {normal: $N, ignoreWhitespace: $W, whitespaceDiffers: ($N != $W)},
   history: {shallow: $SHALLOW,
             truncatedAt: ([$N[], $W[] | select(.historyTruncated) | .commit] | unique)},
@@ -280,7 +293,7 @@ def quotes($paths):
     | ([$path] + [$cands[] | select(any(.prs[]; .number == $e.number)) | .paths[]] | unique) as $paths
     | {number, url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)"),
        title: .pr.title, state: .pr.state, author: .pr.author, mergedAt: .pr.mergedAt,
-       snapshot: ($snapdir + "/prs/\(.number)/evidence.json"), snapshotSha256, capturedAt, complete,
+       snapshot: ($snapdir + "/prs/\(.number)/evidence.json"), snapshotSha256, snapshotStatus: (.snapshotStatus // {status: "saved"}), capturedAt, complete,
        freshness: (.freshness // null), sources, mentionSearch,
        mentions: [.mentions[] | {repo, number, url, status, foundIn,
                   fetch: ({status: .fetch.status} + (if .fetch.error then {error: .fetch.error} else {} end))}],

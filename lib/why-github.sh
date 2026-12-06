@@ -129,11 +129,10 @@ _why_commit_prs() {
 # bytes differ. Returns 0 when it wrote.
 _why_write_if_changed() {
   local file="$1" tmp
-  mkdir -p "$(dirname "$file")"
-  tmp=$(mktemp "$file.XXXXXX")
-  cat > "$tmp"
+  mkdir -p "$(dirname "$file")" && tmp=$(mktemp "$file.XXXXXX") || return 1
+  cat > "$tmp" || { rm -f "$tmp"; return 1; }
   if [[ -f "$file" ]] && cmp -s "$tmp" "$file"; then
     rm -f "$tmp"; return 1
   fi
-  mv "$tmp" "$file"
+  mv "$tmp" "$file" || { rm -f "$tmp"; return 1; }
 }

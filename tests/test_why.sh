@@ -217,14 +217,11 @@ fx "$(list_path "$API/pulls/3/commits")" "[$(pr_commit "$SQUASHED_1" 'first try'
 fx "$(list_path "$API/pulls/3/reviews")" "[$(review 301 mra-bot COMMENTED '## MRA Code Review Summary
 
 Status: COMMENT'),$(review 302 erin APPROVED 'Looks right to me.')]"
-# A finding as mra posts it inline (lib/review-post.sh), not a hand-written imitation.
-posted_finding() {
-  ( source "$MRA_DIR/lib/review-post.sh"
-    _review_inline_comments "$(jq -cn --arg s "$1" --arg b "$2" '{comments: [{severity: $s, path: "src/main.js", line: 2, body: $b}]}')" ) \
-    | jq -r '.[0].body'
-}
-MRA_FINDING=$(posted_finding HIGH 'mul overflows for large inputs')
-fx "$(list_path "$API/pulls/3/comments")" "[$(comment 311 mra-bot User "$MRA_FINDING" src/main.js),$(comment 312 frank User 'Unrelated file.' other.js),$(comment 313 mra-bot User 'Fixed in the next push.' src/main.js),$(comment 314 'dependabot[bot]' Bot 'Bump.' src/main.js),$(comment 315 erin User 'Why a loop here?' src/main.js)]"
+# 311 is a finding as lib/review-post.sh posts it inline. 316 is from a deleted
+# account, which GitHub returns with no user.
+MRA_FINDING='**[HIGH]** mul overflows for large inputs'
+GHOST=$(comment 316 x User 'Is this tested?' src/main.js | jq -c '.user = null')
+fx "$(list_path "$API/pulls/3/comments")" "[$(comment 311 mra-bot User "$MRA_FINDING" src/main.js),$(comment 312 frank User 'Unrelated file.' other.js),$(comment 313 mra-bot User 'Fixed in the next push.' src/main.js),$(comment 314 'dependabot[bot]' Bot 'Bump.' src/main.js),$(comment 315 erin User 'Why a loop here?' src/main.js),$GHOST]"
 fx_next "$(list_path "$API/pulls/3/comments")"
 fx_fail "$(list_path "$API/pulls/3/comments" 2)" 'gh: Server Error (HTTP 502)'
 fx user "$(user detected-account)"
@@ -313,6 +310,8 @@ check "severity-marked comment by mra's account is mra" mra "$(origin_of 311)"
 check "mra's account without a marker is unknown" unknown "$(origin_of 313)"
 check "bot account is bot" bot "$(origin_of 314)"
 check "human review comment is human" human "$(origin_of 315)"
+check "a text with no author is unknown, not human" unknown "$(origin_of 316)"
+check "a text with no author is noted once" 1 "$(jq '[.notes[] | select(test("no author"))] | length' <<<"$out")"
 check "review comments on other files are not quoted" "" "$(origin_of 312)"
 check "review comment keeps its diff position" '{"line":2,"side":"RIGHT","commitId":"abc","originalCommitId":"def","diffHunk":"@@ -1,3 +1,3 @@"}' \
   "$(ev 3 | jq -c '.quotes[] | select(.id == 315) | {line, side, commitId, originalCommitId, diffHunk}')"
@@ -394,6 +393,7 @@ contains "text: partial source said not read" "review comments: partial" "$text"
 contains "text: both blames shown when they differ" "Blame ignoring whitespace" "$text"
 contains "text: mra text labelled" "@mra-bot (mra) wrote in a review (COMMENTED)" "$text"
 contains "text: snapshot hash shown" "sha256 $(file_sha "$STORE/prs/1/evidence.json")" "$text"
+check "text: the no-author note is printed once" 1 "$(grep -c 'no author' <<<"$text")"
 
 # --- second run: cached lookup, unchanged snapshots not rewritten -------------
 touch -t 200001010000 "$snap1" "$STORE/prs/3/evidence.json" "$STORE/prs/3/raw/reviews.json"
@@ -452,6 +452,84 @@ check "edited body is what is quoted" "Edited: addition is for invoices." \
   "$(jq -r '.evidence[] | select(.number == 1) | .quotes[] | select(.kind == "pr-body") | .text' <<<"$out")"
 check "raw PR is rewritten" "Edited: addition is for invoices." "$(jq -r .body "$STORE/prs/1/raw/pr.json")"
 
+# --- quotes and their hash come from the same bytes --------------------------
+# Another run may replace the snapshot while this one reads it. A hook swaps the
+# file after every cat or cp of it, each version differing only in capturedAt,
+# and keeps each version: the hash returned must be of the version quoted.
+HOOK="$TMP/swap-hook"; VERSIONS="$TMP/snapshot-versions"
+mkdir -p "$HOOK" "$VERSIONS"
+for tool in cat cp; do
+  real=$(command -v "$tool")
+  cat > "$HOOK/$tool" <<HOOKED
+#!/usr/bin/env bash
+"$real" "\$@"; rc=\$?
+if [[ " \$* " == *" \$SWAP_SNAPSHOT "* && -f "\$SWAP_SNAPSHOT" ]]; then
+  v=\$(jq -r .capturedAt "\$SWAP_SNAPSHOT")
+  "$real" "\$SWAP_SNAPSHOT" "$VERSIONS/\$v.json"
+  jq --arg v "swapped-\$(date +%s%N)-\$RANDOM" '.capturedAt = \$v' "\$SWAP_SNAPSHOT" > "\$SWAP_SNAPSHOT.swap" \
+    && mv "\$SWAP_SNAPSHOT.swap" "\$SWAP_SNAPSHOT"
+fi
+exit \$rc
+HOOKED
+  chmod +x "$HOOK/$tool"
+done
+bound_to_quoted() { # evidence-json -> yes when its hash is of the version it quotes
+  local v; v=$(jq -r .capturedAt <<<"$1")
+  [[ -f "$VERSIONS/$v.json" && "$(file_sha "$VERSIONS/$v.json")" == "$(jq -r .snapshotSha256 <<<"$1")" ]] && echo yes || echo no
+}
+out=$(SWAP_SNAPSHOT="$snap1" PATH="$HOOK:$PATH" "$MRA" why "$PROJECT" src/main.js:1 --as-account mra-bot --json 2>"$TMP/stderr")
+check "a current snapshot replaced while read: hash is of the version quoted" yes \
+  "$(bound_to_quoted "$(jq -c '.evidence[] | select(.number == 1)' <<<"$out")")"
+fx_fail "$API/pulls/1" 'gh: Server Error (HTTP 502)'
+out=$(SWAP_SNAPSHOT="$snap1" PATH="$HOOK:$PATH" "$MRA" why "$PROJECT" src/main.js:1 --as-account mra-bot --json 2>"$TMP/stderr")
+check "an unverifiable snapshot replaced while read: hash is of the version quoted" yes \
+  "$(bound_to_quoted "$(jq -c '.evidence[] | select(.number == 1)' <<<"$out")")"
+fx_unfail "$API/pulls/1"
+
+# A snapshot that cannot be saved is not bound to the old file's hash.
+before=$(file_sha "$snap1")
+fx "$API/pulls/1" "$(pr_json 1 'Edited again: refunds too.' 2026-03-01T00:00:00Z "$MERGE_1" "$C1")"
+chmod 555 "$STORE/prs/1"
+out=$(why_json src/main.js:1 --as-account mra-bot)
+chmod 755 "$STORE/prs/1"
+ev1=$(jq -c '.evidence[] | select(.number == 1)' <<<"$out")
+check "an unsaved snapshot leaves the stored file as it was" "$before" "$(file_sha "$snap1")"
+check "an unsaved snapshot has no hash" null "$(jq -r .snapshotSha256 <<<"$ev1")"
+check "an unsaved snapshot is unavailable" unavailable "$(jq -r .snapshotStatus.status <<<"$ev1")"
+contains "an unsaved snapshot says why" "could not save" "$(jq -r .snapshotStatus.error <<<"$ev1")"
+chmod 555 "$STORE/prs/1"
+text=$("$MRA" why "$PROJECT" src/main.js:1 --as-account mra-bot 2>/dev/null)
+chmod 755 "$STORE/prs/1"
+contains "text: an unsaved snapshot says it was not saved" "snapshot: not saved" "$text"
+out=$(why_json src/main.js:1 --as-account mra-bot)
+check "once saved, the snapshot is bound again" "$(file_sha "$snap1")" \
+  "$(jq -r '.evidence[] | select(.number == 1) | .snapshotSha256' <<<"$out")"
+
+# --- a no-PR commit whose diff git cannot read --------------------------------
+GITSTUB="$TMP/gitstub"; mkdir -p "$GITSTUB"
+cat > "$GITSTUB/git" <<GIT
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [[ "\$a" == show ]]; then
+    "$(command -v git)" "\$@" | head -c 40
+    echo "fatal: simulated read failure" >&2
+    exit 128
+  fi
+done
+exec "$(command -v git)" "\$@"
+GIT
+chmod +x "$GITSTUB/git"
+out=$(PATH="$GITSTUB:$PATH" "$MRA" why "$PROJECT" src/main.js:7 --as-account mra-bot --json 2>"$TMP/stderr")
+c5=$(jq -c --arg c "$C5" '.candidates[] | select(.commit == $c)' <<<"$out")
+check "a failed diff is unavailable" unavailable "$(jq -r .diff.status <<<"$c5")"
+contains "a failed diff keeps git's error" "simulated read failure" "$(jq -r .diff.error <<<"$c5")"
+check "a failed diff quotes none of its partial output" null "$(jq -r .diff.text <<<"$c5")"
+text=$(PATH="$GITSTUB:$PATH" "$MRA" why "$PROJECT" src/main.js:7 --as-account mra-bot 2>/dev/null)
+contains "text: a failed diff says it could not be read" "could not be read" "$text"
+out=$(why_json src/main.js:7 --as-account mra-bot)
+check "a diff git read in full is complete" complete \
+  "$(jq -r --arg c "$C5" '.candidates[] | select(.commit == $c) | .diff.status' <<<"$out")"
+
 # --- no origin/HEAD: the default branch is not guessed -------------------------
 git -C "$PROJECT_DIR" remote set-head origin -d
 out=$(why_json src/main.js:1); rc=$?
@@ -507,16 +585,55 @@ check "an unverifiable snapshot's quotes are bound to its hash" "$(file_sha "$ST
   "$(jq -r .snapshotSha256 <<<"$ev3")"
 fx_unfail "$API/pulls/3"
 
-# mra's follow-up comment for findings GitHub refused inline is mra's output.
-fallback_origin=$(
-  # shellcheck source=/dev/null
-  source "$MRA_DIR/lib/review-pr-threads.sh"
-  # shellcheck source=/dev/null
-  source "$MRA_DIR/lib/why-evidence.sh"
-  jq -rn --arg acct "someone" --arg summary "$MRA_POSTED_SUMMARY_RE" --arg finding "$MRA_POSTED_FINDING_RE" \
-    "$_WHY_ORIGIN_JQ"'{body: "### MRA: findings that could not be posted inline\n\nThe review above lists these by location instead.", author: "someone"} | why_origin($acct; $summary; $finding)'
-)
-check "mra's not-posted-inline follow-up comment is origin mra" mra "$fallback_origin"
+# The account mra posts as cannot be determined: nothing unmarked is human.
+fx_fail user 'gh: Bad credentials (HTTP 401)'
+out=$(why_json src/main.js:4-6)
+ev3=$(jq -c '.evidence[] | select(.number == 3)' <<<"$out")
+check "an undetermined account is null" null "$(jq -r .mraAccount.login <<<"$out")"
+check "without mra's account, a person's review is unknown" unknown \
+  "$(jq -r '.quotes[] | select(.id == 302) | .origin' <<<"$ev3")"
+check "without mra's account, a person's review comment is unknown" unknown \
+  "$(jq -r '.quotes[] | select(.id == 315) | .origin' <<<"$ev3")"
+check "without mra's account, no text is human" 0 "$(jq '[.quotes[] | select(.origin == "human")] | length' <<<"$ev3")"
+check "without mra's account, the summary is still mra" mra \
+  "$(jq -r '.quotes[] | select(.id == 301) | .origin' <<<"$ev3")"
+check "an undetermined account is noted once" 1 "$(jq '[.notes[] | select(test("could not be determined"))] | length' <<<"$out")"
+text=$("$MRA" why "$PROJECT" src/main.js:4-6 2>/dev/null)
+check "text: the undetermined-account note is printed once" 1 "$(grep -c 'could not be determined' <<<"$text")"
+fx_unfail user
+
+# What mra posts, recognised by `mra why` whoever the account: a severity
+# prefix (bold as posted inline, bare as older reviews wrote it) is mra only
+# from mra's account and unknown from any other, never human.
+origin_for() { # account author body
+  ( source "$MRA_DIR/lib/why-github.sh"; source "$MRA_DIR/lib/why-evidence.sh"
+    jq -cn --arg a "$2" --arg b "$3" '{author: $a, body: $b}' | _why_relabel "$1" | jq -r .origin )
+}
+for sev in CRITICAL HIGH MEDIUM LOW; do
+  for body in "**[$sev]** x is wrong" "[$sev] x is wrong"; do
+    check "'$body' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
+    check "'$body' from another account is unknown" unknown "$(origin_for mra-bot erin "$body")"
+    check "'$body' with mra's account undetermined is unknown" unknown "$(origin_for "" erin "$body")"
+  done
+done
+for body in '## MRA Code Review Summary
+
+Status: COMMENT' 'summary
+
+MRA artifact: deadbeef' '### MRA: findings that could not be posted inline
+
+The review above lists these by location instead.'; do
+  check "'${body%%$'\n'*}' is mra" mra "$(origin_for mra-bot someone "$body")"
+done
+check "unmarked text from another account is human" human "$(origin_for mra-bot erin 'Why a loop here?')"
+check "unmarked text with mra's account undetermined is unknown" unknown "$(origin_for "" erin 'Why a loop here?')"
+check "unmarked text with no author is unknown" unknown "$(origin_for mra-bot "" 'Why a loop here?')"
+
+# Every severity prefix and heading the review posts is one `mra why` knows.
+while IFS= read -r posted; do
+  [[ -n "$posted" ]] || continue
+  check "posted marker '$posted' is recognised" mra "$(origin_for mra-bot mra-bot "$posted rest")"
+done < <(grep -oE '\*\*\[[A-Z]+\]\*\* |## MRA Code Review Summary|### MRA: findings that could not be posted inline' "$MRA_DIR/lib/review-post.sh" | sort -u)
 
 # --- an output that cannot be assembled is an error, not an empty answer -------
 REAL_JQ=$(command -v jq)

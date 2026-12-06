@@ -9,20 +9,27 @@
 
 # shellcheck shell=bash
 
-# Origin of one text, from its author and its body. `mra` is recognised by the
-# markers mra writes (the same patterns the review uses for its own prior
-# findings). A finding's severity prefix is easy to type by hand, so it counts
-# as mra only from the account mra posts as, and is `unknown` from any other.
-# Text from mra's account with no marker is `unknown`: that account is shared
-# with a person, so nothing says who wrote it. Machine origins never support a
-# reason on their own.
+# What mra writes into what it posts: the review summary heading, the artifact
+# line, the heading of the follow-up comment listing findings GitHub refused
+# inline, and a finding's severity prefix, bold as lib/review-post.sh posts it
+# inline and bare as older reviews wrote it. The review's own prior-finding
+# check (lib/review-pr-threads.sh) is deliberately narrower; see #98.
+_WHY_MRA_SUMMARY_RE='MRA artifact:|## MRA Code Review Summary|### MRA: findings that could not be posted inline'
+_WHY_MRA_FINDING_RE='^\s*(\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*|\[(CRITICAL|HIGH|MEDIUM|LOW)\])'
+
+# Origin of one text, from its author and its body. A severity prefix is easy
+# to type by hand, so it counts as mra only from the account mra posts as and
+# is `unknown` from any other. Unmarked text is `human` only when it is known
+# not to come from mra's account: from that account (shared with a person),
+# with that account undetermined, or with no author, it is `unknown`. Machine
+# origins never support a reason on their own.
 _WHY_ORIGIN_JQ='
 def why_origin($acct; $summary; $finding):
   (.body // .message // "") as $b | (.author // "") as $l
   | if ($b | test($summary)) then "mra"
     elif ($b | test($finding)) then (if $acct != "" and $l == $acct then "mra" else "unknown" end)
     elif (.authorType // "") == "Bot" or ($l | endswith("[bot]")) then "bot"
-    elif $acct != "" and $l == $acct then "unknown"
+    elif $acct == "" or $l == "" or $l == $acct then "unknown"
     else "human" end;
 '
 
@@ -122,7 +129,7 @@ _why_add_hashes() {
 }
 
 _why_relabel() {
-  jq --arg acct "$1" --arg summary "$MRA_POSTED_SUMMARY_RE" --arg finding "$MRA_POSTED_FINDING_RE" \
+  jq --arg acct "$1" --arg summary "$_WHY_MRA_SUMMARY_RE" --arg finding "$_WHY_MRA_FINDING_RE" \
     "$_WHY_ORIGIN_JQ"'
     .mraAccount = (if $acct == "" then null else $acct end)
     | walk(if type == "object" and has("author") and (has("body") or has("message"))
@@ -132,17 +139,24 @@ _why_relabel() {
 # Same evidence apart from when it was read.
 _why_canonical() { jq -S 'walk(if type == "object" then del(.capturedAt) else . end)' "$1"; }
 
-# _why_keep_snapshot <snapshot> <candidate-file>: the candidate replaces the
-# snapshot only when it says something different. Prints what is kept.
+# _why_keep_snapshot <snapshot> <stored-copy> <candidate-file>: the candidate
+# replaces the snapshot only when it says something different from the copy of
+# the snapshot read earlier (empty when there was none). Prints the path of what
+# is kept; fails when the candidate could not be saved.
 _why_keep_snapshot() {
-  local snap="$1" cand="$2"
-  if [[ -f "$snap" ]] && [[ "$(_why_canonical "$snap")" == "$(_why_canonical "$cand")" ]]; then
-    cat "$snap"
+  local snap="$1" stored="$2" cand="$3"
+  if [[ -n "$stored" ]] && [[ "$(_why_canonical "$stored")" == "$(_why_canonical "$cand")" ]]; then
+    printf '%s' "$stored"
+  elif _why_write_if_changed "$snap" < "$cand" || cmp -s "$snap" "$cand"; then
+    printf '%s' "$cand"
   else
-    _why_write_if_changed "$snap" < "$cand" || true
-    cat "$cand"
+    return 1
   fi
 }
+
+# _why_bind <evidence-file>: the evidence with snapshotSha256, the hash of
+# exactly those bytes, so quotes and hash come from one copy.
+_why_bind() { jq --arg h "$(_why_sha256 < "$1")" '.snapshotSha256 = $h' "$1"; }
 
 _why_write_raw() {
   local raw="$1" tmp="$2" name
@@ -188,25 +202,28 @@ _why_capture() {
 # why_pr_evidence <project> <slug> <n> <mra-account>: the PR's evidence JSON,
 # from the store when it is still current, otherwise captured again, with
 # snapshotSha256: the sha256 of the evidence.json the quotes are read from, so
-# a quote can be checked against the exact file later.
+# a quote can be checked against the exact file later. The stored snapshot is
+# read once, into a copy, and everything returned comes from that copy or from
+# what was written. A capture that cannot be saved has no hash and says so.
 why_pr_evidence() {
-  local project="$1" slug="$2" n="$3" acct="$4" dir snap tmp pr_res
+  local project="$1" slug="$2" n="$3" acct="$4" dir snap tmp pr_res stored="" kept
   dir="$(_why_knowledge_dir "$project")/prs/$n"
   snap="$dir/evidence.json"
   tmp=$(mktemp -d)
+  if [[ -f "$snap" ]] && cp "$snap" "$tmp/stored.json"; then stored="$tmp/stored.json"; fi
   pr_res=$(_why_gh_object "repos/$slug/pulls/$n")
   printf '%s' "$pr_res" > "$tmp/pr-result.json"
-  if [[ -f "$snap" ]] && jq -e --slurpfile r "$tmp/pr-result.json" '
+  if [[ -n "$stored" ]] && jq -e --slurpfile r "$tmp/pr-result.json" '
       .complete == true and .pr.state != "open" and $r[0].status == "complete"
-      and .pr.updatedAt == $r[0].value.updated_at' "$snap" >/dev/null 2>&1; then
-    cp "$snap" "$tmp/evidence.json"
-  elif [[ -f "$snap" ]] && [[ "$(jq -r .status <<<"$pr_res")" != complete ]]; then
+      and .pr.updatedAt == $r[0].value.updated_at' "$stored" >/dev/null 2>&1; then
+    cp "$stored" "$tmp/evidence.json"
+  elif [[ -n "$stored" ]] && [[ "$(jq -r .status <<<"$pr_res")" != complete ]]; then
     # GitHub cannot be asked whether the snapshot is current; answer from it
     # and say so, rather than replacing it with a capture of nothing. The
     # snapshot itself is left as it is.
-    _why_relabel "$acct" < "$snap" \
-      | jq --arg e "$(jq -r .error <<<"$pr_res")" --arg h "$(_why_sha256 < "$snap")" \
-          '.freshness = {status: "unverified", error: $e} | .snapshotSha256 = $h'
+    _why_relabel "$acct" < "$stored" > "$tmp/labelled.json"
+    jq --arg e "$(jq -r .error <<<"$pr_res")" --arg h "$(_why_sha256 < "$stored")" \
+      '.freshness = {status: "unverified", error: $e} | .snapshotSha256 = $h' "$tmp/labelled.json"
     rm -rf "$tmp"
     return 0
   else
@@ -215,7 +232,11 @@ why_pr_evidence() {
     _why_write_raw "$dir/raw" "$tmp"
   fi
   _why_relabel "$acct" < "$tmp/evidence.json" > "$tmp/labelled.json"
-  _why_keep_snapshot "$snap" "$tmp/labelled.json" > "$tmp/kept.json"
-  jq --arg h "$(_why_sha256 < "$snap")" '.snapshotSha256 = $h' "$tmp/kept.json"
+  if kept=$(_why_keep_snapshot "$snap" "$stored" "$tmp/labelled.json"); then
+    _why_bind "$kept"
+  else
+    jq --arg e "could not save $snap" \
+      '.snapshotSha256 = null | .snapshotStatus = {status: "unavailable", error: $e}' "$tmp/labelled.json"
+  fi
   rm -rf "$tmp"
 }

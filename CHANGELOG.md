@@ -29,7 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it is re-checked after a week; when that re-check fails the cached PRs answer,
   marked `freshness: unverified`. A commit with no PR is returned with its
   message, author and its diff of the paths its lines lived in (whole lines up
-  to 8000 bytes, with the full size and whether it was truncated). Each
+  to 8000 bytes, with the full size and whether it was truncated); when
+  `git show` fails the diff is `unavailable` with git's error, and nothing it
+  printed before failing is shown. Each
   PR's evidence (the PR, its commits, comments, reviews, review comments with
   their diff position, and issues its body and commit messages mention) is kept
   in `~/.mra/knowledge/<project>/prs/<n>/evidence.json` and `raw/`, every source
@@ -37,15 +39,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with gh's error. A failed read is never an empty one. A snapshot is read again
   when it is open, not complete, or older than the PR's `updated_at`, and a read
   that finds the same texts rewrites nothing. Texts carry an origin: `mra` for
-  the markers mra writes (the same patterns the review uses to find its own
-  findings), `bot` for bot accounts, `unknown` for unmarked text from the
+  mra's summary heading, artifact line and not-posted-inline heading, and for
+  a severity prefix (`**[HIGH]**` or `[HIGH]`, CRITICAL to LOW) from the
   account mra posts as (`--as-account`, else `ghAccounts[<owner>]` in the
-  config, else the account gh is logged in as), `human` otherwise. Output quotes
+  config, else the account gh is logged in as); `bot` for bot accounts;
+  `unknown` for a severity prefix from any other account, and for unmarked
+  text from mra's account, with no author, or from anyone when mra's account
+  could not be determined (the output then says so once); `human` otherwise.
+  Output quotes
   sources verbatim with permalinks the program builds (path segments
   percent-encoded): the PR body by paragraph, review comments on the files the
   lines lived in (non-ASCII old paths included), everything else whole. Each
   PR's quotes carry `snapshotSha256`, the hash of the evidence.json they were
-  read from. Origins are labelled for the account of the current run, also
+  read from: the stored file is read once and the quotes and the hash come
+  from that copy, or from the bytes written. A snapshot that could not be
+  saved has no hash and `snapshotStatus: unavailable` with the reason. Origins are labelled for the account of the current run, also
   when an unverifiable snapshot answers.
   sources verbatim with permalinks the program builds: the PR body by paragraph,
   review comments on the files the lines lived in, everything else whole.
