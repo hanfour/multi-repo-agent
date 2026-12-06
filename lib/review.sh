@@ -341,8 +341,11 @@ ${structural_context}"
   repository_guidance=$(review_context_build "$project_dir")
   review_instruction_context="$repository_guidance"
   if declare -F review_rules_context_append >/dev/null 2>&1; then
+    local diff_end
+    diff_end=$(review_diff_head "$project_dir" "$mode" "$range_expr") \
+      || diff_end="$REVIEW_RULES_REVISION_UNKNOWN"
     review_instruction_context=$(review_rules_context_append \
-      "$repository_guidance" "$project_dir" "$changed_files_for_strategy")
+      "$repository_guidance" "$project_dir" "$changed_files_for_strategy" "$diff_end")
   fi
   if [[ -n "$review_instruction_context" ]]; then
     if [[ -n "$pkb_context" ]]; then

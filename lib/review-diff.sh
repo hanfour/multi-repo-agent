@@ -103,11 +103,39 @@ review_range_resolves() {
 # Fails when git fails. An empty list means "no changes" and nothing else: a
 # listing that could not be read (a partial clone whose lazy fetch of a tree
 # timed out) used to come back empty, and callers took it for an empty diff.
+#
+# Names are printed as themselves: by default git prints a non-ASCII name as
+# "app/\344\275\277.rb", which no suffix or module-path match recognises.
 review_diff_files() {
   local project_dir="$1" mode="$2" arg="${3:-}"
-  if [[ "$mode" == "working" ]]; then
-    git -C "$project_dir" diff --no-ext-diff --no-textconv --name-only HEAD 2>/dev/null
-  else
-    git -C "$project_dir" diff --no-ext-diff --no-textconv --name-only "$arg" 2>/dev/null
-  fi
+  local -a range=("$arg")
+  [[ "$mode" == "working" ]] && range=(HEAD)
+  git -C "$project_dir" -c core.quotepath=false \
+    diff --no-ext-diff --no-textconv --name-only "${range[@]}" 2>/dev/null
+}
+
+# The commit a review's diff ends at, whose tree a review reads. Prints nothing
+# when the diff ends at the working tree, and fails when git cannot say.
+#
+# git rev-parse lists the commits a range names, excluded ones prefixed with ^,
+# and git diff compares according to that list, so the end is read from it:
+#   any excluded commit        the first listed one (A..B, A...B, A.., C^!, C^-)
+#   one commit, none excluded  the working tree (C, HEAD^{/fix..}, a root's C^!)
+#   two commits, none excluded the second (M^@ for a two-parent merge M)
+# Anything else, or a list git cannot produce, fails.
+review_diff_head() {
+  local project_dir="$1" mode="$2" arg="${3:-}" listed
+  [[ "$mode" == working ]] && return 0
+  listed=$(git -C "$project_dir" rev-parse "$arg" -- 2>/dev/null) || return 1
+  printf '%s\n' "$listed" | awk '
+    $0 == "--" { next }
+    /^\^[0-9a-f]+$/ { excluded++; next }
+    /^[0-9a-f]+$/ { commit[++count] = $0; next }
+    { unknown = 1 }
+    END {
+      if (unknown || count == 0) exit 1
+      if (excluded) printf "%s", commit[1]
+      else if (count == 2) printf "%s", commit[2]
+      else if (count != 1) exit 1
+    }'
 }

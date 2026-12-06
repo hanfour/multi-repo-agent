@@ -78,6 +78,69 @@ case "$only_gen" in *pnpm-lock.yaml*) : ;; *) echo "FAIL: generated-only change 
 raw=$(MRA_REVIEW_QUOTE_GENERATED=1 review_diff_text "$G" range "$GA..$GB")
 case "$raw" in *LOCKFILE-CONTENT-MARKER*) : ;; *) echo "FAIL: MRA_REVIEW_QUOTE_GENERATED=1 should restore full content"; errors=$((errors+1)) ;; esac
 
+# A non-ASCII file name is listed as the name itself. git quotes it as
+# "app/\344\275\277.rb" by default, which no suffix or path match recognises.
+U="$TEST_DIR/unicode"
+git -C "$TEST_DIR" init -b main unicode &>/dev/null
+git -C "$U" config user.email t@t.t; git -C "$U" config user.name t
+mkdir -p "$U/app/models"
+printf 'class A; end\n' > "$U/app/models/使用者.rb"
+git -C "$U" add .; git -C "$U" commit -m c1 &>/dev/null
+UA=$(git -C "$U" rev-parse HEAD)
+printf 'class A; def b; end; end\n' > "$U/app/models/使用者.rb"
+git -C "$U" commit -am c2 &>/dev/null
+UB=$(git -C "$U" rev-parse HEAD)
+unicode_files=$(review_diff_files "$U" range "$UA..$UB")
+[[ "$unicode_files" == "app/models/使用者.rb" ]] \
+  || { echo "FAIL: range changed-files should name a non-ASCII file as itself: $unicode_files"; errors=$((errors+1)); }
+printf '# edited\n' >> "$U/app/models/使用者.rb"
+unicode_files=$(review_diff_files "$U" working "")
+[[ "$unicode_files" == "app/models/使用者.rb" ]] \
+  || { echo "FAIL: working changed-files should name a non-ASCII file as itself: $unicode_files"; errors=$((errors+1)); }
+
+# Where each range's diff ends, in a repository with a root commit, a commit
+# whose message contains "..", a two-parent merge and a three-parent merge.
+H="$TEST_DIR/heads"
+git -C "$TEST_DIR" init -b main heads &>/dev/null
+git -C "$H" config user.email t@t.t; git -C "$H" config user.name t
+commit_in_heads() {
+  git -C "$H" commit -q --allow-empty -m "$1" && git -C "$H" rev-parse HEAD
+}
+H0=$(commit_in_heads root)
+H1=$(commit_in_heads "fix.. the parser")
+git -C "$H" checkout -q -b side "$H0"
+SIDE=$(commit_in_heads side)
+git -C "$H" checkout -q main
+git -C "$H" merge -q --no-ff -m merge side
+MERGE=$(git -C "$H" rev-parse HEAD)
+for branch in o1 o2; do
+  git -C "$H" checkout -q -b "$branch" "$MERGE"
+  commit_in_heads "$branch" >/dev/null
+done
+git -C "$H" checkout -q main
+git -C "$H" merge -q --no-ff -m octopus o1 o2 >/dev/null
+OCTOPUS=$(git -C "$H" rev-parse HEAD)
+
+while IFS='|' read -r mode arg expected; do
+  if got=$(review_diff_head "$H" "$mode" "$arg"); then status=placed; else status=unplaced; fi
+  [[ "$status:$got" == "$expected" ]] \
+    || { echo "FAIL: review_diff_head $mode '$arg' should be [$expected]: [$status:$got]"; errors=$((errors+1)); }
+done <<CASES
+working||placed:
+range|$H0..$H1|placed:$H1
+range|$H0...$H1|placed:$H1
+range|$H0..|placed:$OCTOPUS
+range|$H1^!|placed:$H1
+range|$H1^-|placed:$H1
+range|$H1|placed:
+range|$H0^!|placed:
+range|HEAD^{/fix..}|placed:
+range|$MERGE^@|placed:$SIDE
+range|$OCTOPUS^@|unplaced:
+range|no-such-ref..$H1|unplaced:
+range|$H0..$H1..$MERGE|unplaced:
+CASES
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: review-diff range/working tests passed"
 else

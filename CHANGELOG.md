@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`scripts/rules-selection-replay.sh` replays which review rules a set of
+  changes picks, before and after a change to the selection code, with no
+  model.** Each input row names a repository and a base and head commit (or a
+  project and a saved file list). The script runs this checkout's `lib/` and
+  the `lib/` of `--before-ref` (default `origin/main`) on the same rules
+  directory and prints the picked layers and rule ids side by side, with
+  counts of rows whose selection stayed the same, changed, or could not be
+  computed. A row whose diff or any of whose manifests cannot be read is
+  printed as an `ERROR` row, never counted as unchanged, and makes the script
+  exit 1 after the summary. It runs on bash 3.2 and only reads the
+  repositories it is given (`git ls-tree`, `show`, `diff`, `rev-parse` and
+  `cat-file`).
 - **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
   outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code
   unchanged. `action` is one of `opened`, `exists`, `would_open`,
@@ -86,6 +98,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   baseline run that inherited it can be told apart.
 
 ### Fixed
+- **With `MRA_REVIEW_RULES_DIR` set, a `.ts` file picks the `nestjs` rule layer
+  only when the package it belongs to declares NestJS** (#92). The layer used
+  to follow file-name suffixes (`.controller.ts`, `.service.ts`) and
+  `backend`/`server`/`api` path segments. A NestJS service with camelCase file
+  names outside those directories got only `common`; an Angular `.service.ts`
+  got `nestjs`; and in a monorepo where `apps/api` declares `@nestjs/core`, a
+  frontend file under `apps/frontend/src/lib/api/` got `nestjs` too. A file
+  now belongs to the deepest `package.json` in the tree of the commit under
+  review whose directory contains it (the root's in a single-package repo;
+  copies under `node_modules`, `bower_components` and `vendor` are skipped),
+  and picks `nestjs` when that manifest lists `@nestjs/core` or
+  `@nestjs/common` in `dependencies` or `devDependencies`. Every package counts,
+  whether or not a workspace list covers it, and a workspace package does not
+  inherit the root's dependencies. The manifests are read where the diff ends,
+  which is taken from `git rev-parse` of the range, the same list `git diff`
+  compares: with any excluded commit the diff ends at the first listed one
+  (`--pr`, `A..B`, `A...B`, `A..`, `C^!`, `C^-`); with one commit and none
+  excluded it ends at the working tree (`--range C`, `HEAD^{/msg}`, a root
+  commit's `C^!`, and `--working` too); with two and none excluded, at the
+  second (`M^@` of a two-parent merge). At a commit, only the
+  `package.json` at each directory above a changed `.ts` file is looked up in
+  that commit's tree; at the working tree, the same paths are read from disk,
+  so a change under review that adds or removes `@nestjs/core`, or adds a
+  nested `package.json`, decides the layer. When git cannot say where the diff
+  ends, the file-name layers (`rails`, `vue`, `react`, `common`) are still
+  picked and only `nestjs` is left out, with the reason in the log. A
+  `package.json` that cannot be read or is not a JSON object picks nothing and
+  is named in the log.
+- **Every rule layer a review picks contributes at least one rule when the
+  rules directory has any for it, and the log names only the layers that
+  contributed** (#92). All picked layers' rules shared one citation ranking,
+  and Rails rules carry up to 40 citations against Vue's 12, so a change
+  touching `.rb` and `.vue` files got three Rails rules and no Vue rule while
+  the log said `layers=rails,vue,common`. Each layer's top rule now goes in
+  first; the rest of the budget follows the shared ranking as before. A
+  single-layer selection renders exactly as it did.
+- **A review's changed-file list and the PKB's stale-file list name non-ASCII
+  files as themselves** (#92). git printed them as
+  `"app/models/\344\275\277...rb"`, so the trailing quote defeated the suffix
+  match: a change touching only such files got no review rules, and the PKB
+  module mapping fed from the same list missed them. The PKB snapshot recorded
+  a file already dirty at snapshot time under that quoted name, found no such
+  file, and so never reported a later edit to it as stale. Both lists now come
+  from `git -c core.quotepath=false`.
 - **Posting a review reports what reached the PR, and fails when nothing
   did.** All four outcomes used to return 0 and log success. The plain-comment
   fallback ignored gh's result, so a token without write access printed
