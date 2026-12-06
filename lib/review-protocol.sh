@@ -169,8 +169,8 @@ _review_protocol_codex_auth_ready() {
   [[ -r "$source" ]] || return 0
   [[ -s "$source" ]] || return 1
   jq -e '.OPENAI_API_KEY | type == "string" and length > 0' "$source" >/dev/null 2>&1 || rc=$?
-  # jq -e exits 1 when the expression is false or null; 2 and above is an
-  # error reading or parsing the file.
+  # jq -e exits 1 when the expression is false or null; any other failure
+  # (an unreadable file, a parse or type error) is no verdict on the key.
   [[ "$rc" -ne 1 ]]
 }
 
