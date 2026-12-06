@@ -79,7 +79,7 @@ dev_project() {
 
   # 2 IMPLEMENT
   local out st
-  out=$(_dev_run_agent "$dir" implement "$task")
+  out=$(_dev_run_agent "$dir" implement "$task" "$project")
   st=$(_dev_parse_sentinel "$out")
   [[ "$st" == BLOCKED:* ]] && { _dev_escalate "$workspace" "$project" implement "${st#BLOCKED:}"; return 2; }
   _dev_progress "$dir" "$base" || { _dev_escalate "$workspace" "$project" implement "no diff produced"; return 2; }
@@ -99,7 +99,7 @@ dev_project() {
         continue ;;
       CHANGES_REQUESTED)
         [[ -n "$prev_fp" && "$fp" == "$prev_fp" ]] && { rm -f "$_rv_tmp"; _dev_escalate "$workspace" "$project" code "no progress: identical findings"; return 2; }
-        out=$(_dev_run_agent "$dir" fix "$(jq -r '(.comments//[])[]|"- [\(.severity)] \(.path):\(.line) — \(.body)"' "$MRA_REVIEW_RESULT_FILE" 2>/dev/null || true)")
+        out=$(_dev_run_agent "$dir" fix "$(jq -r '(.comments//[])[]|"- [\(.severity)] \(.path):\(.line) — \(.body)"' "$MRA_REVIEW_RESULT_FILE" 2>/dev/null || true)" "$project")
         st=$(_dev_parse_sentinel "$out")
         [[ "$st" == BLOCKED:* ]] && { rm -f "$_rv_tmp"; _dev_escalate "$workspace" "$project" fix "${st#BLOCKED:}"; return 2; }
         _dev_progress "$dir" "$base" || { rm -f "$_rv_tmp"; _dev_escalate "$workspace" "$project" fix "fix produced no diff"; return 2; }
@@ -162,7 +162,7 @@ _dev_pr_loop() {
         continue ;;
       CHANGES_REQUESTED)
         [[ -n "$prev_fp" && "$fp" == "$prev_fp" ]] && { rm -f "$_pr_rv_tmp"; _dev_escalate "$workspace" "$project" pr "no progress"; return 2; }
-        out=$(_dev_run_agent "$dir" fix "$(jq -r '(.comments//[])[]|"- [\(.severity)] \(.path):\(.line) — \(.body)"' "$MRA_REVIEW_RESULT_FILE" 2>/dev/null || true)")
+        out=$(_dev_run_agent "$dir" fix "$(jq -r '(.comments//[])[]|"- [\(.severity)] \(.path):\(.line) — \(.body)"' "$MRA_REVIEW_RESULT_FILE" 2>/dev/null || true)" "$project")
         st=$(_dev_parse_sentinel "$out")
         { [[ "$st" == BLOCKED:* ]] || ! _dev_progress "$dir" "$base"; } && { rm -f "$_pr_rv_tmp"; _dev_escalate "$workspace" "$project" pr "fix blocked or empty"; return 2; }
         prev_fp="$fp"; round=$((round+1))
