@@ -54,6 +54,14 @@ wait_for_pr_checks "$D" feat/x 10 0   # BARE (no `if`): returns 0; aborts here i
 echo "BARE_OK reached" >/dev/null     # reaching this line at all proves no internal abort
 rm -f "$CNT2"
 
+# --- 5d. gh older than 2.50 has no `pr checks --json`: read the plain output ---
+gh() { [[ "$*" == *--json* ]] && { echo "unknown flag: --json" >&2; return 1; }; printf 'build\tfail\t1m\thttps://x\nlint\tpass\t5s\thttps://y\n'; return 1; }
+[[ "$(pr_ci_state "$D" feat/x)" == failed ]] || { echo "FAIL: old gh: a failed check should read as failed"; errors=$((errors+1)); }
+gh() { [[ "$*" == *--json* ]] && { echo "unknown flag: --json" >&2; return 1; }; echo "no checks reported on the 'feat/x' branch" >&2; return 1; }
+[[ "$(pr_ci_state "$D" feat/x)" == none ]] || { echo "FAIL: old gh: no checks should read as none"; errors=$((errors+1)); }
+gh() { [[ "$*" == *--json* ]] && { echo "unknown flag: --json" >&2; return 1; }; echo "HTTP 401: Bad credentials" >&2; return 1; }
+[[ "$(pr_ci_state "$D" feat/x)" == error ]] || { echo "FAIL: old gh: a gh error should read as error"; errors=$((errors+1)); }
+
 unset -f gh
 rm -rf "$D"
 

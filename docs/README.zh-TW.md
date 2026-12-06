@@ -240,7 +240,7 @@ mra watch my-api                 # 檔案變更時自動測試
 | `git` | macOS 已預裝 |
 | `docker` | [Docker Desktop](https://docker.com) 或 [OrbStack](https://orbstack.dev) |
 | `jq` | `brew install jq` |
-| `gh` | `brew install gh` 然後 `gh auth login` |
+| `gh` | `brew install gh` 然後 `gh auth login`。2.50 以上版本讓 `branch merge` 從 `gh pr checks --json` 讀取 CI 狀態；較舊版本改讀一般輸出 |
 | `claude` | [claude.ai/code](https://claude.ai/code) |
 
 選用：`yq`（`brew install yq`）、`fswatch`（`brew install fswatch`）

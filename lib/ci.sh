@@ -8,29 +8,34 @@ CI_POLL_INTERVAL="${CI_POLL_INTERVAL:-30}"
 # One read of a PR's CI. Prints pass | pending | failed | none | error.
 # `gh pr checks` exits 0 when every check passed and 8 while one is pending, but
 # a failed check, a PR with no checks and gh itself failing all exit 1; the JSON
-# buckets tell those apart. gh reports "no checks" as an error with only its
-# message to go by, so that message is matched.
+# buckets (gh 2.50+) tell those apart. gh reports "no checks" as an error with
+# only its message to go by, so that message is matched; gh does not localise it.
 pr_ci_state() {
-  local repo_dir="$1" branch="$2" rc=0 out err_file
-  (cd "$repo_dir" && gh pr checks "$branch" >/dev/null 2>&1) || rc=$?
+  local repo_dir="$1" branch="$2" rc=0 plain err_file json_err out
+  err_file=$(mktemp); json_err=$(mktemp)
+  plain=$(cd "$repo_dir" && gh pr checks "$branch" 2>"$err_file") || rc=$?
   case "$rc" in
-    0) echo pass; return 0 ;;
-    8) echo pending; return 0 ;;
+    0) echo pass ;;
+    8) echo pending ;;
+    *)
+      out=$(cd "$repo_dir" && gh pr checks "$branch" --json bucket 2>"$json_err") || true
+      if printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        printf '%s' "$out" | jq -r '
+          if length == 0 then "none"
+          elif any(.[]; .bucket == "fail" or .bucket == "cancel") then "failed"
+          elif any(.[]; .bucket == "pending") then "pending"
+          else "pass" end'
+      elif grep -q "no checks reported" "$err_file" "$json_err"; then
+        echo none
+      elif grep -q "unknown flag" "$json_err" \
+           && printf '%s\n' "$plain" | awk -F'\t' '$2 == "fail" || $2 == "cancel" { found = 1 } END { exit !found }'; then
+        # gh before 2.50: no --json, so read the state column of the plain output.
+        echo failed
+      else
+        echo error
+      fi ;;
   esac
-  err_file=$(mktemp)
-  out=$(cd "$repo_dir" && gh pr checks "$branch" --json bucket 2>"$err_file") || true
-  if printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
-    printf '%s' "$out" | jq -r '
-      if length == 0 then "none"
-      elif any(.[]; .bucket == "fail" or .bucket == "cancel") then "failed"
-      elif any(.[]; .bucket == "pending") then "pending"
-      else "pass" end'
-  elif grep -q "no checks reported" "$err_file"; then
-    echo none
-  else
-    echo error
-  fi
-  rm -f "$err_file"
+  rm -f "$err_file" "$json_err"
 }
 
 # Poll a PR's CI (pr_ci_state) until it finishes or timeout_sec passes.

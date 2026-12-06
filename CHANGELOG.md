@@ -112,7 +112,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`MERGEABLE_POLL_ATTEMPTS`, `MERGEABLE_POLL_INTERVAL`), and stops as
   `mergeability_unknown` instead of "not mergeable". CI reads as pending
   (pointing at `--wait-ci`), failed, no checks, or unreadable instead of "CI not
-  green" for all four. A merge that stops prints what merged, where it stopped
+  green" for all four; gh before 2.50, which has no `gh pr checks --json`,
+  falls back to the plain output. A merge that stops prints what merged, where it stopped
   and why, and what was not reached.
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with

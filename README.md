@@ -266,7 +266,7 @@ mra watch my-api                 # Auto-test on file change
 | `docker` | [Docker Desktop](https://docker.com) or [OrbStack](https://orbstack.dev) |
 | `jq` | `brew install jq` |
 | `python3` | Pre-installed on macOS; required by `mra scan` (`scanners/walk.py`) |
-| `gh` | `brew install gh` then `gh auth login` |
+| `gh` | `brew install gh` then `gh auth login`. 2.50 or later lets `branch merge` read CI states from `gh pr checks --json`; older versions fall back to the plain output |
 | `claude` | [claude.ai/code](https://claude.ai/code) |
 
 Optional: `yq` (`brew install yq`), `fswatch` (`brew install fswatch`)
