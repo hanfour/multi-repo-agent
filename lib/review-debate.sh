@@ -160,7 +160,7 @@ run_debate_review() {
   diff=$(review_diff_text "$project_dir" "$mode" "$range_expr")
   [[ -z "$diff" ]] && diff="(diff unavailable)"
   local changed_files
-  changed_files=$(review_diff_files "$project_dir" "$mode" "$range_expr")
+  changed_files=$(review_diff_files "$project_dir" "$mode" "$range_expr") || return 1
 
   # Codex cannot run the multi-turn agentic debate below; delegate to the
   # Codex-native 2-pass adversarial pipeline. Claude keeps the flow that follows.
@@ -180,7 +180,7 @@ ${pkb_context}}"
     base_prompt=$(build_review_prompt \
       "$project" "$project_dir" "$_graph_file" "$_base_ref" \
       "$project_type" "$consumers" "$_deps" "$has_api_change" \
-      "$output_language" "inline" "$mode" "$range_expr")
+      "$output_language" "inline" "$mode" "$range_expr") || return 1
     if [[ -n "$codex_context" ]]; then
       base_prompt="${codex_context}
 

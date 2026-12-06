@@ -548,6 +548,22 @@ fi
 capture_checkout after
 assert_checkout_unchanged disabled
 assert_worktree_clean
+[[ ! -e "$CLONE/.mra/pkb.lock" ]] && pass "opt-out analyze releases its lock" || fail "opt-out analyze left a lock"
+
+# The opt-out builds in place, so it takes the same lock as a ref build.
+before_pkb=$(pkb_fingerprint)
+printf '%s %s\n' "$$" "$(date +%s)" > "$CLONE/.mra/pkb.lock"
+: > "$AGENT_LOG"
+if MRA_PKB_FROM_REF=0 run_capture; then
+  fail "opt-out analyze ran while another analysis held the lock"
+else
+  [[ "$LAST_OUTPUT" == *"PKB analysis already running"* ]] && pass "opt-out analyze refuses a held lock" \
+    || fail "opt-out analyze held-lock error was unclear: $LAST_OUTPUT"
+fi
+[[ ! -s "$AGENT_LOG" ]] && pass "opt-out analyze under a held lock runs no generator" || fail "opt-out analyze ran generators under a held lock"
+[[ "$(pkb_fingerprint)" == "$before_pkb" ]] && pass "opt-out analyze under a held lock leaves the PKB alone" || fail "opt-out analyze under a held lock changed the PKB"
+[[ -f "$CLONE/.mra/pkb.lock" ]] && pass "opt-out analyze leaves another owner's lock" || fail "opt-out analyze removed another owner's lock"
+rm -f "$CLONE/.mra/pkb.lock"
 
 # A ref build with only failed core generation preserves the prior PKB.
 : > "$AGENT_LOG"
@@ -583,8 +599,8 @@ before_pkb=$(pkb_fingerprint)
 if MRA_TEST_AGENT_FAIL=1 run_capture; then
   fail "generation without core docs unexpectedly succeeded"
 else
-  if [[ "$LAST_OUTPUT" == *"nothing was regenerated"* && "$LAST_OUTPUT" == *"origin/development"* ]]; then
-    pass "generation with no regenerated core docs is rejected with the ref"
+  if [[ "$LAST_OUTPUT" == *"no valid core document"* && "$LAST_OUTPUT" == *"origin/development"* ]]; then
+    pass "generation with no valid core doc is rejected with the ref"
   else
     fail "generation without core docs failed unclearly: $LAST_OUTPUT"
   fi
@@ -668,8 +684,8 @@ setup_repo no_prior_all_failed
 if MRA_TEST_AGENT_FAIL=1 run_capture; then
   fail "all-failed ref generation without a prior PKB unexpectedly succeeded"
 else
-  if [[ "$LAST_OUTPUT" == *"origin/development"* && "$LAST_OUTPUT" == *"nothing was regenerated"* ]]; then
-    pass "no-prior all-failed ref build reports no regenerated docs"
+  if [[ "$LAST_OUTPUT" == *"origin/development"* && "$LAST_OUTPUT" == *"no valid core document"* ]]; then
+    pass "no-prior all-failed ref build reports no valid core doc"
   else
     fail "no-prior all-failed ref build error was unclear: $LAST_OUTPUT"
   fi
@@ -713,6 +729,46 @@ else
   pass "stage was not nested inside the existing PKB"
 fi
 assert_worktree_clean
+
+# A build that keeps no valid core document is a failed build, not "0 documents generated".
+setup_repo disabled_all_failed
+if MRA_PKB_FROM_REF=0 MRA_TEST_AGENT_FAIL=1 run_capture; then
+  fail "opt-out analyze with every core generator failing exited 0"
+else
+  [[ "$LAST_OUTPUT" == *"no valid core document"* ]] && pass "opt-out all-failed build says no core document is valid" \
+    || fail "opt-out all-failed build error was unclear: $LAST_OUTPUT"
+fi
+[[ "$LAST_OUTPUT" != *"PKB generated"* ]] && pass "opt-out all-failed build does not report success" || fail "opt-out all-failed build reported success"
+[[ ! -e "$CLONE/.mra/pkb.lock" ]] && pass "opt-out all-failed build releases its lock" || fail "opt-out all-failed build left a lock"
+
+# The checkout fallback inside a ref build fails the same way.
+setup_repo checkout_all_failed
+git -C "$CLONE" remote set-head origin -d >/dev/null 2>&1 || true
+write_repos_json
+if MRA_TEST_AGENT_FAIL=1 run_capture; then
+  fail "checkout fallback with every core generator failing exited 0"
+else
+  [[ "$LAST_OUTPUT" == *"no valid core document"* ]] && pass "checkout fallback all-failed build says no core document is valid" \
+    || fail "checkout fallback all-failed build error was unclear: $LAST_OUTPUT"
+fi
+if jq -e 'has("sourceRef") | not' "$CLONE/.mra/pkb/meta.json" >/dev/null 2>&1; then
+  pass "checkout fallback all-failed build records no source provenance"
+else
+  fail "checkout fallback all-failed build recorded provenance for a PKB it did not build"
+fi
+[[ ! -e "$CLONE/.mra/pkb.lock" ]] && pass "checkout fallback all-failed build releases its lock" || fail "checkout fallback all-failed build left a lock"
+
+# One failed generator must not stop the others from being kept. bin/mra.sh
+# runs under `set -e`, and the opt-out calls pkb_generate as a plain statement.
+setup_repo disabled_one_failed
+if MRA_PKB_FROM_REF=0 MRA_TEST_AGENT_FAIL_DOCS=sitemap.md run_capture; then
+  pass "opt-out build with one failed generator still succeeds"
+else
+  fail "opt-out build with one failed generator failed: $LAST_OUTPUT"
+fi
+kept=0
+for doc in architecture conventions api-surface; do [[ -f "$CLONE/.mra/pkb/$doc.md" ]] && kept=$((kept + 1)); done
+[[ "$kept" -eq 3 ]] && pass "opt-out build keeps the three valid core documents" || fail "opt-out build kept $kept of 3 valid core documents"
 
 echo "---"
 echo "Passed: $passes"

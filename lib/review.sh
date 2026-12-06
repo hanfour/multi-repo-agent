@@ -209,7 +209,7 @@ review_project() {
   fi
   # An explicit --range/--head must resolve; a typo fails loud (never a silent empty review).
   if [[ "$explicit_range" == "true" ]]; then
-    if ! git -C "$project_dir" rev-list "$range_expr" -- >/dev/null 2>&1; then
+    if ! review_range_resolves "$project_dir" "$range_expr"; then
       log_error "review: invalid range/ref '$range_expr'" "review"; return 1
     fi
   fi
@@ -239,7 +239,9 @@ review_project() {
 
   # --- Auto-select strategy based on diff size ---
   local changed_files_for_strategy
-  changed_files_for_strategy=$(review_diff_files "$project_dir" "$mode" "$range_expr")
+  changed_files_for_strategy=$(review_diff_files "$project_dir" "$mode" "$range_expr") || {
+    log_error "review: could not list changed files in '${range_expr:-the working tree}'" "review"; return 1
+  }
   local changed_count
   changed_count=$(printf '%s\n' "$changed_files_for_strategy" | { grep -c '[^[:space:]]' 2>/dev/null || true; } | tr -d '[:space:]')
   [[ -z "$changed_count" ]] && changed_count=0
@@ -299,16 +301,25 @@ review_project() {
   [[ "$has_api_change" == "true" ]] && _review_maybe_stderr_log log_warn "API change detected — loading consumer context" "review"
   [[ -n "$consumers" ]] && _review_maybe_stderr_log log_info "consumers: $consumers" "review"
 
-  # --- PKB: Use knowledge base if available ---
-  local pkb_context="" use_pkb=false
+  # --- PKB: Use knowledge base if every core document is present and valid ---
+  # meta.json alone is what a build in progress or a failed build leaves behind;
+  # reviewing against that would feed the model partial or broken documents.
+  # Decided once: a build may write meta.json between two checks.
+  local pkb_context="" use_pkb=false pkb_problems=""
   if pkb_exists "$project_dir"; then
-    local relevant_modules
-    relevant_modules=$(pkb_modules_from_files "$changed_files_for_strategy" "$project_dir")
-    # Review uses "standard" tier: sitemap + conventions + architecture + api-surface
-    # Module summaries loaded only by debate Agent B (full tier) when needed
-    pkb_context=$(pkb_build_context "$project_dir" "$relevant_modules" "standard")
-    use_pkb=true
-    _review_maybe_stderr_log log_info "PKB available — using knowledge base (modules: ${relevant_modules:-all})" "review"
+    pkb_problems=$(jq -r '[to_entries[] | select(.value.status != "ok") | "\(.key) \(.value.status)"] | join(", ")' \
+      <<<"$(pkb_core_docs "$project_dir")")
+    if [[ -n "$pkb_problems" ]]; then
+      _review_maybe_stderr_log log_warn "PKB not used: core documents $pkb_problems; reviewing with the whole project in context (rebuild with 'mra analyze $project')" "review"
+    else
+      local relevant_modules
+      relevant_modules=$(pkb_modules_from_files "$changed_files_for_strategy" "$project_dir")
+      # Review uses "standard" tier: sitemap + conventions + architecture + api-surface
+      # Module summaries loaded only by debate Agent B (full tier) when needed
+      pkb_context=$(pkb_build_context "$project_dir" "$relevant_modules" "standard")
+      use_pkb=true
+      _review_maybe_stderr_log log_info "PKB available — using knowledge base (modules: ${relevant_modules:-all})" "review"
+    fi
   fi
   # --- Structural context (issue #25): symbol-level blast radius + affected
   # tests from an existing codegraph index. Best-effort and capped — with no
@@ -432,7 +443,9 @@ $MRA_REVIEW_PR_DISCUSSION"
     local persona_diff persona_changed
     persona_diff=$(review_diff_text "$project_dir" "$mode" "$range_expr")
     [[ -z "$persona_diff" ]] && persona_diff="(diff unavailable)"
-    persona_changed=$(review_diff_files "$project_dir" "$mode" "$range_expr")
+    persona_changed=$(review_diff_files "$project_dir" "$mode" "$range_expr") || {
+      log_error "review: could not list changed files in '${range_expr:-the working tree}'" "review"; return 1
+    }
     local persona_lang=""
     [[ -n "$output_language" ]] && persona_lang="Use ${output_language} for all output."
     local persona_focused="$claude_focused_dirs_str"
@@ -511,7 +524,9 @@ $MRA_REVIEW_PR_DISCUSSION"
       "$project" "$project_dir" "$graph_file" "$base_ref" \
       "$project_type" "$consumers" "$deps" "$has_api_change" \
       "$output_language" "$model" "$claude_add_dirs_str" "$claude_focused_dirs_str" \
-      "$pkb_context" "$mode" "$range_expr" "$review_provider")
+      "$pkb_context" "$mode" "$range_expr" "$review_provider") || {
+      log_error "review: debate review failed before producing a result" "review"; return 1
+    }
     review_json=$(_review_enforce_adjudication "$review_json" "${MRA_REVIEW_REBUTTED_LOCS:-}")
     review_json=$(_review_enforce_premises "$review_json" "$project_dir")
     review_json=$(review_reconcile "$review_json")
@@ -542,7 +557,9 @@ $MRA_REVIEW_PR_DISCUSSION"
   prompt=$(build_review_prompt \
     "$project" "$project_dir" "$graph_file" "$base_ref" \
     "$project_type" "$consumers" "$deps" "$has_api_change" \
-    "$output_language" "$output_mode" "$mode" "$range_expr")
+    "$output_language" "$output_mode" "$mode" "$range_expr") || {
+    log_error "review: could not build the review prompt" "review"; return 1
+  }
   prompt=$(_review_prompt_with_pr_discussion "$prompt")
 
   # Inject PKB context into prompt if available

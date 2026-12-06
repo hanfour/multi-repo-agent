@@ -140,5 +140,49 @@ fi
 _pkb_lock_release "$lock"
 [[ ! -e "$lock" ]] && ok "the owner releases the lock" || fail "the owner could not release the lock"
 
+# pkb_generate_locked: the lock is held for exactly the build, however it ends.
+# pkb_generate is replaced so the test controls how the build ends.
+source "$MRA_DIR/lib/pkb-cache.sh"
+proj="$TMP/locked-build"
+mkdir -p "$proj"
+lock="$proj/.mra/pkb.lock"
+pkb_generate() {
+  [[ -e "$lock" ]] && : > "$TMP/held-during-build"
+  case "${BUILD_ENDS:-ok}" in
+    fail) return 1 ;;
+    hang) printf '%s\n' "$BASHPID" > "$TMP/build-started"; sleep 30 & wait "$!" ;;
+  esac
+}
+rm -f "$TMP/held-during-build"
+BUILD_ENDS=ok pkb_generate_locked p "$proj" >/dev/null 2>&1; rc=$?
+eq "a successful locked build returns 0" 0 "$rc"
+[[ -e "$TMP/held-during-build" ]] && ok "the lock is held while the build runs" || fail "the build ran without the lock"
+[[ ! -e "$lock" ]] && ok "a successful build releases the lock" || fail "a successful build left the lock"
+[[ -f "$proj/.mra/.gitignore" ]] && ok "the locked build keeps .mra out of git" || fail "the locked build left .mra unignored"
+
+BUILD_ENDS=fail pkb_generate_locked p "$proj" >/dev/null 2>&1; rc=$?
+eq "a failed locked build returns its failure" 1 "$rc"
+[[ ! -e "$lock" ]] && ok "a failed build releases the lock" || fail "a failed build left the lock"
+
+# TERM goes to the process that runs the build: the subshell holding the lock.
+rm -f "$TMP/build-started"
+BUILD_ENDS=hang pkb_generate_locked p "$proj" >/dev/null 2>&1 &
+job_pid=$!
+for _ in $(seq 100); do [[ -s "$TMP/build-started" ]] && break; sleep 0.05; done
+builder=$(cat "$TMP/build-started")
+kill -TERM "$builder"; wait "$job_pid"; rc=$?
+eq "a terminated locked build exits 143" 143 "$rc"
+[[ ! -e "$lock" ]] && ok "a terminated build releases the lock" || fail "a terminated build left the lock"
+pkill -P "$builder" sleep 2>/dev/null || true
+
+printf '%s %s\n' "$$" "$(date +%s)" > "$lock"
+rm -f "$TMP/held-during-build"
+out=$(pkb_generate_locked p "$proj" 2>&1); rc=$?
+eq "a held lock refuses the build" 1 "$rc"
+[[ ! -e "$TMP/held-during-build" ]] && ok "a held lock runs no build" || fail "a held lock still ran the build"
+[[ "$out" == *"already running"* ]] && ok "a held lock says a build is already running" || fail "held-lock message: $out"
+[[ "$(cat "$lock")" == "$$ "* ]] && ok "a held lock is left with its owner" || fail "a held lock was changed"
+rm -f "$lock"
+
 echo "---"; echo "Passed: $pass"; echo "Failed: $errors"
 exit $((errors > 0 ? 1 : 0))

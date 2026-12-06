@@ -56,8 +56,13 @@ RG_DIR=$(mktemp -d); git -C "$RG_DIR" init -b main repo &>/dev/null
 RGR="$RG_DIR/repo"
 git -C "$RGR" config user.email t@t.t; git -C "$RGR" config user.name t
 git -C "$RGR" commit --allow-empty -m c1 &>/dev/null
-p=$(build_review_prompt repo "$RGR" "" main unknown "" "" false "" terminal range "aaa..bbb")
-case "$p" in *"changes in 'aaa..bbb'"*) : ;; *) echo "FAIL: explicit range preamble should name the range"; errors=$((errors+1)) ;; esac
+git -C "$RGR" commit --allow-empty -m c2 &>/dev/null
+p=$(build_review_prompt repo "$RGR" "" main unknown "" "" false "" terminal range "HEAD~1..HEAD")
+case "$p" in *"changes in 'HEAD~1..HEAD'"*) : ;; *) echo "FAIL: explicit range preamble should name the range"; errors=$((errors+1)) ;; esac
+# A range git cannot list is not a prompt with no changed files.
+if build_review_prompt repo "$RGR" "" main unknown "" "" false "" terminal range "aaa..bbb" >/dev/null 2>&1; then
+  echo "FAIL: a range git cannot list should fail the prompt"; errors=$((errors+1))
+fi
 case "$p" in *"pull request"*) echo "FAIL: explicit range preamble should NOT say 'pull request'"; errors=$((errors+1)) ;; *) : ;; esac
 rm -rf "$RG_DIR"
 

@@ -64,7 +64,7 @@ mra_cmd_analyze() {
   [[ -z "$output_language" || "$output_language" == "null" ]] && output_language=""
   structural_analyze_hint "$project" "$project_dir"
   if [[ "${MRA_PKB_FROM_REF:-1}" == "0" ]]; then
-    pkb_generate "$project" "$project_dir" "$model" "$output_language"
+    pkb_generate_locked "$project" "$project_dir" "$model" "$output_language"
   else
     pkb_generate_from_source "$workspace" "$project" "$project_dir" \
       "$model" "$output_language" "$source_ref_set" "$source_ref"

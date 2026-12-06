@@ -231,6 +231,38 @@ check "unknown: exit 0" 0 "$RC"
 check "unknown: state" unknown "$(field .state)"
 check "unknown: basis none" none "$(field .freshnessBasis)"
 
+# --- build: a running analysis is reported next to the state ---------------
+# A checkout build writes meta.json before any document, so mid-build the state
+# reads incomplete exactly like a build that broke. .build tells them apart.
+LOCK="$PROJECT_DIR/.mra/pkb.lock"
+reset_pkb
+write_meta "checkout:feat/x" "$BASE_SHA"
+run_status "$PROJECT" --json
+check "build: no lock, not running" false "$(field .build.running)"
+check "build: no lock, no pid" null "$(field .build.pid)"
+
+sleep 300 &
+LIVE_PID=$!
+printf '%s %s\n' "$LIVE_PID" "$(date +%s)" > "$LOCK"
+run_status "$PROJECT" --json
+check "build: live lock, running" true "$(field .build.running)"
+check "build: live lock, pid" "$LIVE_PID" "$(field .build.pid)"
+check "build: state is still mra's verdict" incomplete "$(field .state)"
+
+rm -f "$LOCK"
+mkdir "$LOCK" && printf '%s %s\n' "$LIVE_PID" "$(date +%s)" > "$LOCK/owner"
+run_status "$PROJECT" --json
+check "build: legacy directory lock, running" true "$(field .build.running)"
+rm -f "$LOCK/owner"; rmdir "$LOCK"
+
+kill "$LIVE_PID" 2>/dev/null; wait "$LIVE_PID" 2>/dev/null
+printf '%s %s\n' "$LIVE_PID" "$(date +%s)" > "$LOCK"
+run_status "$PROJECT" --json
+check "build: dead owner, not running" false "$(field .build.running)"
+check "build: dead owner, no pid" null "$(field .build.pid)"
+[[ -f "$LOCK" ]] && pass "build: pkb-status leaves a stale lock alone" || fail "build: pkb-status removed a lock"
+rm -f "$LOCK"
+
 # --- human output is one line ----------------------------------------------
 reset_pkb
 run_status "$PROJECT"

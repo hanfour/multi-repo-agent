@@ -113,6 +113,176 @@ expect_error unavailable provider_unavailable true
 run_with_codex garbage 'echo "I reviewed it and it looks fine."; echo "tokens used" >&2; echo "257,110" >&2'
 expect_error garbage invalid_output true
 
+# --- Deterministic failures say a retry cannot help -------------------------
+# The caller stops retrying only on retryable:false. These used to arrive as
+# invalid_output, retryable, because the provider never ran and its empty
+# output failed validation.
+expect_failure() {
+  local name="$1" status="$2" code="$3" retryable="$4" got
+  got=$(jq -c '[.analysis.status, .errors[0].code, .errors[0].retryable]' "$TMP/result-$name.json" 2>/dev/null || echo missing)
+  [[ "$got" == "[\"$status\",\"$code\",$retryable]" ]] && pass "$name -> $code (retryable=$retryable)" || fail "$name: expected $status/$code/$retryable, got $got"
+}
+cat > "$TMP/bin/codex-marker" <<STUB
+#!/usr/bin/env bash
+: > "$TMP/codex-was-called"
+cat <<'OUT'
+{"status":"APPROVED","summary":"reviewed nothing","comments":[]}
+===MRA-REVIEW-COMPLETE: APPROVED===
+OUT
+STUB
+chmod +x "$TMP/bin/codex-marker"
+run_request() {
+  local name="$1" request="$2" home="${3:-$TMP/home}"
+  rm -f "$TMP/codex-was-called"
+  env HOME="$home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CLAUDE_RETRY_DELAY=0 MRA_CODEX_MAX_RETRIES=0 \
+    MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-marker" \
+    "$ROOT/bin/mra.sh" integration review --request "$request" --result "$TMP/result-$name.json" \
+    --events "$TMP/events-$name.jsonl" >/dev/null 2>"$TMP/stderr-$name" || true
+}
+
+jq --arg sha "$head" '.subject.baseSha=$sha' "$TMP/request.json" > "$TMP/empty-diff.json"
+run_request empty-diff "$TMP/empty-diff.json"
+expect_failure empty-diff failed empty_diff false
+[[ ! -e "$TMP/codex-was-called" ]] && pass "empty diff never reaches the model" || fail "empty diff reached the model"
+[[ "$(jq -r '.analysis.verdict' "$TMP/result-empty-diff.json")" == inconclusive ]] && pass "empty diff verdict is inconclusive" \
+  || fail "empty diff verdict: $(jq -c .analysis "$TMP/result-empty-diff.json")"
+[[ "$(jq -r '.errors[0].message' "$TMP/result-empty-diff.json")" == *"$head"* ]] && pass "empty diff message names the range" \
+  || fail "empty diff message: $(jq -r '.errors[0].message' "$TMP/result-empty-diff.json")"
+[[ "$(tail -1 "$TMP/events-empty-diff.jsonl" | jq -r .status)" == failed ]] && pass "empty diff closes its event stream" \
+  || fail "empty diff events: $(cat "$TMP/events-empty-diff.jsonl")"
+
+mkdir -p "$TMP/nokey-home/.codex"
+printf '{"auth_mode":"api_key"}\n' > "$TMP/nokey-home/.codex/auth.json"
+run_request missing-auth "$TMP/request.json" "$TMP/nokey-home"
+expect_failure missing-auth failed provider_auth_missing false
+[[ ! -e "$TMP/codex-was-called" ]] && pass "missing auth never reaches the model" || fail "missing auth reached the model"
+[[ "$(jq -r '.errors[0].message' "$TMP/result-missing-auth.json")" == *auth.json* ]] && pass "missing auth message names auth.json" \
+  || fail "missing auth message: $(jq -r '.errors[0].message' "$TMP/result-missing-auth.json")"
+
+# A checkout that resolves outside its workspace is refused by the review itself.
+mkdir -p "$TMP/linked"
+ln -s "$TMP/work/project" "$TMP/linked/project"
+jq --arg c "$TMP/linked/project" '.subject.checkout=$c' "$TMP/request.json" > "$TMP/escape.json"
+run_request project-escape "$TMP/escape.json"
+expect_failure project-escape failed project_unresolved false
+[[ ! -e "$TMP/codex-was-called" ]] && pass "unresolvable project never reaches the model" || fail "unresolvable project reached the model"
+
+# An external diff helper that trusts its own "same" must not hide a change:
+# the review's own file list would still see it.
+cat > "$TMP/bin/same-diff" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$TMP/bin/same-diff"
+git -C "$TMP/work/project" config diff.external "$TMP/bin/same-diff"
+git -C "$TMP/work/project" config diff.trustExitCode true
+run_request external-diff "$TMP/request.json"
+[[ "$(jq -c '[.analysis.status,(.errors|length)]' "$TMP/result-external-diff.json")" == '["complete",0]' ]] \
+  && pass "an external diff helper cannot turn a change into an empty diff" \
+  || fail "external diff helper: $(jq -c '[.analysis,.errors]' "$TMP/result-external-diff.json")"
+git -C "$TMP/work/project" config --unset diff.external
+git -C "$TMP/work/project" config --unset diff.trustExitCode
+
+# The same words in forwarded provider output decide nothing: only mra's own
+# checks before the model make a failure non-retryable.
+run_with_codex said-project 'echo "--- a/[project-path] helper.sh" >&2; echo "ERROR: unexpected status 503 Service Unavailable" >&2; exit 1'
+expect_error said-project provider_unavailable true
+run_with_codex said-range 'echo "const msg = \"review: invalid range/ref\";" >&2; echo "ERROR: unexpected status 503 Service Unavailable" >&2; exit 1'
+expect_error said-range provider_unavailable true
+run_with_codex said-auth 'echo "docs: codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY" >&2; echo "ERROR: unexpected status 503 Service Unavailable" >&2; exit 1'
+expect_error said-auth provider_unavailable true
+run_with_codex said-nothing-else 'echo "[project-path] project directory does not exist: x" >&2; echo "review: invalid range/ref a...b" >&2; exit 1'
+expect_error said-nothing-else invalid_output true
+
+# A range that does not resolve is refused before the model; no request can
+# carry one past the checks above, so the preflight is called directly.
+preflight_code=$(
+  for lib in colors config project-path args review-diff review-verdict review-provider review-protocol; do
+    # shellcheck source=/dev/null
+    source "$ROOT/lib/$lib.sh"
+  done
+  HOME="$TMP/home" _review_protocol_preflight "$TMP/work" project "$base...0000000000000000000000000000000000000001" codex 2>/dev/null | jq -c '[.code, .retryable]'
+)
+[[ "$preflight_code" == '["invalid_range",false]' ]] && pass "an unresolvable range -> invalid_range (retryable=false)" \
+  || fail "unresolvable range: $preflight_code"
+
+# A changed-file listing that fails is not an empty diff. The range check
+# passes; then every `git diff --name-only` exits 128, as a partial clone does
+# when the lazy fetch of a tree times out.
+mkdir -p "$TMP/failing-git"
+cat > "$TMP/failing-git/git" <<STUB
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "--name-only" ]]; then
+    echo "fatal: unable to read tree (simulated lazy fetch failure)" >&2
+    exit 128
+  fi
+done
+exec "$(command -v git)" "\$@"
+STUB
+chmod +x "$TMP/failing-git/git"
+rm -f "$TMP/codex-was-called"
+env PATH="$TMP/failing-git:$PATH" HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CLAUDE_RETRY_DELAY=0 MRA_CODEX_MAX_RETRIES=0 \
+  MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-marker" \
+  "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-list-fails.json" \
+  >/dev/null 2>"$TMP/stderr-list-fails" || true
+got=$(jq -c '[.errors[0].code, .errors[0].retryable]' "$TMP/result-list-fails.json" 2>/dev/null || echo missing)
+[[ "$got" != *empty_diff* && "$got" == *",true]" ]] && pass "a failed file listing stays retryable, never empty_diff ($got)" \
+  || fail "a failed file listing: $got"
+[[ ! -e "$TMP/codex-was-called" ]] && pass "a failed file listing never reaches the model" || fail "a failed file listing reached the model"
+
+# The auth check reads ~/.codex/auth.json where it is and copies nothing. It
+# refuses only what it can tell for certain; a file it cannot read or parse is
+# left to the review, which fails retryably.
+preflight_auth() {
+  local home="$1"
+  (
+    for lib in colors config project-path args review-diff review-verdict review-provider review-protocol; do
+      # shellcheck source=/dev/null
+      source "$ROOT/lib/$lib.sh"
+    done
+    TMPDIR="$AUTH_TMP" HOME="$home" _review_protocol_preflight "$TMP/work" project "$base...$head" codex 2>/dev/null
+  )
+}
+AUTH_TMP="$TMP/auth-tmp"
+mkdir -p "$AUTH_TMP"
+got=$(preflight_auth "$TMP/home")
+[[ -z "$got" ]] && pass "a usable auth.json passes the preflight" || fail "a usable auth.json: $got"
+find "$AUTH_TMP" -mindepth 1 | grep -q . && fail "the auth check wrote: $(find "$AUTH_TMP" -mindepth 1)" || pass "the auth check makes no copy of the key"
+
+mkdir -p "$TMP/noauth-home"
+got=$(preflight_auth "$TMP/noauth-home" | jq -r '.code // empty')
+[[ "$got" == provider_auth_missing ]] && pass "no auth.json at all is provider_auth_missing" || fail "no auth.json: '$got'"
+
+mkdir -p "$TMP/torn-home/.codex"
+printf '{"OPENAI_API_KEY":"half-writ' > "$TMP/torn-home/.codex/auth.json"
+got=$(preflight_auth "$TMP/torn-home")
+[[ -z "$got" ]] && pass "an auth.json jq cannot parse is left to the review" || fail "an unparsable auth.json: $got"
+
+mkdir -p "$TMP/locked-home/.codex"
+cp "$TMP/home/.codex/auth.json" "$TMP/locked-home/.codex/auth.json"
+chmod 000 "$TMP/locked-home/.codex/auth.json"
+got=$(preflight_auth "$TMP/locked-home")
+chmod 600 "$TMP/locked-home/.codex/auth.json"
+[[ -z "$got" ]] && pass "an auth.json the check cannot read is left to the review" || fail "an unreadable auth.json: $got"
+
+# The classifier itself, for the cases no request can reach end to end.
+classify() {
+  local err="$1" valid="$2" rc="$3"
+  printf '%s\n' "$err" > "$TMP/classify.err"
+  (
+    for lib in colors review-protocol; do
+      # shellcheck source=/dev/null
+      source "$ROOT/lib/$lib.sh"
+    done
+    _review_protocol_failure "$TMP/classify.err" "$valid" "$rc" | jq -c '[.code, .retryable]'
+  )
+}
+[[ "$(classify "something nobody anticipated" 0 3)" == '["analysis_incomplete",true]' ]] \
+  && pass "an unrecognised failed command stays retryable" || fail "unrecognised rc: $(classify "something nobody anticipated" 0 3)"
+[[ "$(classify "" 0 0)" == '["invalid_output",true]' ]] \
+  && pass "invalid output from a command that succeeded stays invalid_output" || fail "invalid output: $(classify "" 0 0)"
+
 # The blocker ledger decides, not the model's label: a HIGH finding blocks even
 # under "APPROVED", the same rule that already keeps CHANGES_REQUESTED:0 a pass.
 run_with_codex approved-with-blocker 'cat <<OUT

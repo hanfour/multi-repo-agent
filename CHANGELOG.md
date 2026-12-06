@@ -115,8 +115,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   green" for all four; gh before 2.50, which has no `gh pr checks --json`,
   falls back to the plain output. A merge that stops prints what merged, where it stopped
   and why, and what was not reached.
-- **Whether a review finished is one field, and withdrawn findings no longer
-  leave a blocking verdict behind.** Review JSON now carries `outcome`
 - **Whether a review finished is one field, and a withdrawn finding is named
   as withdrawn.** Review JSON now carries `outcome`
   (`complete` or `incomplete`), and an incomplete one carries
@@ -151,6 +149,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sentinel the main path accepted. With both verdict sentinels present,
   CHANGES_REQUESTED wins everywhere, so an APPROVED body under both is now
   incomplete instead of approved.
+- **`mra pkb-status --json` reports a build in progress.** A build from the
+  current checkout writes `meta.json` before any document, so while it ran the
+  state read `incomplete`, the same as a build that broke, and a caller that
+  rebuilds on `incomplete` started a second build. The object gains
+  `build: {running, pid}`, read from `.mra/pkb.lock`; a lock whose owner is gone
+  or older than six hours reads as not running and is left in place. Nothing
+  else in the object changes, and `state` is still the verdict on the files.
+- **A review uses the PKB only when all four core documents are present and
+  valid.** It used to check only for `meta.json`, so a PKB with missing or
+  invalid documents printed `PKB available` and put whatever documents existed
+  into the prompt. Such a PKB is now skipped with one warning naming the
+  documents, and the review keeps the whole project in context. The review
+  decides from one look, so a build that writes `meta.json` meanwhile cannot
+  slip a partial PKB in. A project with no PKB at all is reviewed as before,
+  without a warning.
+- **`mra analyze` fails when it keeps no valid core document.** It printed
+  `PKB generated: 0 knowledge documents` and exited 0. It now exits 1 with
+  `no valid core document`, both with `MRA_PKB_FROM_REF=0` and when a ref build
+  falls back to the current checkout; that fallback no longer records source
+  provenance for a PKB it did not build. A build that keeps at least one valid
+  core document still exits 0.
+- **`MRA_PKB_FROM_REF=0 mra analyze` kept only the documents generated before
+  the first failure.** Under `set -e` the first generator that failed ended the
+  command, so the documents after it were never moved into place. Every valid
+  document is now kept.
+- **`MRA_PKB_FROM_REF=0 mra analyze` and `mra dev` take the PKB build lock.**
+  Both built in place without it, so they could run alongside a ref build or
+  each other. A held lock now stops them with `PKB analysis already running`
+  (`mra dev` carries on without a PKB, as it did when a build failed).
+- **A review whose changed-file list git could not produce fails instead of
+  reporting nothing to review.** The listing swallowed git errors and came back
+  empty, so a partial clone whose lazy fetch of a tree failed, for example on a
+  network timeout or a full disk, read as "no changes" and the review exited 0
+  without looking at anything. It now exits 1 with `could not list changed
+  files`. `mra eval` reports such a sample as producing no valid review, and
+  `mra test` in its integration and auto modes fails instead of treating the
+  change as low-risk.
+- **`mra integration review` tells a failure no retry can fix from one that a
+  retry might.** An empty `base...head`, a project path that does not resolve
+  inside the workspace, an invalid range and a missing API key in
+  `~/.codex/auth.json` all came back as `invalid_output` with `retryable: true`.
+  mra now checks each of them before the model is called, on the same
+  conditions the review applies, and reports `empty_diff`, `project_unresolved`,
+  `invalid_range` or `provider_auth_missing` with `retryable: false` and
+  `analysis.status: failed`. These codes come only from those checks, never
+  from matching stderr, which also carries the provider's own output. The
+  empty-range check reads the review's own changed-file list, and that list
+  now ignores external diff helpers and textconv filters. A listing git could
+  not produce is not an empty range: the check leaves it to the review, which
+  fails retryably. The key check reads `~/.codex/auth.json` in place and
+  copies nothing; a file it cannot read or parse is left to the review too. When the review
+  command itself fails, `mra integration review` now writes the artifact
+  instead of exiting with no result file, its summary says `analysis command
+  failed (exit N)`, and a failure that matches no known cause is
+  `analysis_incomplete`, still retryable. These cases still exit 1.
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.

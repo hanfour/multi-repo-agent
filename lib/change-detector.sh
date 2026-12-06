@@ -21,7 +21,7 @@ is_api_change() {
 
   # Get list of changed files (mode-aware, via the single diff source of truth)
   local changed_files
-  changed_files=$(review_diff_files "$project_dir" "$mode" "$range_expr")
+  changed_files=$(review_diff_files "$project_dir" "$mode" "$range_expr") || return 1
 
   if [[ -z "$changed_files" ]]; then
     echo "none"

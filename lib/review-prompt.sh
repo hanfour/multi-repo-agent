@@ -32,7 +32,7 @@ build_review_prompt() {
   diff=$(review_diff_text "$project_dir" "$mode" "$range_expr")
   [[ -z "$diff" ]] && diff="(diff unavailable)"
   local changed_files
-  changed_files=$(review_diff_files "$project_dir" "$mode" "$range_expr")
+  changed_files=$(review_diff_files "$project_dir" "$mode" "$range_expr") || return 1
 
   # --- Build consumer context instructions ---
   local consumer_context=""

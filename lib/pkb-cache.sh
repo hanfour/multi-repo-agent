@@ -156,7 +156,10 @@ _pkb_keep_doc() {
     # On a rebuild, also drop a STALE INVALID dst (e.g. a prior error string) so
     # the PKB never serves garbage. A valid prior doc is preserved (better than
     # nothing when a regen flakes).
-    [[ -f "$dst" ]] && ! _pkb_valid_doc "$(cat "$dst")" && rm -f "$dst"
+    # An if, not `a && b && rm`: that list returns 1 when there is no prior doc,
+    # and under bin/mra.sh's `set -e` it ended `mra analyze` at the first failed
+    # document, before the others were moved into place.
+    if [[ -f "$dst" ]] && ! _pkb_valid_doc "$(cat "$dst")"; then rm -f "$dst"; fi
   fi
 }
 
@@ -230,25 +233,48 @@ _pkb_freshness() {
   fi
 }
 
-# Prints one io.mra.pkb-status/v1 JSON object.
-pkb_health() {
-  local project="$1" project_dir="$2" pkb meta_file doc why verdict
-  local docs='{}' source_ref="" source_sha="" source_date=""
-  local -a missing=() invalid=()
-  pkb="$(pkb_dir "$project_dir")"
-  meta_file="$pkb/meta.json"
-
+# One entry per core document: {"<doc>": {status: ok|missing|invalid, reason?}}.
+# pkb_health and the review read this same table, so they cannot disagree about
+# whether a PKB has usable documents.
+pkb_core_docs() {
+  local pkb doc why docs='{}'
+  pkb="$(pkb_dir "$1")"
   for doc in "${PKB_CORE_DOCS[@]}"; do
     if [[ ! -f "$pkb/$doc.md" ]]; then
       docs=$(jq -c --arg d "$doc" '.[$d] = {status: "missing"}' <<<"$docs")
-      missing+=("$doc")
     elif _pkb_valid_doc "$(cat "$pkb/$doc.md")" why; then
       docs=$(jq -c --arg d "$doc" '.[$d] = {status: "ok"}' <<<"$docs")
     else
       docs=$(jq -c --arg d "$doc" --arg r "$why" '.[$d] = {status: "invalid", reason: $r}' <<<"$docs")
-      invalid+=("$doc ($why)")
     fi
   done
+  printf '%s\n' "$docs"
+}
+
+# {running, pid} for <project>/.mra/pkb.lock. A lock whose owner is gone or too
+# old is not a running build; it is left for the next build to take over.
+_pkb_build_status() {
+  local lock="$1/.mra/pkb.lock" owner pid=""
+  if [[ ! -e "$lock" ]] || _pkb_lock_is_stale "$lock"; then
+    printf '{"running":false,"pid":null}'
+    return
+  fi
+  owner=$(_pkb_lock_owner "$lock")
+  pid="${owner%% *}"
+  jq -cn --arg pid "$pid" '{running: true, pid: (if $pid == "" then null else ($pid | tonumber) end)}'
+}
+
+# Prints one io.mra.pkb-status/v1 JSON object.
+pkb_health() {
+  local project="$1" project_dir="$2" pkb meta_file verdict docs missing invalid build
+  local source_ref="" source_sha="" source_date=""
+  pkb="$(pkb_dir "$project_dir")"
+  meta_file="$pkb/meta.json"
+
+  docs=$(pkb_core_docs "$project_dir")
+  missing=$(jq -r '[to_entries[] | select(.value.status == "missing") | .key] | join(", ")' <<<"$docs")
+  invalid=$(jq -r '[to_entries[] | select(.value.status == "invalid") | "\(.key) (\(.value.reason))"] | join(", ")' <<<"$docs")
+  build=$(_pkb_build_status "$project_dir")
 
   if [[ -f "$meta_file" ]]; then
     source_ref=$(jq -r '.sourceRef // empty | strings' "$meta_file" 2>/dev/null || true)
@@ -258,28 +284,22 @@ pkb_health() {
 
   if [[ ! -f "$meta_file" ]]; then
     verdict=$(_pkb_verdict missing none "" "no PKB: .mra/pkb/meta.json does not exist")
-  elif [[ ${#missing[@]} -gt 0 ]]; then
-    verdict=$(_pkb_verdict incomplete none "" "core documents missing: $(_pkb_join "${missing[@]}")")
-  elif [[ ${#invalid[@]} -gt 0 ]]; then
-    verdict=$(_pkb_verdict invalid none "" "core documents invalid: $(_pkb_join "${invalid[@]}")")
+  elif [[ -n "$missing" ]]; then
+    verdict=$(_pkb_verdict incomplete none "" "core documents missing: $missing")
+  elif [[ -n "$invalid" ]]; then
+    verdict=$(_pkb_verdict invalid none "" "core documents invalid: $invalid")
   else
     verdict=$(_pkb_freshness "$project_dir" "$meta_file" "$source_ref" "$source_sha")
   fi
 
   jq -n --arg project "$project" --argjson docs "$docs" --argjson v "$verdict" \
-    --arg ref "$source_ref" --arg sha "$source_sha" --arg date "$source_date" '
+    --arg ref "$source_ref" --arg sha "$source_sha" --arg date "$source_date" --argjson build "$build" '
     def nullable: if . == "" then null else . end;
     {schema: "io.mra.pkb-status/v1", project: $project, state: $v.state, reason: $v.reason,
      docs: $docs, sourceRef: ($ref | nullable), sourceSha: ($sha | nullable),
      sourceCommitDate: ($date | nullable)}
     + ($v | if has("remoteSha") then {remoteSha} else {} end)
-    + {freshnessBasis: $v.freshnessBasis}'
-}
-
-_pkb_join() {
-  printf '%s' "$1"
-  shift
-  [[ $# -eq 0 ]] || printf ', %s' "$@"
+    + {freshnessBasis: $v.freshnessBasis, build: $build}'
 }
 
 pkb_age_hours() {
