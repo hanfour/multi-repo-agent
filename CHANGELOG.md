@@ -49,7 +49,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   section says what was not available. Unset or `0`, nothing is looked up and
   the prompt is the one an enabled review builds when it has no history to add,
   and byte for byte the one the release before this feature built for the
-  same change (`tests/fixtures/review-off-prompt.golden`; regenerate it with
+  same change, whatever git and Perl settings the environment holds
+  (`tests/fixtures/review-off-prompt.golden`, with the blob ids on the diff's
+  `index` line replaced by `<OID>`; regenerate it with
   `UPDATE_SNAPSHOTS=1 bash tests/test_review_why.sh` when the prompt is meant
   to change).
 - **`mra dev`'s agent looks up why lines are the way they are before

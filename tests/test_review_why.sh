@@ -251,6 +251,18 @@ else
   fail "off: the prompt differs from tests/fixtures/review-off-prompt.golden. If the prompt is meant to change, regenerate it with UPDATE_SNAPSHOTS=1 bash tests/test_review_why.sh and commit the diff"
   diff <(bash "$MRA_DIR/tests/review-off-prompt.sh") "$SNAPSHOT" | head -20
 fi
+# GIT_CONFIG_PARAMETERS holds the quotes literally; git parses them.
+# shellcheck disable=SC2089
+for setting in "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.abbrev GIT_CONFIG_VALUE_0=12" \
+  "GIT_CONFIG_PARAMETERS='diff.noprefix'='true'" "GIT_DEFAULT_HASH=sha256" \
+  "PERL_UNICODE=S" "PERLIO=:crlf" "PERL5OPT=-CSD"; do
+  # shellcheck disable=SC2086,SC2090
+  if env $setting bash "$MRA_DIR/tests/review-off-prompt.sh" 2>/dev/null | cmp -s - "$SNAPSHOT"; then
+    pass "off: the snapshot does not depend on $setting"
+  else
+    fail "off: $setting changes the snapshot"
+  fi
+done
 
 # --- on: a modified line -------------------------------------------------------
 export MRA_REVIEW_WHY=1
