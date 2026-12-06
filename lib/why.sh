@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# `mra why <project> <path>[:<start>-<end>]`: which changes produced these
+# lines at one commit, and what the pull requests behind them say. Facts only,
+# no model: blame, GitHub's commit-to-PR links, and quoted evidence with
+# permalinks the program builds.
+#
+# Everything is read at one SHA (git show / git blame <sha>), never from the
+# working tree, so an answer is about a named commit and can be checked later.
+#
+# Blame policy: -M follows lines moved within a file, and one -C follows lines
+# moved or copied from another file changed in the same commit, which is what
+# a "split this module" refactor does. Without it the refactor commit would be
+# named as the origin of code it only moved. Deeper -C levels search every
+# file of the creating commit or of all history: slow on large repositories and
+# prone to tie common boilerplate to unrelated commits, so they are not used.
+# Whole-file renames are followed by blame itself.
+
+# shellcheck shell=bash
+
+_WHY_BLAME_FLAGS=(-M -C)
+
+# _why_resolve_ref <project-dir> <ref-or-empty>: "<name>\t<source>\t<sha>".
+# The default is the branch origin/HEAD names, as the review picks its base,
+# read as the remote-tracking ref: that is what was merged, while a local
+# branch can be behind or carry commits nobody else has. Nothing is fetched.
+_why_resolve_ref() {
+  local dir="$1" ref="$2" head branch source name sha
+  if [[ -n "$ref" ]]; then
+    [[ "$ref" != -* ]] || { log_error "invalid ref: $ref" "why"; return 1; }
+    sha=$(git -C "$dir" rev-parse --verify --quiet "${ref}^{commit}") \
+      || { log_error "ref is not a commit in this repository: $ref" "why"; return 1; }
+    printf '%s\t%s\t%s\n' "$ref" "given with --ref" "$sha"
+    return 0
+  fi
+  head=$(git -C "$dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || head=""
+  if [[ -n "$head" ]]; then
+    branch=${head#origin/}; source="default branch: origin/HEAD points to $head"
+  else
+    branch=main; source="default branch: origin/HEAD is not set, assumed main"
+  fi
+  for name in "origin/$branch" "$branch"; do
+    if sha=$(git -C "$dir" rev-parse --verify --quiet "${name}^{commit}"); then
+      printf '%s\t%s\t%s\n' "$name" "$source" "$sha"
+      return 0
+    fi
+  done
+  log_error "cannot resolve the default branch ($branch); pass --ref" "why"
+  return 1
+}
+
+# owner/name of a github.com origin, or nothing.
+_why_repo_slug() {
+  local url
+  url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 0
+  [[ "$url" =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]] || return 0
+  printf '%s' "${BASH_REMATCH[2]%.git}"
+}
+
+# _why_classify <project-dir> <sha> <path>: {kind, reason} for a file whose
+# lines are not anyone's decision (lockfiles, build output, vendored code,
+# files that say they are generated), or nothing.
+_why_classify() {
+  local dir="$1" sha="$2" path="$3" kind="" reason=""
+  case "/$path" in
+    */package-lock.json|*/npm-shrinkwrap.json|*/yarn.lock|*/pnpm-lock.yaml|*/bun.lock|*/bun.lockb|\
+    */Gemfile.lock|*/Cargo.lock|*/poetry.lock|*/Pipfile.lock|*/uv.lock|*/composer.lock|*/go.sum|*.lock)
+      kind=lockfile; reason="dependency lockfile" ;;
+    */vendor/*|*/node_modules/*|*/third_party/*)
+      kind=vendored; reason="vendored directory" ;;
+    */dist/*)
+      kind=generated; reason="build output directory dist/" ;;
+    *.min.*)
+      kind=generated; reason="minified file" ;;
+  esac
+  if [[ -z "$kind" ]] && git -C "$dir" cat-file blob "$sha:$path" 2>/dev/null | head -5 \
+      | grep -Eiq '@generated|do not edit|auto-?generated|code generated|this file (is|was) generated'; then
+    kind=generated; reason="header says the file is generated"
+  fi
+  [[ -n "$kind" ]] || return 0
+  jq -cn --arg k "$kind" --arg r "$reason" '{kind: $k, reason: $r}'
+}
+
+# _why_blame <project-dir> <sha> <path> <start> <end> [-w]: line ranges, each
+# {start, end, commit, origPath, origStart}.
+_why_blame() {
+  local dir="$1" sha="$2" path="$3" start="$4" end="$5"
+  shift 5
+  git -C "$dir" blame --line-porcelain "${_WHY_BLAME_FLAGS[@]}" "$@" -L "$start,$end" "$sha" -- "$path" \
+    | awk '
+        /^\t/ { printf "%s\t%s\t%s\t%s\n", fin, sha, orig, fn; next }
+        /^filename / { fn = substr($0, 10); next }
+        $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 && NF >= 3 { sha = $1; orig = $2; fin = $3 }
+      ' \
+    | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t")
+        | {line: (.[0] | tonumber), commit: .[1], origLine: (.[2] | tonumber), origPath: .[3]})
+      | reduce .[] as $l ([];
+          if length > 0 and .[length - 1].commit == $l.commit and .[length - 1].origPath == $l.origPath
+             and .[length - 1].end + 1 == $l.line
+          then .[length - 1].end = $l.line
+          else . + [{start: $l.line, end: $l.line, commit: $l.commit,
+                     origPath: $l.origPath, origStart: $l.origLine}] end)'
+}
+
+# _why_candidates <normal-blame-file> <ws-blame-file>: each distinct commit of
+# either blame, in order of first appearance.
+_why_candidates() {
+  jq -cn --slurpfile Nf "$1" --slurpfile Wf "$2" '
+    $Nf[0] as $N | $Wf[0] as $W
+    | ($N + $W) as $all
+    | (reduce $all[].commit as $c ([]; if any(.[]; . == $c) then . else . + [$c] end))
+    | map(. as $c | {commit: $c,
+        lines: {normal: [$N[] | select(.commit == $c) | {start, end}],
+                ignoreWhitespace: [$W[] | select(.commit == $c) | {start, end}]},
+        paths: ([$all[] | select(.commit == $c) | .origPath] | unique)})'
+}
+
+_why_commit_facts() {
+  local dir="$1" sha="$2" slug="$3"
+  jq -cn --arg a "$(git -C "$dir" log -1 --format=%an "$sha")" \
+    --arg d "$(git -C "$dir" log -1 --format=%aI "$sha")" \
+    --arg m "$(git -C "$dir" log -1 --format=%B "$sha")" \
+    --arg url "${slug:+https://github.com/$slug/commit/$sha}" \
+    '{author: $a, date: $d, message: $m, url: (if $url == "" then null else $url end)}'
+}
+
+# The account mra posts as: --as-account, else ghAccounts[<owner>] in mra's
+# config, else whoever gh is logged in as (the identity the review itself uses
+# to find its own comments). Unknown when none answers.
+_why_mra_account() {
+  local slug="$1" given="$2" login res
+  if [[ -n "$given" ]]; then
+    jq -cn --arg l "$given" '{login: $l, source: "--as-account"}'; return
+  fi
+  login=$(jq -r --arg o "${slug%%/*}" '.ghAccounts[$o] // empty' "${MRA_CONFIG:-}" 2>/dev/null) || login=""
+  if [[ -n "$login" ]]; then
+    jq -cn --arg l "$login" '{login: $l, source: "config ghAccounts"}'; return
+  fi
+  res=$(_why_gh_object user)
+  login=$(jq -r '.value.login // empty' <<<"$res")
+  if [[ -n "$login" ]]; then
+    jq -cn --arg l "$login" '{login: $l, source: "gh api user"}'
+  else
+    jq -c '{login: null, source: "unknown", error}' <<<"$res"
+  fi
+}
+
+# _why_parse_target <target>: "<path>\t<start>\t<end>" (start/end may be empty).
+_why_parse_target() {
+  local target="$1" path="$1" start="" end=""
+  if [[ "$target" =~ ^(.+):([0-9]+)(-([0-9]+))?$ ]]; then
+    path=${BASH_REMATCH[1]}; start=${BASH_REMATCH[2]}; end=${BASH_REMATCH[4]:-$start}
+  fi
+  case "/$path/" in
+    //|*/../*|*/./*) log_error "invalid path: $path" "why"; return 1 ;;
+  esac
+  [[ "$path" != /* && "$path" != -* ]] || { log_error "path must be relative to the repository: $path" "why"; return 1; }
+  printf '%s\t%s\t%s\n' "$path" "$start" "$end"
+}
+
+# Per PR: its relation to each candidate commit, the sources and their status,
+# and the texts quoted verbatim. Review comments are kept only on the files the
+# lines lived in; everything else is quoted whole (the PR body by paragraph).
+_WHY_ASSEMBLE_JQ='
+def relation($c):
+  if any(.commits[]; .sha == $c) then "introduced"
+  elif (.pr.mergeCommitSha // "") == $c then "integrated"
+  else "unknown" end;
+def quotes($paths):
+  (.pr // null) as $pr
+  | (if $pr then
+      [$pr.body | [splits("\n[ \t]*\n")] | to_entries[]
+       | (.value | sub("^\\s+"; "") | sub("\\s+$"; "")) as $t | select($t != "")
+       | {kind: "pr-body", sourceId: "pr-body", paragraph: .key, text: $t,
+          author: $pr.author, origin: $pr.origin, url: $pr.url, sha256: $pr.sha256}]
+     else [] end)
+  + [.commits[] | select(.message != "")
+     | {kind: "commit", sourceId: "commit-\(.sha)", commit: .sha, text: .message,
+        author, origin, url, sha256}]
+  + [.discussion[] | select(.body != "")
+     | select(.kind != "review-comment" or (.path as $p | any($paths[]; . == $p)))
+     | {kind, id, sourceId: "\(.kind)-\(.id)", text: .body, author, origin, url, sha256,
+        createdAt, updatedAt}
+       + (if .kind == "review" then {state} else {} end)
+       + (if .kind == "review-comment"
+          then {path, line, side, commitId, originalCommitId, diffHunk, inReplyToId} else {} end)]
+  + [.mentions[] | select(.fetch.status == "complete" and .fetch.body != "")
+     | {kind: "issue", sourceId: "issue-\(.repo)#\(.number)", repo, number, title: .fetch.title,
+        text: .fetch.body, author: .fetch.author, origin: .fetch.origin, url, sha256: .fetch.sha256}];
+
+($EV | map({key: (.number | tostring), value: .}) | from_entries) as $byN
+| ($C | map(.prLookup = $LOOKUP[.commit])
+      | map(. as $c | .prs = [($c.prLookup.numbers // [])[] | tostring | $byN[.] // null
+            | select(. != null)
+            | {number, relation: relation($c.commit), url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)")}]
+            | .prLookup |= del(.numbers))) as $cands
+| {
+  project: $project, repo: (if $slug == "" then null else $slug end),
+  ref: $ref, refSource: $refSource, sha: $sha, path: $path,
+  range: {start: $start, end: $end},
+  codeUrl: (if $slug == "" then null
+            else "https://github.com/\($slug)/blob/\($sha)/\($path)#L\($start)-L\($end)" end),
+  classification: $CLASS,
+  blamePolicy: "-M -C (moves within the file and from files changed in the same commit); renames followed",
+  mraAccount: $ACCT,
+  blame: {normal: $N, ignoreWhitespace: $W, whitespaceDiffers: ($N != $W)},
+  candidates: $cands,
+  evidence: [$EV[] | . as $e
+    | ([$path] + [$cands[] | select(any(.prs[]; .number == $e.number)) | .paths[]] | unique) as $paths
+    | {number, url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)"),
+       title: .pr.title, state: .pr.state, author: .pr.author, mergedAt: .pr.mergedAt,
+       snapshot: $snapdir + "/prs/\(.number)/evidence.json", capturedAt, complete,
+       freshness: (.freshness // null), sources, mentionSearch,
+       mentions: [.mentions[] | {repo, number, url, status, foundIn,
+                  fetch: ({status: .fetch.status} + (if .fetch.error then {error: .fetch.error} else {} end))}],
+       quotes: quotes($paths)}]
+}'
+
+# why_run <project> <project-dir> <target> <ref> <as-account> <json:true|false>
+why_run() {
+  local project="$1" dir="$2" target="$3" ref_arg="$4" acct_arg="$5" json="$6"
+  local parsed path start end resolved ref ref_source sha nlines slug class
+  parsed=$(_why_parse_target "$target") || return 1
+  IFS=$'\t' read -r path start end <<<"$parsed"
+  resolved=$(_why_resolve_ref "$dir" "$ref_arg") || return 1
+  IFS=$'\t' read -r ref ref_source sha <<<"$resolved"
+  if [[ "$(git -C "$dir" cat-file -t "$sha:$path" 2>/dev/null)" != blob ]]; then
+    log_error "$path is not a file at $ref (${sha:0:12})" "why"; return 1
+  fi
+  nlines=$(git -C "$dir" cat-file blob "$sha:$path" | awk 'END { print NR }')
+  [[ -n "$start" ]] || { start=1; end=$nlines; }
+  if (( nlines == 0 || start < 1 || end < start || end > nlines )); then
+    log_error "lines $start-$end are outside $path at ${sha:0:12} (it has $nlines lines)" "why"; return 1
+  fi
+  slug=$(_why_repo_slug "$dir")
+  class=$(_why_classify "$dir" "$sha" "$path")
+
+  # Blame and candidate lists can be as large as the file, so they travel
+  # between jq calls as files, never as arguments.
+  local tmp acct="null" n c
+  tmp=$(mktemp -d)
+  : > "$tmp/evidence.jsonl"
+  printf '[]' > "$tmp/normal.json"; printf '[]' > "$tmp/ws.json"
+  printf '[]' > "$tmp/cands.json"; printf '{}' > "$tmp/lookup.json"
+  if [[ -z "$class" ]]; then
+    _why_blame "$dir" "$sha" "$path" "$start" "$end" > "$tmp/normal.json" \
+      && _why_blame "$dir" "$sha" "$path" "$start" "$end" -w > "$tmp/ws.json" \
+      || { rm -rf "$tmp"; return 1; }
+    _why_candidates "$tmp/normal.json" "$tmp/ws.json" | jq -c '.[]' | while IFS= read -r c; do
+      jq -c --argjson f "$(_why_commit_facts "$dir" "$(jq -r .commit <<<"$c")" "$slug")" '. + $f' <<<"$c"
+    done | jq -sc . > "$tmp/cands.json"
+  fi
+  if [[ "$(jq length "$tmp/cands.json")" -gt 0 && -n "$slug" ]]; then
+    acct=$(_why_mra_account "$slug" "$acct_arg")
+    jq -r '.[].commit' "$tmp/cands.json" | while IFS= read -r c; do
+      _why_commit_prs "$project" "$slug" "$c" | jq -c --arg c "$c" '{key: $c, value: .}'
+    done | jq -sc from_entries > "$tmp/lookup.json"
+    for n in $(jq -r '[.[].numbers[]] | unique | .[]' "$tmp/lookup.json"); do
+      why_pr_evidence "$project" "$slug" "$n" "$(jq -r '.login // ""' <<<"$acct")" | jq -c . >> "$tmp/evidence.jsonl"
+    done
+  else
+    jq -c 'map({key: .commit, value: {status: "unavailable", numbers: [],
+      error: "origin is not a github.com repository"}}) | from_entries' "$tmp/cands.json" > "$tmp/lookup.json"
+  fi
+
+  local out
+  out=$(jq -s --arg project "$project" --arg slug "$slug" --arg ref "$ref" --arg refSource "$ref_source" \
+    --arg sha "$sha" --arg path "$path" --argjson start "$start" --argjson end "$end" \
+    --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
+    --slurpfile Nf "$tmp/normal.json" --slurpfile Wf "$tmp/ws.json" \
+    --slurpfile Cf "$tmp/cands.json" --slurpfile Lf "$tmp/lookup.json" \
+    '. as $EV | $Nf[0] as $N | $Wf[0] as $W | $Cf[0] as $C | $Lf[0] as $LOOKUP | '"$_WHY_ASSEMBLE_JQ" "$tmp/evidence.jsonl")
+  rm -rf "$tmp"
+  if [[ "$json" == true ]]; then
+    printf '%s\n' "$out"
+  else
+    why_render_text <<<"$out"
+  fi
+}

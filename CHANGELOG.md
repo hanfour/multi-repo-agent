@@ -7,6 +7,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`mra why <project> <path>[:<start>-<end>] [--ref <ref>] [--as-account <login>]
+  [--json]` says which changes produced these lines and what their pull requests
+  say, without a model.** Every read is at one SHA: the given ref, or the branch
+  `origin/HEAD` names read as `origin/<branch>` (what was merged, not a local
+  branch that may be behind). Nothing is fetched and the working tree is not
+  read. The lines are blamed twice, as written and ignoring whitespace, both
+  returned and both printed when they differ, with `-M -C`: moves inside the file
+  and from files changed in the same commit are followed, so a refactor that
+  only moved code is not named as its origin. Lockfiles, `dist/`, vendored
+  directories, `*.min.*` and files whose header says they are generated are
+  labelled and not attributed. Each commit is mapped to its PRs through
+  GitHub's commit-to-pulls endpoint (cached per commit in
+  `~/.mra/knowledge/<project>/commit-prs/`), with the relation `introduced`
+  (one of the PR's commits), `integrated` (its squash or merge commit) or
+  `unknown`; a commit with no PR is returned with its message and author. Each
+  PR's evidence (the PR, its commits, comments, reviews, review comments with
+  their diff position, and issues its body and commit messages mention) is kept
+  in `~/.mra/knowledge/<project>/prs/<n>/evidence.json` and `raw/`, every source
+  with its status: `complete`, `partial` with what was not read, or `unavailable`
+  with gh's error. A failed read is never an empty one. A snapshot is read again
+  when it is open, not complete, or older than the PR's `updated_at`, and a read
+  that finds the same texts rewrites nothing. Texts carry an origin: `mra` for
+  the markers mra writes (the same patterns the review uses to find its own
+  findings), `bot` for bot accounts, `unknown` for unmarked text from the
+  account mra posts as (`--as-account`, else `ghAccounts[<owner>]` in the
+  config, else the account gh is logged in as), `human` otherwise. Output quotes
+  sources verbatim with permalinks the program builds: the PR body by paragraph,
+  review comments on the files the lines lived in, everything else whole.
 - **`scripts/rules-selection-replay.sh` replays which review rules a set of
   changes picks, before and after a change to the selection code, with no
   model.** Each input row names a repository and a base and head commit (or a

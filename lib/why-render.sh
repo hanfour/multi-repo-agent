@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Text rendering of `mra why --json`: the same facts, one per line. Quotes are
+# printed whole and verbatim; a source that was not read, or read only in
+# part, says so next to the PR it belongs to.
+
+# shellcheck shell=bash
+
+_WHY_RENDER_JQ='
+def ranges: map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
+def linesof($c):
+  if ($c.lines.normal | length) > 0 then "lines \($c.lines.normal | ranges)"
+  else "lines \($c.lines.ignoreWhitespace | ranges) (ignoring whitespace)" end;
+def short: .[0:7];
+def subject: (split("\n") | .[0]);
+def who: "@\(.author) (\(.origin))";
+def q: "\u0027\(.)\u0027";
+def status_text:
+  .status + (if .missing then " (\(.missing))" elif .error then " (\(.error))" else "" end);
+def quote_line:
+  if .kind == "pr-body" then "the author \(who) wrote in the PR body: \(.text | q) \(.url)"
+  elif .kind == "commit" then "the commit message of \(.commit | short) by \(who) says: \(.text | q) \(.url)"
+  elif .kind == "issue-comment" then "\(who) wrote in a comment: \(.text | q) \(.url)"
+  elif .kind == "review" then "\(who) wrote in a review (\(.state)): \(.text | q) \(.url)"
+  elif .kind == "review-comment" then "\(who) wrote in a review comment on \(.path):\(.line // "?"): \(.text | q) \(.url)"
+  else "issue \(.repo)#\(.number), mentioned in the PR text, opened by \(who), says: \(.text | q) \(.url)" end;
+def blame_lines($b):
+  $b[] | "  lines \(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end)  \(.commit | short)  \(.origPath)";
+
+. as $r
+| "mra why \(.project) \(.path):\(.range.start)-\(.range.end) at \(.sha[0:12]) (\(.ref), \(.refSource))",
+  (if .codeUrl then "Code: \(.codeUrl)" else "Code: no github.com remote, no permalinks" end),
+  "",
+  (if .classification then
+     "\(.path) is \(.classification.kind) (\(.classification.reason)). Its lines are not attributed to a change."
+   else
+     "Blame (\(.blamePolicy)):",
+     blame_lines(.blame.normal),
+     (if .blame.whitespaceDiffers then "", "Blame ignoring whitespace (differs from the above):", blame_lines(.blame.ignoreWhitespace) else empty end),
+     (if .mraAccount and .mraAccount.login == null then
+        "", "The account mra posts as is unknown, so text from it cannot be told from a person\u0027s."
+      else empty end),
+     (.candidates[] | . as $c
+      | "",
+        (if $c.prLookup.status != "complete" then
+           "Commit \($c.commit | short) (\(linesof($c))): could not look up the PRs for commit \($c.commit | short) (\($c.prLookup.error)). The commit message by \($c.author), \($c.date), says: \($c.message | q)"
+         elif ($c.prs | length) == 0 then
+           "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. The commit message by \($c.author), \($c.date), says: \($c.message | q)\(if $c.url then " \($c.url)" else "" end)"
+         else
+           "Commit \($c.commit | short) (\(linesof($c))): \($c.message | subject) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))
+         end)),
+     (.evidence[] | . as $e
+      | ([$r.candidates[] | . as $c | $c.prs[] | select(.number == $e.number)
+          | "\(if .relation == "unknown" then "relation unknown for" else .relation end) \(linesof($c))"]
+         | join("; ")) as $rel
+      | "",
+        "PR #\(.number) \"\(.title // "(title not read)")\" \(.url), \(.state // "state not read")\(if .mergedAt then " \(.mergedAt)" else "" end)",
+        "  sources: PR: \(.sources.pr | status_text); commits: \(.sources.commits | status_text); comments: \(.sources.issueComments | status_text); reviews: \(.sources.reviews | status_text); review comments: \(.sources.reviewComments | status_text)",
+        (.mentions[] | "  issue \(.repo)#\(.number) \(.status) (\(.foundIn | join(", "))): \(.fetch | status_text)"),
+        (if .freshness then "  this snapshot from \(.capturedAt) could not be re-checked: \(.freshness.error)" else empty end),
+        (.quotes[] | "PR #\($e.number) (\($rel)): \(quote_line)"))
+   end)
+'
+
+why_render_text() { jq -r "$_WHY_RENDER_JQ"; }

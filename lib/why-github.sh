@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# GitHub side of `mra why`: REST reads through `gh`, the commit-to-PR cache and
+# the per-PR evidence store under ~/.mra/knowledge/<project>/.
+#
+# Every read reports a status. A failed read is `unavailable` with gh's error,
+# a list that stopped part-way is `partial` with what is missing, and neither is
+# ever turned into an empty answer: "the discussion is empty" and "the
+# discussion could not be read" lead to opposite conclusions.
+#
+# `gh` runs with whatever credentials the caller's environment gives it
+# (GH_TOKEN, or gh's own login), exactly as the review's own reads do.
+
+# shellcheck shell=bash
+
+_WHY_MAX_PAGES=100
+_WHY_MAX_MENTIONS=20
+
+_why_knowledge_dir() { printf '%s/.mra/knowledge/%s' "$HOME" "$1"; }
+
+_why_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+_why_sha256() {
+  { shasum -a 256 2>/dev/null || sha256sum; } | awk '{print $1}'
+}
+
+# gh's message for a failed call, one line, bounded.
+_why_gh_error() {
+  local msg
+  msg=$(tr '\n' ' ' < "$1" | sed 's/  */ /g; s/ *$//')
+  [[ -n "$msg" ]] || msg="gh exited $2"
+  printf '%s' "${msg:0:300}"
+}
+
+# _why_gh_object <api-path>: {status: complete, value} or {status: unavailable, error}.
+_why_gh_object() {
+  local path="$1" out err rc
+  err=$(mktemp)
+  out=$(gh api "$path" 2>"$err"); rc=$?
+  if [[ $rc -eq 0 ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out"; then
+    jq -c '{status: "complete", value: .}' <<<"$out"
+  else
+    jq -cn --arg e "$(_why_gh_error "$err" "$rc")" '{status: "unavailable", error: $e}'
+  fi
+  rm -f "$err"
+}
+
+# _why_gh_list <api-path>: every page of a list endpoint, merged.
+#   {status: complete|partial|unavailable, items, pagesRead, missing?, error?}
+# Pages are followed while GitHub's Link header names a next page. A failure on
+# page 1 is `unavailable`; on a later page the pages already read are kept and
+# the result is `partial`.
+_why_gh_list() {
+  local path="$1" sep='?' page=1 dir raw rc headers status="complete" missing="" error=""
+  [[ "$path" == *\?* ]] && sep='&'
+  dir=$(mktemp -d)
+  while :; do
+    raw=$(gh api -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
+    raw=${raw//$'\r'/}
+    headers=${raw%%$'\n\n'*}
+    if [[ $rc -ne 0 ]] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"${raw#*$'\n\n'}"; then
+      error=$(_why_gh_error "$dir/err" "$rc")
+      [[ $rc -ne 0 ]] || error="page $page was not a JSON array"
+      if (( page == 1 )); then
+        status="unavailable"
+      else
+        status="partial"; missing="page $page and later were not read: $error"
+      fi
+      break
+    fi
+    printf '%s' "${raw#*$'\n\n'}" > "$dir/page-$(printf '%05d' "$page").json"
+    grep -qi '^link:.*rel="next"' <<<"$headers" || break
+    if (( page >= _WHY_MAX_PAGES )); then
+      status="partial"; missing="stopped after $_WHY_MAX_PAGES pages"
+      break
+    fi
+    page=$((page + 1))
+  done
+  local args=(--arg status "$status" --arg missing "$missing" --arg error "$error")
+  if compgen -G "$dir/page-*.json" >/dev/null; then
+    jq -cs "${args[@]}" '{status: $status, items: add, pagesRead: length}
+      + (if $missing == "" then {} else {missing: $missing} end)' "$dir"/page-*.json
+  else
+    jq -cn "${args[@]}" '{status: $status, items: [], pagesRead: 0, error: $error}'
+  fi
+  rm -rf "$dir"
+}
+
+# _why_commit_prs <project> <slug> <sha>: the PR numbers GitHub links to a
+# commit, as {status, numbers, error?}. Only a complete answer is cached: a
+# failure must be asked again, not remembered as "no PR".
+_why_commit_prs() {
+  local project="$1" slug="$2" sha="$3" cache res
+  cache="$(_why_knowledge_dir "$project")/commit-prs/$sha.json"
+  if [[ -f "$cache" ]] && jq -e '.numbers | type == "array"' "$cache" >/dev/null 2>&1; then
+    jq -c '{status: "complete", numbers}' "$cache"
+    return 0
+  fi
+  res=$(_why_gh_list "repos/$slug/commits/$sha/pulls")
+  if [[ "$(jq -r .status <<<"$res")" == complete ]]; then
+    jq -c --arg sha "$sha" --arg at "$(_why_now)" \
+      '{sha: $sha, fetchedAt: $at, numbers: [.items[].number]}' <<<"$res" \
+      | _why_write_if_changed "$cache" || true
+    jq -c '{status: "complete", numbers: [.items[].number]}' <<<"$res"
+  else
+    jq -c '{status, error: (.error // .missing), numbers: []}' <<<"$res"
+  fi
+}
+
+# _why_write_if_changed <file>: stdin to <file> through a rename, only when the
+# bytes differ. Returns 0 when it wrote.
+_why_write_if_changed() {
+  local file="$1" tmp
+  mkdir -p "$(dirname "$file")"
+  tmp=$(mktemp "$file.XXXXXX")
+  cat > "$tmp"
+  if [[ -f "$file" ]] && cmp -s "$tmp" "$file"; then
+    rm -f "$tmp"; return 1
+  fi
+  mv "$tmp" "$file"
+}
