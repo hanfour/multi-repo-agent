@@ -371,6 +371,16 @@ check "detection source named" "gh api user" "$(jq -r .mraAccount.source <<<"$ou
 check "severity marker from another account is not human" unknown \
   "$(jq -r '.evidence[] | select(.number == 3) | .quotes[] | select(.id == 311) | .origin' <<<"$out")"
 
+# The stored snapshot was labelled for detected-account. When GitHub cannot be
+# asked, the snapshot still answers, labelled for the account of this run.
+fx_fail "$API/pulls/3" 'gh: Server Error (HTTP 502)'
+out=$(why_json src/main.js:4-6 --as-account mra-bot)
+ev3=$(jq -c '.evidence[] | select(.number == 3)' <<<"$out")
+check "an unverifiable snapshot says so" unverified "$(jq -r .freshness.status <<<"$ev3")"
+check "an unverifiable snapshot is labelled for this run's account" mra \
+  "$(jq -r '.quotes[] | select(.id == 311) | .origin' <<<"$ev3")"
+fx_unfail "$API/pulls/3"
+
 # mra's follow-up comment for findings GitHub refused inline is mra's output.
 fallback_origin=$(
   # shellcheck source=/dev/null

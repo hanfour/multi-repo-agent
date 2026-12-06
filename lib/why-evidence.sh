@@ -200,9 +200,10 @@ why_pr_evidence() {
     cp "$snap" "$tmp/evidence.json"
   elif [[ -f "$snap" ]] && [[ "$(jq -r .status <<<"$pr_res")" != complete ]]; then
     # GitHub cannot be asked whether the snapshot is current; answer from it
-    # and say so, rather than replacing it with a capture of nothing.
-    jq --arg e "$(jq -r .error <<<"$pr_res")" '.freshness = {status: "unverified", error: $e}' \
-      "$snap"
+    # and say so, rather than replacing it with a capture of nothing. The
+    # snapshot itself is left as it is.
+    _why_relabel "$acct" < "$snap" \
+      | jq --arg e "$(jq -r .error <<<"$pr_res")" '.freshness = {status: "unverified", error: $e}'
     rm -rf "$tmp"
     return 0
   else
