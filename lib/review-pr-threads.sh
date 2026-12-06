@@ -30,7 +30,7 @@ _MRA_THREAD_LOC_JQ='(if ((.path // "") != "") then "\(.path):\(.line // 0)" else
 # Text mra writes into what it posts: a review summary or artifact link, the
 # follow-up comment listing findings GitHub refused inline, and
 # the severity prefix on each inline finding. `mra why` (lib/why-evidence.sh)
-# reads the same two patterns to label a text's origin.
+# reads the same patterns to label a text's origin.
 MRA_POSTED_SUMMARY_RE='MRA artifact:|## MRA Code Review Summary|### MRA: findings that could not be posted inline'
 MRA_POSTED_FINDING_RE='^\[(CRITICAL|HIGH|MEDIUM|LOW)\]'
 
