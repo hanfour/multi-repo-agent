@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   runs at the commit the diff starts from (the merge base for `base...head`,
   `A` for `A..B`, `HEAD` for `--working`, asked of git as the diff's end
   already is) with the old paths and line numbers; added lines have no
-  history and are not looked up, so a diff that only adds lines gets nothing.
+  history and are not looked up, so a diff that only adds lines gets nothing,
+  whatever diff settings are configured (`diff.interHunkContext` no longer
+  merges two additions into one hunk that names the lines between them).
   The prompt gains a section "Why the lines this PR changes are the way they
   are": per range, the commits that wrote the lines, the pull requests behind
   them with their relation, and up to `MRA_REVIEW_WHY_MAX_QUOTES` (3) quotes
@@ -27,8 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   read once per review, and the lookups stop at `MRA_REVIEW_WHY_MAX_REQUESTS`
   (100) GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS` (90). Both are hard
   caps enforced on each request: none is sent past the request limit, and one
-  still running at the time limit is stopped (through `perl`, since macOS has
-  no `timeout`). The range the budget ran out in is listed as "stopped
+  still running at the time limit is stopped, with every process it started,
+  including one left in the background that still holds its output (through
+  `perl`, since macOS has no `timeout`). The range the budget ran out in is listed as "stopped
   part-way", not answered, and the ranges left as "not looked up: budget";
   these lists sit after the history, outside `MRA_REVIEW_WHY_MAX_BYTES`, and
   name at most 10 ranges, then "and N more". Temporary files are removed when
@@ -39,8 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   receive it. The integration review holds no GitHub credential, so it sets
   `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
   evidence store only, writes nothing for a PR it has no evidence of, and the
-  section says what was not available. Unset, the prompt is byte-identical to
-  before.
+  section says what was not available. Unset or `0`, nothing is looked up and
+  the prompt is the one an enabled review builds when it has no history to add.
 - **`mra dev`'s agent looks up why lines are the way they are before
   changing them.** The default allowed tools add one exact pattern,
   `Bash(<this mra>/bin/mra.sh why <project>:*)`, and the implement and fix

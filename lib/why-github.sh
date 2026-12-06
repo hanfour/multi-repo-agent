@@ -82,21 +82,40 @@ _why_gh() {
 # <seconds> pass, after the command and every process it started are killed.
 # macOS has no timeout(1); perl is on macOS and Linux alike. The command runs
 # in its own process group so its children go with it, and a TERM or INT to
-# this process is passed on to that group.
+# this process is passed on to that group. Its output is relayed through perl
+# until the last writer closes it: a child left in the background still holds
+# it open, and the caller reading it would otherwise wait for that child, not
+# for the deadline. Once the output ends, what is left of the group is killed.
 _why_with_timeout() {
   perl -e '
     my $secs = shift;
+    pipe(my $r, my $w) or exit 125;
     my $pid = fork;
     defined $pid or exit 125;
-    if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
+    if ($pid == 0) { close $r; setpgrp(0, 0); open(STDOUT, ">&", $w) or exit 127; close $w; exec @ARGV; exit 127; }
+    close $w;
     setpgrp($pid, $pid);
     my $stop = sub { kill "KILL", -$pid; kill "KILL", $pid; waitpid $pid, 0; exit $_[0]; };
     $SIG{ALRM} = sub { $stop->(124) };
     $SIG{TERM} = sub { $stop->(143) };
     $SIG{INT} = sub { $stop->(130) };
     alarm $secs;
+    while (1) {
+      my $n = sysread($r, my $buf, 65536);
+      next if !defined $n && $!{EINTR};
+      last if !$n;
+      for (my $off = 0; $off < $n;) {
+        my $m = syswrite(STDOUT, $buf, $n - $off, $off);
+        next if !defined $m && $!{EINTR};
+        defined $m or $stop->(141);
+        $off += $m;
+      }
+    }
     waitpid $pid, 0;
-    exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+    my $status = $?;
+    alarm 0;
+    kill "KILL", -$pid;
+    exit($status & 127 ? 128 + ($status & 127) : $status >> 8);
   ' "$@"
 }
 

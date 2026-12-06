@@ -22,8 +22,12 @@ _REVIEW_WHY_QUOTE_CHARS=400
 
 # _review_why_ranges <project-dir> <mode> <range-expr>: one JSON object per
 # line, {path, start, end}, for each hunk's old-side lines that the diff
-# modifies or deletes. -U0 makes a hunk header's old count exactly its removed
-# lines, so a header with count 0 is an added-only hunk. A file header is read
+# modifies or deletes. -U0 with --inter-hunk-context=0 (diff.interHunkContext
+# would merge nearby hunks and name the unchanged lines between them) makes a
+# hunk header's old count exactly its removed lines, so a header with count 0
+# is an added-only hunk. The other settings that change the output's shape
+# (color, external diff, textconv, prefixes, path quoting) are set here too.
+# A file header is read
 # only between `diff --git` and the first hunk: inside a hunk a removed line
 # starting with "-- " prints as "--- ". git ends a header naming a path with a
 # space in a TAB; a path that itself holds a TAB is always C-quoted, so one
@@ -40,7 +44,7 @@ _review_why_ranges() {
   diff=$(_why_mktemp) || return 1
   err=$(_why_mktemp) || { rm -f "$diff"; return 1; }
   if ! git -C "$project_dir" -c core.quotePath=false diff --no-color --no-ext-diff --no-textconv \
-      -U0 -M --src-prefix=a/ --dst-prefix=b/ "${range[@]}" -- "${exclude[@]}" > "$diff" 2> "$err"; then
+      -U0 --inter-hunk-context=0 -M --src-prefix=a/ --dst-prefix=b/ "${range[@]}" -- "${exclude[@]}" > "$diff" 2> "$err"; then
     jq -cn --arg e "$(grep -v '^[[:space:]]*$' "$err" | head -1 | cut -c1-300)" \
       '{label: "the diff", status: "unreadable", error: (if $e == "" then "git diff failed" else $e end)}'
     rm -f "$diff" "$err"; return 0

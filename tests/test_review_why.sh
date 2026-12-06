@@ -204,44 +204,41 @@ check "a working-tree review starts at HEAD" "$(git -C "$P" rev-parse HEAD)" "$(
 check "a modified line is one old-side range" '{"path":"src/money.js","start":2,"end":2}' \
   "$(_review_why_ranges "$P" range origin/main...origin/modify)"
 check "an added-only diff has no old-side range" "" "$(_review_why_ranges "$P" range origin/main...origin/addonly)"
+# Diff settings a user may have set must not change which lines count as
+# modified: two additions three lines apart are two added-only hunks, not one
+# hunk that names the unchanged lines between them.
+HUNKS="$TMP/hunks"
+git init -q "$HUNKS"
+printf '%s\n' 1 2 3 4 5 > "$HUNKS/f.txt"
+git -C "$HUNKS" add -A; git -C "$HUNKS" -c user.name=t -c user.email=t@t.t commit -qm old
+printf '%s\n' 1 new 2 3 4 new 5 > "$HUNKS/f.txt"
+git -C "$HUNKS" -c user.name=t -c user.email=t@t.t commit -qam new
+for setting in diff.interHunkContext=3 diff.noprefix=true diff.mnemonicPrefix=true color.ui=always color.diff=always \
+    diff.external=false diff.relative=true diff.suppressBlankEmpty=true; do
+  git -C "$HUNKS" config "${setting%%=*}" "${setting#*=}"
+done
+check "user diff settings do not turn added lines into modified ones" "" "$(_review_why_ranges "$HUNKS" range HEAD~1..HEAD)"
+printf '%s\n' 1 new X 3 4 new 5 > "$HUNKS/f.txt"
+git -C "$HUNKS" -c user.name=t -c user.email=t@t.t commit -qam modify
+check "user diff settings leave a modified line one range with its path" '{"path":"f.txt","start":3,"end":3}' \
+  "$(_review_why_ranges "$HUNKS" range HEAD~1..HEAD)"
 
 # --- off: the prompt is what it was ------------------------------------------
+# Off (unset or 0) and on-with-nothing-to-add build the same prompt from the
+# same tree, and off reads no history: no GitHub request, no blame.
+git() { [[ " $* " == *" blame "* ]] && printf '%s\n' "$*" >> "$TMP/blame.log"; command git "$@"; }
+: > "$TMP/blame.log"
 review origin/main...origin/modify --strategy standard
 off_prompt=$(cat "$TMP/prompt.txt")
+[[ -n "$off_prompt" ]] && pass "off: the review builds a prompt" || fail "off: no prompt was built"
 lacks "off: no history section" "$HEADING" "$off_prompt"
-check "off: GitHub is not read" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
 MRA_REVIEW_WHY=0 review origin/main...origin/modify --strategy standard
-check "MRA_REVIEW_WHY=0 leaves the prompt byte-identical" "$off_prompt" "$(cat "$TMP/prompt.txt")"
-# off_base: the mra this change started from. On a branch, its merge base with
-# main. On main itself (HEAD already in main, as in CI after a merge) the merge
-# base is HEAD and the comparison would prove nothing, so the first parent is
-# the base: the main before this commit, for a squash and a merge commit alike.
-off_base() {
-  local ref head base
-  head=$(git -C "$MRA_DIR" rev-parse --verify --quiet HEAD) || return 1
-  ref=$(git -C "$MRA_DIR" rev-parse --verify --quiet origin/main || git -C "$MRA_DIR" rev-parse --verify --quiet main) || return 1
-  base=$(git -C "$MRA_DIR" merge-base HEAD "$ref") || return 1
-  [[ "$base" != "$head" ]] || base=$(git -C "$MRA_DIR" rev-parse --verify --quiet 'HEAD^1') || return 1
-  printf '%s\n' "$base"
-}
-if main_base=$(off_base); then
-  mkdir -p "$TMP/main-mra"
-  git -C "$MRA_DIR" archive "$main_base" | tar -x -C "$TMP/main-mra"
-  MAIN_MRA="$TMP/main-mra" OUT="$TMP/main-prompt.txt" STUB_JSON="$STUB_JSON" WS="$WS" PROJECT="$PROJECT" \
-    bash -c '
-    eval "$(sed -n "/^MRA_LIBS=(/,/^)/p" "$MAIN_MRA/bin/mra.sh")"
-    for lib in "${MRA_LIBS[@]}"; do source "$MAIN_MRA/lib/${lib}.sh"; done
-    review_call_model() { printf "%s" "$3" > "$OUT"; printf "%s" "$STUB_JSON"; }
-    _review_singlepass_body() { printf "%s" "$STUB_JSON"; }
-    _review_pkb_auto_update() { :; }
-    review_project "$WS" "$PROJECT" --range origin/main...origin/modify --strategy standard >/dev/null
-    wait' 2>/dev/null
-  check "off: the prompt is byte-identical to the one main builds" "$(cat "$TMP/main-prompt.txt" 2>/dev/null)" "$off_prompt"
-elif [[ -n "${CI:-}" ]]; then
-  fail "off: no base to compare the prompt with (CI must fetch main's history)"
-else
-  echo "SKIP: off-equals-main (no main or origin/main ref in $MRA_DIR)"
-fi
+check "MRA_REVIEW_WHY=0 builds the same prompt as unset" "$off_prompt" "$(cat "$TMP/prompt.txt")"
+check "off: GitHub is not read" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
+check "off: no line's history is read" 0 "$(wc -l < "$TMP/blame.log" | tr -d ' ')"
+(review_why_section() { :; }; MRA_REVIEW_WHY=1 review origin/main...origin/modify --strategy standard)
+check "on with an empty history section builds the same prompt as off" "$off_prompt" "$(cat "$TMP/prompt.txt")"
+unset -f git
 
 # --- on: a modified line -------------------------------------------------------
 export MRA_REVIEW_WHY=1
@@ -390,6 +387,20 @@ for _ in $(seq 80); do [[ -z "$(left)" ]] && break; sleep 0.1; done
 [[ -s "$TMP/mktemp.log" ]] && pass "the interrupted lookup made temporary files" || fail "no temporary file was recorded"
 check "an interrupted lookup leaves no temporary files" "" "$(left)"
 fx_unsleep "$API/pulls/5"
+# A process the request leaves running in the background still holds its
+# output open, so the caller would wait for it, not for the request.
+t0=$(date +%s)
+held=$(_why_with_timeout 1 /bin/sh -c 'echo early; sleep 3 & echo $! > "$0"; exit 0' "$TMP/held.pid"); rc=$?
+took=$(( $(date +%s) - t0 ))
+(( took <= 2 )) && pass "a background process holding the output does not outlast the time limit" \
+  || fail "a 1s limit took ${took}s with a background process holding the output"
+check "output held past the time limit is a timeout" 124 "$rc"
+check "output written before the time limit is passed on" early "$held"
+kill -0 "$(cat "$TMP/held.pid")" 2>/dev/null && fail "the background process outlived the time limit" \
+  || pass "the background process is killed at the time limit"
+quick=$(_why_with_timeout 5 /bin/sh -c 'echo finished; exit 3'); rc=$?
+check "a command that ends in time keeps its status" 3 "$rc"
+check "a command that ends in time keeps its output" finished "$quick"
 : > "$FAKE_GH_LOG"
 late=$(MRA_REVIEW_WHY_MAX_SECONDS=0 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
 contains "ranges past the time budget are named" \

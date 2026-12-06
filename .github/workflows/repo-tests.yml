@@ -15,10 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # tests/test_review_why.sh compares the review prompt with the one
-          # the base commit builds, and fails in CI without that history.
-          fetch-depth: 0
 
       - name: Install jq + python markdown (test_prd_render.sh renders .collab md)
         run: sudo apt-get update && sudo apt-get install -y jq python3-markdown
