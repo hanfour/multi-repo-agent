@@ -414,9 +414,23 @@ check "an interrupted lookup leaves no temporary files" "" "$(left)"
 fx_unsleep "$API/pulls/5"
 # running: the process exists and is not a zombie. A killed child whose new
 # parent has not reaped it yet still answers kill -0 (seen on Linux CI runners).
-running() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null) && [[ -n $st && $st != Z* ]]; }
+# ps answers 1 for a pid it cannot find; any other failure means ps could not
+# look, so fall back to kill -0 rather than report a live process as gone.
+running() {
+  local st rc
+  st=$(ps -o stat= -p "$1" 2>/dev/null); rc=$?
+  case $rc in
+    0) [[ -n $st && $st != Z* ]] ;;
+    1) return 1 ;;
+    *) kill -0 "$1" 2>/dev/null ;;
+  esac
+}
 # group_running: some member of process group $1 is not a zombie.
-group_running() { ps -A -o pgid=,stat= | awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }'; }
+group_running() {
+  local table
+  table=$(ps -A -o pgid=,stat= 2>/dev/null) || { kill -0 -- "-$1" 2>/dev/null; return; }
+  awk -v g="$1" '$1 == g && $2 !~ /^Z/ { f = 1 } END { exit !f }' <<<"$table"
+}
 # A process the request leaves running in the background still holds its
 # output open, so the caller would wait for it, not for the request.
 t0=$(date +%s)
