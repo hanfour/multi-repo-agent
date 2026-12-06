@@ -7,6 +7,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`MRA_REVIEW_WHY=1`: a review reads why the lines it changes are the way
+  they are.** For each hunk's lines the diff modifies or deletes, `mra why`
+  runs at the commit the diff starts from (the merge base for `base...head`,
+  `A` for `A..B`, `HEAD` for `--working`, asked of git as the diff's end
+  already is) with the old paths and line numbers; added lines have no
+  history and are not looked up, so a diff that only adds lines gets nothing.
+  The prompt gains a section "Why the lines this PR changes are the way they
+  are": per range, the commits that wrote the lines, the pull requests behind
+  them with their relation, and up to `MRA_REVIEW_WHY_MAX_QUOTES` (3) quotes
+  per PR with permalinks. Only text written by a person is quoted; text by
+  mra, bots or unknown authors is counted as unverified, and sources that are
+  not complete are named. The reviewer is told to use it to judge whether the
+  change undoes a deliberate earlier decision, and not to report a finding
+  only because history exists. A failed lookup is named in the section and
+  never fails the review. The section is cut at `MRA_REVIEW_WHY_MAX_BYTES`
+  (6000) and says so; past `MRA_REVIEW_WHY_MAX_RANGES` (20) ranges the rest are
+  listed as not looked up. Single-pass, debate and personas all receive it.
+  The integration review holds no GitHub credential, so it sets
+  `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
+  evidence store only, writes nothing for a PR it has no evidence of, and the
+  section says what was not available. Unset, the prompt is byte-identical to
+  before.
+- **`mra dev`'s agent looks up why lines are the way they are before
+  changing them.** The default allowed tools add one exact pattern,
+  `Bash(<this mra>/bin/mra.sh why <project>:*)`, and the implement and fix
+  prompts tell the agent to run it at `HEAD` on lines before changing or
+  deleting them, read what their pull requests say, and say so in its
+  summary when the lookup fails. `MRA_DEV_ALLOWED_TOOLS` still replaces the
+  whole list.
 - **`mra why <project> <path>[:<start>-<end>] [--ref <ref>] [--as-account <login>]
   [--json]` says which changes produced these lines and what their pull requests
   say, without a model.** Every read is at one SHA: the given ref, or the branch
