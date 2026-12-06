@@ -38,7 +38,9 @@ _why_gh_error() {
 _why_gh_object() {
   local path="$1" out err rc
   err=$(mktemp)
-  out=$(gh api "$path" 2>"$err"); rc=$?
+  # --hostname: only github.com origins are read, so GH_HOST must not send
+  # these requests to another host whose answers would be stored as this one.
+  out=$(gh api --hostname github.com "$path" 2>"$err"); rc=$?
   if [[ $rc -eq 0 ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out"; then
     jq -c '{status: "complete", value: .}' <<<"$out"
   else
@@ -57,7 +59,7 @@ _why_gh_list() {
   [[ "$path" == *\?* ]] && sep='&'
   dir=$(mktemp -d)
   while :; do
-    raw=$(gh api -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
+    raw=$(gh api --hostname github.com -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
     raw=${raw//$'\r'/}
     headers=${raw%%$'\n\n'*}
     if [[ $rc -ne 0 ]] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"${raw#*$'\n\n'}"; then

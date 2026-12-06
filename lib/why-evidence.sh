@@ -55,7 +55,7 @@ def srcstat($r): {status: $r.status, capturedAt: $now, pagesRead: $r.pagesRead}
 | "\($base)/pull/\($n)" as $purl
 | $P[0] as $Pr | ($Pr.value // null) as $pr
 | {
-  schema: 1, repo: $slug, number: $n, capturedAt: $now,
+  schema: 2, repo: $slug, number: $n, capturedAt: $now,
   pr: (if $pr then {
         title: $pr.title, body: ($pr.body // ""), author: $pr.user.login, authorType: $pr.user.type,
         state: (if $pr.merged_at then "merged" else $pr.state end), draft: $pr.draft,
@@ -213,9 +213,11 @@ why_pr_evidence() {
   dir="$(_why_knowledge_dir "$project")/prs/$n"
   snap="$dir/evidence.json"
   tmp=$(mktemp -d)
-  # A snapshot of another repository (a same-named project on a fork) is a miss.
+  # A snapshot of another repository (a same-named project on a fork) is a
+  # miss, and so is one from an earlier schema: schema 1 could hold a display
+  # name where the login belongs.
   if [[ -f "$snap" ]] && cp "$snap" "$tmp/stored.json" \
-     && jq -e --arg s "$slug" '(.repo // "" | ascii_downcase) == ($s | ascii_downcase)' "$tmp/stored.json" >/dev/null 2>&1; then
+     && jq -e --arg s "$slug" '.schema == 2 and (.repo // "" | ascii_downcase) == ($s | ascii_downcase)' "$tmp/stored.json" >/dev/null 2>&1; then
     stored="$tmp/stored.json"
   fi
   pr_res=$(_why_gh_object "repos/$slug/pulls/$n")

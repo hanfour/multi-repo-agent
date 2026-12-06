@@ -49,15 +49,18 @@ cat > "$BIN/gh" <<'GH'
 set -uo pipefail
 [[ "${1-}" == api ]] || { echo "fake gh: unsupported: $*" >&2; exit 2; }
 shift
-include=false; path=""
+include=false; path=""; host=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -i|--include) include=true ;;
+    --hostname) host="$2"; shift ;;
     -*) echo "fake gh: unexpected flag $1" >&2; exit 2 ;;
     *) path="$1" ;;
   esac
   shift
 done
+# Every call names github.com: GH_HOST must not send it to another host.
+[[ "$host" == github.com ]] || { echo "fake gh: no --hostname github.com ($*)" >&2; exit 2; }
 printf '%s\n' "$path" >> "$FAKE_GH_LOG"
 key=$(printf '%s' "$path" | tr '/?&=' '____')
 f="$FAKE_GH_FIXTURES/$key"
@@ -584,6 +587,17 @@ check "an unverifiable snapshot is labelled for this run's account" mra \
 check "an unverifiable snapshot's quotes are bound to its hash" "$(file_sha "$STORE/prs/3/evidence.json")" \
   "$(jq -r .snapshotSha256 <<<"$ev3")"
 fx_unfail "$API/pulls/3"
+
+# A snapshot written by an earlier schema may hold a display name where the
+# login belongs; it is never reused, even when GitHub cannot be asked.
+jq '.schema = 1' "$STORE/prs/3/evidence.json" > "$TMP/old.json" && cp "$TMP/old.json" "$STORE/prs/3/evidence.json"
+fx_fail "$API/pulls/3" 'gh: Server Error (HTTP 502)'
+out=$(why_json src/main.js:4-6 --as-account mra-bot)
+ev3=$(jq -c '.evidence[] | select(.number == 3)' <<<"$out")
+check "an older-schema snapshot is not answered from" no "$(jq -r 'if .freshness.status == "unverified" then "yes" else "no" end' <<<"$ev3")"
+fx_unfail "$API/pulls/3"
+out=$(why_json src/main.js:4-6 --as-account mra-bot)
+check "an older-schema snapshot is captured again" 2 "$(jq -r .schema "$STORE/prs/3/evidence.json")"
 
 # The account mra posts as cannot be determined: nothing unmarked is human.
 fx_fail user 'gh: Bad credentials (HTTP 401)'

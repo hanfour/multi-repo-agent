@@ -13,7 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `origin/HEAD` names read as `origin/<branch>` (what was merged, not a local
   branch that may be behind). Without `origin/HEAD` the default branch is not
   guessed: `mra why` exits non-zero, asks for `--ref` and lists the remote
-  branches. Nothing is fetched and the working tree is not read. The lines are
+  branches. Nothing is fetched and the working tree is not read. GitHub is
+  always asked at github.com (`--hostname`), whatever `GH_HOST` says, and a
+  snapshot written by an earlier schema is captured again, never reused. The lines are
   blamed twice, as written and ignoring whitespace, both returned and both
   printed when they differ, with `-M -C`: moves inside the file and from files
   changed in the same commit are followed, so a refactor that only moved code
