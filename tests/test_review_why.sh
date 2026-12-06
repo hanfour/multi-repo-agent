@@ -239,6 +239,18 @@ check "off: no line's history is read" 0 "$(wc -l < "$TMP/blame.log" | tr -d ' '
 (review_why_section() { :; }; MRA_REVIEW_WHY=1 review origin/main...origin/modify --strategy standard)
 check "on with an empty history section builds the same prompt as off" "$off_prompt" "$(cat "$TMP/prompt.txt")"
 unset -f git
+# The three agree with each other; the snapshot, taken from the release before
+# this feature, catches a change they share.
+SNAPSHOT="$MRA_DIR/tests/fixtures/review-off-prompt.golden"
+if [[ -n "${UPDATE_SNAPSHOTS:-}" ]]; then
+  bash "$MRA_DIR/tests/review-off-prompt.sh" > "$SNAPSHOT" && echo "UPDATED: $SNAPSHOT"
+fi
+if bash "$MRA_DIR/tests/review-off-prompt.sh" | cmp -s - "$SNAPSHOT"; then
+  pass "off: the prompt is byte for byte the committed snapshot"
+else
+  fail "off: the prompt differs from tests/fixtures/review-off-prompt.golden. If the prompt is meant to change, regenerate it with UPDATE_SNAPSHOTS=1 bash tests/test_review_why.sh and commit the diff"
+  diff <(bash "$MRA_DIR/tests/review-off-prompt.sh") "$SNAPSHOT" | head -20
+fi
 
 # --- on: a modified line -------------------------------------------------------
 export MRA_REVIEW_WHY=1

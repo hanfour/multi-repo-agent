@@ -46,7 +46,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
   evidence store only, writes nothing for a PR it has no evidence of, and the
   section says what was not available. Unset or `0`, nothing is looked up and
-  the prompt is the one an enabled review builds when it has no history to add.
+  the prompt is the one an enabled review builds when it has no history to add,
+  and byte for byte the one the release before this feature built for the
+  same change (`tests/fixtures/review-off-prompt.golden`; regenerate it with
+  `UPDATE_SNAPSHOTS=1 bash tests/test_review_why.sh` when the prompt is meant
+  to change).
 - **`mra dev`'s agent looks up why lines are the way they are before
   changing them.** The default allowed tools add one exact pattern,
   `Bash(<this mra>/bin/mra.sh why <project>:*)`, and the implement and fix
