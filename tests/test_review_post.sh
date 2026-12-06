@@ -56,28 +56,32 @@ case "$url" in
   */pulls/1/files*)
     $paginate && echo '{"file":"a.txt","start":1,"end":5}'; exit 0 ;;
   */pulls/1/reviews)
-    if jq -e 'has("comments")' "$input" >/dev/null; then
-      echo "batch" >> "$CALLS"; keep "$input" batch
-      [[ "${GH_BATCH:-ok}" == ok ]] || deny
-    else
-      echo "summary" >> "$CALLS"; keep "$input" summary
-      [[ "${GH_SUMMARY:-ok}" == ok ]] || deny
-    fi
-    echo '{"id":101}'; exit 0 ;;
+    if jq -e 'has("comments")' "$input" >/dev/null; then kind=batch; else kind=summary; fi
+    if [[ -n "${GH_REVIEW_SEQ:-}" ]]; then
+      IFS=, read -ra seq <<<"$GH_REVIEW_SEQ"
+      answer=${seq[$(grep -cE '^(batch|summary)$' "$CALLS")]:-ok}
+    elif [[ $kind == batch ]]; then answer=${GH_BATCH:-ok}; else answer=${GH_SUMMARY:-ok}; fi
+    echo "$kind" >> "$CALLS"; keep "$input" "$kind"
+    [[ "$answer" == ok ]] || deny
+    echo "posted $kind" >> "$CALLS"; echo '{"id":101}'; exit 0 ;;
   */pulls/1/comments)
     line=$(jq -r '.line' "$input")
     echo "indiv $line" >> "$CALLS"
     case "${GH_INDIV:-ok}" in ok) ;; "fail_line_$line"|fail) deny ;; esac
-    echo '{"id":202}'; exit 0 ;;
+    echo "posted indiv $line" >> "$CALLS"; echo '{"id":202}'; exit 0 ;;
   */pulls/1)
     echo "$HEAD_SHA"; exit 0 ;;
   */issues/1/comments)
     if [[ -n "$jqf" ]]; then
       [[ -n "${GH_EXISTING:-}" ]] && echo "$GH_EXISTING"; exit 0
     fi
-    echo "fallback" >> "$CALLS"; printf '%s' "$body" > "$BODIES/fallback"
+    [[ -n "$input" ]] && body=$(jq -r '.body' "$input")
+    # The fallback carries the review summary; any other plain comment is the
+    # follow-up listing comments that could not go inline.
+    if [[ "$body" == *"MRA Code Review"* ]]; then kind=fallback; else kind=followup; fi
+    echo "$kind" >> "$CALLS"; printf '%s' "$body" > "$BODIES/$kind"
     [[ "${GH_FALLBACK:-ok}" == ok ]] || deny
-    echo '{"id":303}'; exit 0 ;;
+    echo "posted $kind" >> "$CALLS"; echo '{"id":303}'; exit 0 ;;
   */issues/comments/*)
     echo "patch $method" >> "$CALLS"; printf '%s' "$body" > "$BODIES/fallback"
     [[ "${GH_FALLBACK:-ok}" == ok ]] || deny
@@ -109,11 +113,11 @@ GH_BATCH=ok run_post
 [[ $rc -eq 0 ]] && ok "batch: returns 0" || fail "batch: rc=$rc"
 grep -qx 'review post: mode=batch inline=2/2' <<<"$out" \
   && ok "batch: result line on stdout" || fail "batch: result line missing: $out"
-[[ "$(grep -c . "$CALLS")" == 1 ]] && ok "batch: one POST, nothing else" || fail "batch: calls: $(cat "$CALLS")"
+[[ "$(grep -vc '^posted' "$CALLS")" == 1 ]] && ok "batch: one POST, nothing else" || fail "batch: calls: $(cat "$CALLS")"
 [[ "$(body_of batch | jq -c '[.comments[].line]')" == "[2,3]" ]] \
   && ok "batch: inline comments are the in-hunk ones" || fail "batch: inline lines $(body_of batch | jq -c '[.comments[].line]')"
 
-# --- 2. batch refused, every comment posted individually ----------------------
+# --- 2. batch refused: summary review first, then every comment inline -----
 GH_BATCH=fail GH_INDIV=ok GH_SUMMARY=ok run_post
 [[ $rc -eq 0 ]] && ok "individual: returns 0" || fail "individual: rc=$rc"
 grep -qx 'review post: mode=individual inline=2/2' <<<"$out" \
@@ -121,55 +125,93 @@ grep -qx 'review post: mode=individual inline=2/2' <<<"$out" \
 [[ "$(grep '^indiv' "$CALLS" | awk '{print $2}' | sort | tr '\n' ' ')" == "2 3 " ]] \
   && ok "individual: posts exactly the in-hunk comments (lines 2 and 3)" \
   || fail "individual: posted lines $(grep '^indiv' "$CALLS" | tr '\n' ' ')"
-grep -q '^status: CHANGES_REQUESTED' <<<"$(sed 's/^\[review\] //' <<<"$out")" \
-  && ok "individual: the status line a stdout parser reads is printed" || fail "individual: no status line: $out"
+[[ "$(grep -nx 'posted summary' "$CALLS" | cut -d: -f1)" -lt "$(grep -n '^indiv' "$CALLS" | head -1 | cut -d: -f1)" ]] \
+  && ok "individual: the summary review is posted before any inline comment" || fail "individual: order $(tr '\n' ' ' < "$CALLS")"
+grep -q '^followup' "$CALLS" && fail "individual: follow-up comment with nothing to list" || ok "individual: no follow-up when every comment went inline"
 
-# --- 3. one inline comment refused: it moves into the summary -----------------
+# --- 3. one inline comment refused: it goes into one follow-up comment --------
 GH_BATCH=fail GH_INDIV=fail_line_3 GH_SUMMARY=ok run_post
 [[ $rc -eq 0 ]] && ok "partial: returns 0" || fail "partial: rc=$rc"
 grep -qx 'review post: mode=individual inline=1/2' <<<"$out" \
   && ok "partial: result line counts 1/2" || fail "partial: result line: $out"
-summary_body=$(body_of summary | jq -r .body)
-[[ "$summary_body" == *"LINE-THREE finding"* ]] \
-  && ok "partial: the refused comment is in the summary body" || fail "partial: refused comment lost: $summary_body"
-[[ "$summary_body" != *"LINE-TWO finding"* ]] \
-  && ok "partial: the posted comment is not repeated in the summary" || fail "partial: posted comment duplicated"
-[[ "$summary_body" == *"OUTSIDE-HUNK finding"* ]] \
-  && ok "partial: the out-of-hunk finding is still in the summary" || fail "partial: out-of-hunk finding lost"
+fu=$(cat "$BODIES/followup" 2>/dev/null)
+[[ "$fu" == *"LINE-THREE finding"* && "$fu" != *"LINE-TWO finding"* ]] \
+  && ok "partial: the follow-up lists only the refused comment" || fail "partial: follow-up body: $fu"
+[[ "$(grep -c '^followup' "$CALLS")" == 1 ]] && ok "partial: exactly one follow-up comment" || fail "partial: calls $(tr '\n' ' ' < "$CALLS")"
+[[ "$(body_of summary | jq -r .body)" == *"OUTSIDE-HUNK finding"* ]] \
+  && ok "partial: the out-of-hunk finding is in the summary" || fail "partial: out-of-hunk finding lost"
 
-# --- 4. summary only: no inline comment accepted ------------------------------
+# --- 4. no inline comment accepted -------------------------------------------
 GH_BATCH=fail GH_INDIV=fail GH_SUMMARY=ok run_post
-[[ $rc -eq 0 ]] && ok "summary-only: returns 0 (every finding is on the PR)" || fail "summary-only: rc=$rc"
+[[ $rc -eq 0 ]] && ok "no-inline: returns 0 (every finding is on the PR)" || fail "no-inline: rc=$rc"
 grep -qx 'review post: mode=individual inline=0/2' <<<"$out" \
-  && ok "summary-only: result line counts 0/2" || fail "summary-only: result line: $out"
-summary_body=$(body_of summary | jq -r .body)
-[[ "$summary_body" == *"LINE-TWO finding"* && "$summary_body" == *"LINE-THREE finding"* ]] \
-  && ok "summary-only: both refused comments are in the summary" || fail "summary-only: findings lost: $summary_body"
+  && ok "no-inline: result line counts 0/2" || fail "no-inline: result line: $out"
+fu=$(cat "$BODIES/followup" 2>/dev/null)
+[[ "$fu" == *"LINE-TWO finding"* && "$fu" == *"LINE-THREE finding"* ]] \
+  && ok "no-inline: the follow-up lists both refused comments" || fail "no-inline: follow-up body: $fu"
 
-# --- 5. no review accepted: the plain comment carries everything --------------
-GH_BATCH=fail GH_INDIV=fail GH_SUMMARY=fail GH_FALLBACK=ok run_post
+# --- 4b. the follow-up is refused too: the review still stands ---------------
+GH_BATCH=fail GH_INDIV=fail GH_SUMMARY=ok GH_FALLBACK=fail run_post
+[[ $rc -eq 0 ]] && ok "follow-up refused: returns 0 (the summary review is on the PR)" || fail "follow-up refused: rc=$rc"
+grep -qx 'review post: mode=individual inline=0/2' <<<"$out" \
+  && ok "follow-up refused: result line" || fail "follow-up refused: result line: $out"
+
+# --- 5. summary refused: no inline comment is attempted, the plain comment
+# carries everything -----------------------------------------------------------
+GH_BATCH=fail GH_INDIV=ok GH_SUMMARY=fail GH_FALLBACK=ok run_post
 [[ $rc -eq 0 ]] && ok "comment: returns 0" || fail "comment: rc=$rc"
 grep -qx 'review post: mode=comment inline=0/2' <<<"$out" \
   && ok "comment: result line" || fail "comment: result line: $out"
+grep -q '^indiv' "$CALLS" && fail "comment: inline comments posted without a summary review" || ok "comment: no inline comment once the summary is refused"
 fb=$(cat "$BODIES/fallback" 2>/dev/null)
 [[ "$fb" == *"LINE-TWO finding"* && "$fb" == *"LINE-THREE finding"* && "$fb" == *"OUTSIDE-HUNK finding"* ]] \
   && ok "comment: every finding is in the plain comment" || fail "comment: findings lost: $fb"
+[[ "$(grep -o 'OUTSIDE-HUNK finding' <<<"$fb" | wc -l | tr -d ' ')" == 1 ]] \
+  && ok "comment: no finding listed twice" || fail "comment: duplicated finding: $fb"
 
-# --- 6. inline comment posted, then summary refused: no duplicate in fallback -
-GH_BATCH=fail GH_INDIV=fail_line_3 GH_SUMMARY=fail GH_FALLBACK=ok run_post
-grep -qx 'review post: mode=comment inline=1/2' <<<"$out" \
-  && ok "comment+inline: result line counts the inline comment" || fail "comment+inline: result line: $out"
-fb=$(cat "$BODIES/fallback" 2>/dev/null)
-[[ "$fb" == *"LINE-THREE finding"* && "$fb" != *"LINE-TWO finding"* ]] \
-  && ok "comment+inline: fallback carries only what is not on the PR" || fail "comment+inline: fallback body: $fb"
-
-# --- 7. nothing accepted anywhere ---------------------------------------------
+# --- 6. nothing accepted anywhere ---------------------------------------------
 GH_BATCH=fail GH_INDIV=fail GH_SUMMARY=fail GH_FALLBACK=fail run_post
 [[ $rc -ne 0 ]] && ok "none: returns non-zero" || fail "none: returned 0 with nothing posted"
 grep -qx 'review post: mode=none inline=0/2' <<<"$out" \
   && ok "none: result line" || fail "none: result line: $out"
 grep -qiE 'posted comment|updated existing comment' <<<"$out" \
   && fail "none: still claims a comment was posted: $out" || ok "none: no success claim"
+
+# --- 7. every partial-failure sequence is safe to retry -----------------------
+# A caller reading stdout (the gateway's legacy path) runs the review again
+# when the exit is non-zero, there is no `status:` line, or REVIEW_INCOMPLETE is
+# printed. Whenever that happens, no review, inline comment or follow-up may be
+# on the PR already, or the retry posts it twice. The plain fallback comment is
+# exempt: a second run finds it by its "MRA Code Review" text and updates it.
+for b in ok fail; do for su in ok fail; do for ind in ok fail_line_3 fail; do for cm in ok fail; do
+  GH_BATCH=$b GH_SUMMARY=$su GH_INDIV=$ind GH_FALLBACK=$cm run_post
+  seqname="batch=$b summary=$su inline=$ind comment=$cm"
+  retried=false
+  { [[ $rc -ne 0 ]] || ! grep -q 'status:' <<<"$out" || grep -q REVIEW_INCOMPLETE <<<"$out"; } && retried=true
+  if [[ $retried == true ]] && grep -qE '^posted (batch|summary|indiv|followup)' "$CALLS"; then
+    fail "retry would duplicate ($seqname): $(grep '^posted' "$CALLS" | tr '\n' ' ')"
+  else
+    ok "retry-safe: $seqname"
+  fi
+done; done; done; done
+
+# --- 7b. an incomplete review reads the same however it was posted ------------
+INCOMPLETE='{"status":"COMMENT","summary":"⚠️ REVIEW_INCOMPLETE — synthesis produced nothing. This is NOT an approval.","comments":[]}'
+verdict_lines() { grep -E 'status:|REVIEW_INCOMPLETE' "$TMP/out" | grep -v '^review post:'; }
+: > "$CALLS"; rm -rf "$BODIES"; mkdir -p "$BODIES"
+GH_REVIEW_SEQ=ok post_inline_review "$R" 1 "$INCOMPLETE" > "$TMP/out" 2>/dev/null
+batch_lines=$(verdict_lines)
+: > "$CALLS"; rm -rf "$BODIES"; mkdir -p "$BODIES"
+GH_REVIEW_SEQ=fail,ok post_inline_review "$R" 1 "$INCOMPLETE" > "$TMP/out" 2>/dev/null
+grep -q 'mode=individual' "$TMP/out" || fail "incomplete: setup did not reach individual mode: $(cat "$TMP/out")"
+indiv_lines=$(verdict_lines)
+[[ "$batch_lines" == "$indiv_lines" ]] && ok "incomplete: batch and individual print the same verdict lines" \
+  || fail "incomplete: batch [$batch_lines] vs individual [$indiv_lines]"
+grep -q REVIEW_INCOMPLETE <<<"$indiv_lines" && ok "incomplete: the REVIEW_INCOMPLETE marker reaches stdout" \
+  || fail "incomplete: no marker: $indiv_lines"
+: > "$CALLS"
+GH_REVIEW_SEQ=ok post_inline_review "$R" 1 "$REVIEW" > "$TMP/out" 2>/dev/null
+grep -q REVIEW_INCOMPLETE "$TMP/out" && fail "complete review printed the incomplete marker" || ok "complete: no marker"
 
 # --- 8. post_fallback_comment alone -------------------------------------------
 : > "$CALLS"

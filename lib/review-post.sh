@@ -135,11 +135,12 @@ resolve_pr_base() {
 # last thing post_inline_review does:
 #   review post: mode=<batch|individual|comment|none> inline=<N>/<M>
 # batch is one review carrying the inline comments; individual is a summary
-# review with the comments posted one at a time; comment is a plain PR comment;
-# none means no summary reached the PR (N can still be above 0). M counts the comments meant to go inline (every
-# finding, if posting stopped before the diff-hunk filter ran) and N those
-# GitHub accepted inline. A comment not accepted inline is written into the
-# summary or the plain comment instead. Returns non-zero only for none.
+# review with the comments posted one at a time after it; comment is a plain PR
+# comment; none means nothing was posted. M counts the comments meant to go
+# inline (every finding, if posting stopped before the diff-hunk filter ran)
+# and N those GitHub accepted inline. In individual mode the refused ones are
+# listed in one follow-up comment; in comment mode the plain comment carries
+# them all. Returns non-zero only for none.
 _review_post_result() {
   local mode="$1" posted="$2" total="$3"
   printf 'review post: mode=%s inline=%s/%s\n' "$mode" "$posted" "$total"
@@ -152,12 +153,29 @@ _review_findings_markdown() {
   printf '%s' "$1" | jq -r '.[] | "- **[\(.severity)]** `\(.path):\(.line)` — \(.body)"'
 }
 
-# A gateway reading stdout takes the verdict from this line, so it is printed
-# whenever a review (not a plain comment) reached the PR.
+# The verdict lines a stdout reader (the gateway's legacy path) parses, printed
+# once a review (not a plain comment) reached the PR. Batch and individual
+# posting both print them through here, so the same review reads the same
+# whichever way it was posted. An incomplete review carries the
+# REVIEW_INCOMPLETE marker: its status alone (COMMENT) reads as a finished one.
 _review_post_status_log() {
   local status="$1" comment_count="$2" review_json="$3" blocker_count
+  if [[ "$(_review_status_for_notify "$review_json")" == "REVIEW_INCOMPLETE" ]]; then
+    log_warn "posted review is REVIEW_INCOMPLETE — not a verdict" "review"
+  fi
   blocker_count=$(printf '%s' "$review_json" | jq '[.comments[]? | select(.severity == "CRITICAL" or .severity == "HIGH")] | length')
   log_info "status: $status | comments: $comment_count | blockers: $blocker_count" "review"
+}
+
+# After the summary review is up: one plain PR comment listing the comments
+# GitHub would not take inline. Args: repo_slug pr_number JSON-array.
+# Deliberately without the "MRA Code Review" text post_fallback_comment looks
+# for, so a later fallback never overwrites it.
+_review_post_unplaced_comment() {
+  local repo_slug="$1" pr_number="$2" unposted="$3" text
+  text=$(printf '### MRA: findings that could not be posted inline\n\nThe review above lists these by location instead.\n\n%s\n' \
+    "$(_review_findings_markdown "$unposted")")
+  _review_post_api "repos/$repo_slug/issues/$pr_number/comments" "$(jq -n --arg body "$text" '{body: $body}')" >/dev/null
 }
 
 # POST a JSON payload to a GitHub endpoint and print the created object's id;
@@ -341,9 +359,22 @@ ${filtered_comments}"
     _review_post_result batch "$comment_count" "$comment_count"; return
   fi
 
-  # Batch refused: post the comments one at a time, then the summary review
-  # carrying every comment GitHub would not take inline.
-  log_warn "batch inline review failed, posting comments one at a time..." "review"
+  # Batch refused: post the summary review on its own, then the comments one
+  # at a time. Summary first: if it is refused, no inline comment is on the PR
+  # yet, so a caller that retries the whole review posts nothing twice.
+  log_warn "batch inline review failed, posting the summary review on its own..." "review"
+  local summary_payload
+  summary_payload=$(jq -n --arg commit_id "$commit_sha" --rawfile body "$body_file" --arg event "$event" \
+    '{commit_id: $commit_id, body: $body, event: $event}')
+  rm -f "$body_file"
+  if ! _review_post_api "repos/$repo_slug/pulls/$pr_number/reviews" "$summary_payload" >/dev/null; then
+    log_warn "summary review also failed, falling back to PR comment" "review"
+    if post_fallback_comment "$repo_slug" "$pr_number" "$body" "$valid_review_json"; then
+      _review_post_result comment 0 "$comment_count"; return
+    fi
+    _review_post_result none 0 "$comment_count"; return
+  fi
+
   local posted=0 unposted='[]' i
   for ((i = 0; i < comment_count; i++)); do
     if _review_post_api "repos/$repo_slug/pulls/$pr_number/comments" >/dev/null \
@@ -355,28 +386,17 @@ ${filtered_comments}"
     fi
   done
 
-  if [[ "$posted" -lt "$comment_count" ]]; then
-    printf '\n---\n\n### Findings not posted inline\n\n%s\n' "$(_review_findings_markdown "$unposted")" >> "$body_file"
+  if [[ "$posted" -eq "$comment_count" ]]; then
+    log_success "summary review posted; $posted/$comment_count inline comments posted" "review"
+  elif _review_post_unplaced_comment "$repo_slug" "$pr_number" "$unposted"; then
+    log_warn "summary review posted; $posted/$comment_count inline comments posted, the rest are listed in a follow-up comment" "review"
+  else
+    # The review stands, so this stays a success: failing here would make a
+    # caller retry and post the summary and the accepted comments again.
+    log_error "summary review posted; $posted/$comment_count inline comments posted, and the follow-up comment listing the rest was refused" "review"
   fi
-  local summary_payload
-  summary_payload=$(jq -n --arg commit_id "$commit_sha" --rawfile body "$body_file" --arg event "$event" \
-    '{commit_id: $commit_id, body: $body, event: $event}')
-  rm -f "$body_file"
-  if _review_post_api "repos/$repo_slug/pulls/$pr_number/reviews" "$summary_payload" >/dev/null; then
-    if [[ "$posted" -eq "$comment_count" ]]; then
-      log_success "summary review posted; $posted/$comment_count inline comments posted" "review"
-    else
-      log_warn "summary review posted; $posted/$comment_count inline comments posted, the rest are in the summary" "review"
-    fi
-    _review_post_status_log "$status" "$comment_count" "$review_json"
-    _review_post_result individual "$posted" "$comment_count"; return
-  fi
-
-  log_warn "summary review also failed, falling back to PR comment" "review"
-  if post_fallback_comment "$repo_slug" "$pr_number" "$body" "$(jq -nc --argjson c "$unposted" '{comments: $c}')"; then
-    _review_post_result comment "$posted" "$comment_count"; return
-  fi
-  _review_post_result none "$posted" "$comment_count"
+  _review_post_status_log "$status" "$comment_count" "$review_json"
+  _review_post_result individual "$posted" "$comment_count"
 }
 
 # Fallback: post as a regular PR comment when no review could be posted.

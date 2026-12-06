@@ -93,12 +93,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   refused batch review counted against the comments inside the diff hunks but
   read the unfiltered list by index, so it posted a comment outside the hunks
   and dropped one inside them. Comments it could not post were lost. The retry
-  now posts the in-hunk comments, puts every comment GitHub refused into the
-  summary review (or the plain comment, which no longer repeats findings already
-  on the PR), and posting ends with one stdout line,
+  still posts the summary review first and the in-hunk comments after it, so a
+  refused summary leaves no inline comment behind for a retried run to post
+  twice; the comments GitHub refuses inline are listed in one follow-up PR
+  comment. The plain-comment fallback no longer repeats the out-of-hunk
+  findings. Posting ends with one stdout line,
   `review post: mode=batch|individual|comment|none inline=N/M`. `mode=none`
-  makes `mra review --pr` exit 1. The `status: ... | comments: ... | blockers:
-  ...` line is now printed for a summary review too, not only for a batch one.
+  makes `mra review --pr` exit 1. A summary review now prints the same
+  `status: ... | comments: ... | blockers: ...` line as a batch one, and both
+  print a `REVIEW_INCOMPLETE` line first when the posted review is the
+  incomplete placeholder, which the debate and personas strategies did not.
   `mra integration review` never posts, so it is unchanged.
 - **`mra branch pr` and `mra branch merge` record one outcome per repo and
   tell the states apart.** A `--base` that does not exist and a branch the push
