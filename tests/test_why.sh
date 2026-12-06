@@ -357,6 +357,17 @@ check "detection source named" "gh api user" "$(jq -r .mraAccount.source <<<"$ou
 check "severity marker from another account is not human" unknown \
   "$(jq -r '.evidence[] | select(.number == 3) | .quotes[] | select(.id == 311) | .origin' <<<"$out")"
 
+# mra's follow-up comment for findings GitHub refused inline is mra's output.
+fallback_origin=$(
+  # shellcheck source=/dev/null
+  source "$MRA_DIR/lib/review-pr-threads.sh"
+  # shellcheck source=/dev/null
+  source "$MRA_DIR/lib/why-evidence.sh"
+  jq -rn --arg acct "someone" --arg summary "$MRA_POSTED_SUMMARY_RE" --arg finding "$MRA_POSTED_FINDING_RE" \
+    "$_WHY_ORIGIN_JQ"'{body: "### MRA: findings that could not be posted inline\n\nThe review above lists these by location instead.", author: "someone"} | why_origin($acct; $summary; $finding)'
+)
+check "mra's not-posted-inline follow-up comment is origin mra" mra "$fallback_origin"
+
 echo
 echo "passed: $passes, failed: $errors"
 [[ $errors -eq 0 ]]
