@@ -86,31 +86,49 @@ _why_gh() {
 # until the last writer closes it: a child left in the background still holds
 # it open, and the caller reading it would otherwise wait for that child, not
 # for the deadline. Once the output ends, what is left of the group is killed.
+# A reader that stops early ends it with status 141, as SIGPIPE would, and any
+# other relay failure with 125, both after the group is killed. Perl runs
+# without the caller's PERL5OPT, PERL_UNICODE and PERLIO, which would decode
+# the arguments or refuse raw reads; the command gets them back.
 _why_with_timeout() {
-  perl -e '
+  local keep=() v
+  for v in PERL5OPT PERL_UNICODE PERLIO; do
+    [[ -z "${!v+set}" ]] || keep+=("_WHY_KEEP_$v=${!v}")
+  done
+  env -u PERL5OPT -u PERL_UNICODE -u PERLIO ${keep[@]+"${keep[@]}"} perl -e '
     my $secs = shift;
     pipe(my $r, my $w) or exit 125;
     my $pid = fork;
     defined $pid or exit 125;
-    if ($pid == 0) { close $r; setpgrp(0, 0); open(STDOUT, ">&", $w) or exit 127; close $w; exec @ARGV; exit 127; }
+    if ($pid == 0) {
+      close $r; setpgrp(0, 0); open(STDOUT, ">&", $w) or exit 127; close $w;
+      for my $k (grep { s/^_WHY_KEEP_// } keys %ENV) { $ENV{$k} = delete $ENV{"_WHY_KEEP_$k"}; }
+      exec @ARGV; exit 127;
+    }
     close $w;
     setpgrp($pid, $pid);
     my $stop = sub { kill "KILL", -$pid; kill "KILL", $pid; waitpid $pid, 0; exit $_[0]; };
     $SIG{ALRM} = sub { $stop->(124) };
     $SIG{TERM} = sub { $stop->(143) };
     $SIG{INT} = sub { $stop->(130) };
+    $SIG{PIPE} = "IGNORE";
     alarm $secs;
-    while (1) {
-      my $n = sysread($r, my $buf, 65536);
-      next if !defined $n && $!{EINTR};
-      last if !$n;
-      for (my $off = 0; $off < $n;) {
-        my $m = syswrite(STDOUT, $buf, $n - $off, $off);
-        next if !defined $m && $!{EINTR};
-        defined $m or $stop->(141);
-        $off += $m;
+    eval {
+      binmode $r or die; binmode STDOUT or die;
+      while (1) {
+        my $n = sysread($r, my $buf, 65536);
+        next if !defined $n && $!{EINTR};
+        defined $n or die;
+        last if !$n;
+        for (my $off = 0; $off < $n;) {
+          my $m = syswrite(STDOUT, $buf, $n - $off, $off);
+          next if !defined $m && $!{EINTR};
+          defined $m or $stop->($!{EPIPE} ? 141 : 125);
+          $off += $m;
+        }
       }
-    }
+      1;
+    } or $stop->(125);
     waitpid $pid, 0;
     my $status = $?;
     alarm 0;

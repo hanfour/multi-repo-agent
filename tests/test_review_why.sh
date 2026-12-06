@@ -401,6 +401,29 @@ kill -0 "$(cat "$TMP/held.pid")" 2>/dev/null && fail "the background process out
 quick=$(_why_with_timeout 5 /bin/sh -c 'echo finished; exit 3'); rc=$?
 check "a command that ends in time keeps its status" 3 "$rc"
 check "a command that ends in time keeps its output" finished "$quick"
+# Perl's Unicode and I/O settings from the environment would put :utf8 layers
+# on the relay's handles or decode the command's arguments.
+for setting in PERL_UNICODE=S PERL_UNICODE=SD PERL_UNICODE= PERL5OPT=-CSD PERLIO=:utf8; do
+  out=$(env "$setting" bash -c 'source "$1"; _why_with_timeout 2 /bin/echo ok' _ "$MRA_DIR/lib/why-github.sh" 2>&1); rc=$?
+  check "$setting: the command's output is passed on" "ok/0" "$out/$rc"
+done
+bytes=$(PERL5OPT=-CSDA _why_with_timeout 2 printf '%s' $'caf\xc3\xa9 \xff' | od -An -tx1 | tr -d ' \n')
+check "PERL5OPT=-CSDA: arguments and output pass through byte for byte" 636166c3a920ff "$bytes"
+check "the command still sees the caller's Perl settings" "-CSD/S" \
+  "$(PERL5OPT=-CSD PERL_UNICODE=S _why_with_timeout 2 /bin/sh -c 'printf %s "$PERL5OPT/$PERL_UNICODE"')"
+# A reader that stops early (`| head -n 1`) must not leave the command running.
+rm -f "$TMP/piped.pid"; t0=$(date +%s)
+( set -o pipefail
+  _why_with_timeout 3 bash -c 'printf "%s\n" "$BASHPID" > "$0"; echo ready; sleep .2; printf payload; sleep 6' "$TMP/piped.pid" \
+    | head -n 1 > /dev/null ); rc=$?
+took=$(( $(date +%s) - t0 ))
+check "a reader that stops early ends the command with SIGPIPE's status" 141 "$rc"
+(( took <= 2 )) && pass "a reader that stops early does not wait for the command" \
+  || fail "the call took ${took}s after its reader stopped"
+kill -0 "$(cat "$TMP/piped.pid" 2>/dev/null || echo 0)" 2>/dev/null && fail "the command outlived a reader that stopped early" \
+  || pass "the command is killed when its reader stops early"
+pipe_err=$(_why_with_timeout 5 /bin/sh -c 'yes | head -n 1 >/dev/null' 2>&1)
+check "the command gets SIGPIPE as usual" "" "$pipe_err"
 : > "$FAKE_GH_LOG"
 late=$(MRA_REVIEW_WHY_MAX_SECONDS=0 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
 contains "ranges past the time budget are named" \
