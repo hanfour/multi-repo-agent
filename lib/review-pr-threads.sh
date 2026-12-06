@@ -27,6 +27,12 @@ _MRA_THREAD_BODY_MAX="${MRA_REVIEW_THREAD_BODY_MAX:-4000}"
 # using the flat shape.
 _MRA_THREAD_LOC_JQ='(if ((.path // "") != "") then "\(.path):\(.line // 0)" else (.loc // "") end)'
 
+# Text mra writes into what it posts: a review summary or artifact link, and
+# the severity prefix on each inline finding. `mra why` (lib/why-evidence.sh)
+# reads the same two patterns to label a text's origin.
+MRA_POSTED_SUMMARY_RE='MRA artifact:|## MRA Code Review Summary'
+MRA_POSTED_FINDING_RE='^\[(CRITICAL|HIGH|MEDIUM|LOW)\]'
+
 # _review_mark_prior_reviews <discussion-json> <our-login>
 # Set `isPriorReview` on the items we posted.
 #
@@ -44,12 +50,11 @@ _review_mark_prior_reviews() {
     printf '%s' "$json" | jq -c 'map(.isPriorReview = false)' 2>/dev/null || printf '%s' "$json"
     return 0
   fi
-  printf '%s' "$json" | jq -c --arg self "$self" '
+  printf '%s' "$json" | jq -c --arg self "$self" \
+    --arg summary "$MRA_POSTED_SUMMARY_RE" --arg finding "$MRA_POSTED_FINDING_RE" '
     map(.isPriorReview =
       (((.author // "") == $self)
-       and (((.body // "") | test("^\\[(CRITICAL|HIGH|MEDIUM|LOW)\\]"))
-            or ((.body // "") | test("MRA artifact:"))
-            or ((.body // "") | test("## MRA Code Review Summary")))))
+       and ((.body // "") | test($finding) or test($summary))))
   ' 2>/dev/null || printf '%s' "$json"
 }
 
