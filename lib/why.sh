@@ -23,6 +23,8 @@ _WHY_BLAME_FLAGS=(-M -C)
 # The default is the branch origin/HEAD names, as the review picks its base,
 # read as the remote-tracking ref: that is what was merged, while a local
 # branch can be behind or carry commits nobody else has. Nothing is fetched.
+# Without origin/HEAD the default branch is not guessed: an answer about the
+# wrong branch reads exactly like one about the right branch.
 _why_resolve_ref() {
   local dir="$1" ref="$2" head branch source name sha
   if [[ -n "$ref" ]]; then
@@ -33,11 +35,14 @@ _why_resolve_ref() {
     return 0
   fi
   head=$(git -C "$dir" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) || head=""
-  if [[ -n "$head" ]]; then
-    branch=${head#origin/}; source="default branch: origin/HEAD points to $head"
-  else
-    branch=main; source="default branch: origin/HEAD is not set, assumed main"
+  if [[ -z "$head" ]]; then
+    local branches
+    branches=$(git -C "$dir" for-each-ref --format='%(refname:short)' refs/remotes/ \
+      | grep -v '/HEAD$' | paste -sd ' ' -)
+    log_error "origin/HEAD is not set, so the default branch is unknown; pass --ref <ref> (remote branches: ${branches:-none})" "why"
+    return 1
   fi
+  branch=${head#origin/}; source="default branch: origin/HEAD points to $head"
   for name in "origin/$branch" "$branch"; do
     if sha=$(git -C "$dir" rev-parse --verify --quiet "${name}^{commit}"); then
       printf '%s\t%s\t%s\n' "$name" "$source" "$sha"

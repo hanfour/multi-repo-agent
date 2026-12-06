@@ -375,6 +375,18 @@ check "edited body is what is quoted" "Edited: addition is for invoices." \
   "$(jq -r '.evidence[] | select(.number == 1) | .quotes[] | select(.kind == "pr-body") | .text' <<<"$out")"
 check "raw PR is rewritten" "Edited: addition is for invoices." "$(jq -r .body "$STORE/prs/1/raw/pr.json")"
 
+# --- no origin/HEAD: the default branch is not guessed -------------------------
+git -C "$PROJECT_DIR" remote set-head origin -d
+out=$(why_json src/main.js:1); rc=$?
+check "without origin/HEAD and --ref, why fails" 1 "$rc"
+check "without origin/HEAD, no answer is printed" "" "$out"
+err=$(cat "$TMP/stderr")
+contains "without origin/HEAD, it asks for --ref" "--ref" "$err"
+contains "without origin/HEAD, it names the remote branches" "origin/main" "$err"
+out=$(why_json src/main.js:1 --ref origin/main --as-account mra-bot); rc=$?
+check "without origin/HEAD, --ref still works" 0 "$rc"
+git -C "$PROJECT_DIR" remote set-head origin main
+
 # --- an explicit ref reads that SHA ------------------------------------------
 out=$(why_json src/main.js:1-3 --ref "$C3" --as-account mra-bot)
 check "--ref resolves to its SHA" "$C3" "$(jq -r .sha <<<"$out")"
