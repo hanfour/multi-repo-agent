@@ -1,0 +1,113 @@
+# Change knowledge: why the code is the way it is, answerable later
+
+## Goal
+
+A developer, a reviewing agent or a user who asks about a project's code gets an answer like one from a senior engineer on that project: what the code does now, why it was written that way, and where that is written down. Correct for the code at a named commit. When the reason was never written down, or could not be read, the answer says exactly that instead of guessing.
+
+## The premise
+
+A first draft generated a "what and why" summary per pull request at review time and answered from those summaries. Review showed why that cannot be trusted: a summary can cite real sources and still say the opposite of them; a PR body can describe a first version that was later rewritten; a reason given for a change that was later reverted, redone or reformatted is not the reason for the code today; and a file touched most recently is often not where the reason lives.
+
+A senior engineer answers "why is this like this" differently: read the code, `git blame` the lines in question, open the pull request that produced them, read what its author and reviewers wrote. This design does that. **Store the evidence, not conclusions; find the change from the current code; quote the evidence when answering.**
+
+## What exists today (corrected)
+
+- The gateway's protocol request already carries the full PR body; the CLI scope formatter cuts it at 4,000 characters. General discussion is cut to the last 40 entries of 240 characters; mra's own prior findings and the replies to them are read in full and adjudicated at the next review (`lib/review.sh`, `lib/review-pr-threads.sh`). Linked issues and commit messages are not fetched.
+- Protocol artifacts are temporary; the review stays on GitHub; `scripts/review-feedback.sh` keeps bot bodies and human replies for the scorecard. Nothing keeps a per-PR evidence snapshot or an index from code to PR.
+- Discussion fetching does not merge pages (`gh api --paginate` output is parsed as one document in PMK `adapters/github.ts`), so later pages can be lost silently; a failed fetch reads as an empty discussion.
+- `mra ask` asks the model for file and line citations and prints its answer unchecked; the gateway's grounding check keeps evidence ids internal.
+- Atoms have a scope, a date and a Slack source, but no commit or file anchor.
+
+## 1. Evidence store (deterministic, no model)
+
+Per project, outside every repository:
+
+```
+~/.mra/knowledge/<project>/prs/<number>/evidence.json   the snapshot
+~/.mra/knowledge/<project>/prs/<number>/raw/            original texts, one file per source
+~/.mra/knowledge/<project>/commits.jsonl                 commit sha -> PR number (for blame lookups)
+~/.mra/knowledge/<project>/cursor.json                   sync state
+```
+
+`evidence.json` holds, each source with its URL, author, timestamps, a content hash and a **status** (`complete`, `partial` with what is missing, `unavailable` with the error, `not-linked`):
+
+- PR: title, body, author, state, base and head SHAs, merge commit SHA and method (merge, squash, rebase), merged-at, labels.
+- Commits in the PR: full SHA, author, message (subject and body).
+- Linked issues: issues referenced in the body or in commit messages (`#n`, `owner/repo#n`, closing keywords), fetched with their body; cross-repository and inaccessible links recorded as such.
+- Discussion: every issue comment, review and review comment, all pages merged, each with author, created and edited times, reply-to, and `origin`: `human`, `mra` (recognised by mra's body markers, not by account), or `bot`.
+- Relations: `reverts` (from `This reverts commit <sha>` and revert PR titles), `revertedBy`, and the base branch at merge.
+- Files and hunk headers (function and symbol context) from the merged patch.
+
+Written at three moments by `mra knowledge capture <project> <pr>`: after a review (the PR is open; snapshot is marked `open`), at merge (re-captured in full, so edits and later replies are kept), and on demand when an answer needs a PR that has no snapshot. Capture is idempotent: an unchanged content hash rewrites nothing. A capture that fails part-way writes what it read with each failed source marked `unavailable`.
+
+The gateway captures for the protocol path (it holds GitHub credentials; the review stage keeps running without them) and passes the snapshot path in the request; `mra review --pr` captures with its own `gh`. GitHub reads use REST only, with an explicitly chosen token, and report per repository whether listing and reading worked.
+
+## 2. Sync
+
+`mra knowledge sync [<project>...]` runs on its own schedule (not tied to whether a PKB needs a rebuild) over the projects listed in the workspace's repo list. Per project: list PRs updated since the cursor (merged and closed), capture merged ones, mark closed-unmerged snapshots `closed`, and add each merged PR's commits (and the squash or merge commit) to `commits.jsonl`. The cursor is a timestamp with overlap, advanced only past PRs whose capture completed; failures go to a retry list. `--since <date>` backfills.
+
+## 3. Answering: from the code to the evidence
+
+`mra why <project> <path>[:<start>-<end>] [--ref <sha>] [--json]`, also an MCP tool:
+
+1. Resolve the ref to a full SHA (the project's default branch unless given) and read the lines.
+2. `git blame` the lines at that SHA, ignoring whitespace-only changes, and follow moves; for each distinct commit, map it to its PR through `commits.jsonl`, falling back to GitHub's commit-to-pulls endpoint, then capture the PR if there is no snapshot.
+3. For each PR, return the evidence relevant to those lines: the PR body and linked issues, commit messages, and the discussion on those files, each with its status, plus `reverts`/`revertedBy`.
+4. Output facts only: which PR produced which lines, when, and what its sources say, quoted with permalinks built by the program. No model call.
+
+Questions in natural language (`mra ask`, the gateway) add a locating step before it: the model finds the files and lines that implement the behaviour asked about (as `mra ask` does today), then calls `mra why` on them, then writes the answer under these rules, checked by a validator:
+
+- What the code does now is answered from the code at the named SHA, with `file:line` at that SHA.
+- A reason is stated only as a quote or close paraphrase of a source, attributed: "the author wrote in PR #x: …", "the issue it closes says …". The validator rejects a reason sentence whose cited source does not contain the quoted text, and a reason attributed to a source whose `origin` is `mra` (machine output never proves a reason).
+- A proposal in discussion is reported as a proposal ("X suggested …"), not as a decision, unless the merged change shows it was done.
+- If the lines come from a PR whose sources were read completely and give no reason: "PR #x does not say why." If sources are `partial` or `unavailable`: say which and that the reason may be there. If no PR could be found for the lines: "I could not find the change that introduced this", never "no reason was recorded".
+- Every answer names the ref it is about. Citations (PR, comment, commit permalinks, `file:line`) are generated from the evidence the validator accepted, not written by the model.
+
+The gateway adds `why-evidence` as a source kind with its own budget, separate from code excerpts, so history never crowds out the code that answers "what does it do now".
+
+## 4. Development and review use it
+
+- `mra why` is an MCP tool and a CLI command, listed in the instructions `mra dev` gives the coding agent: before changing lines, look up why they are the way they are.
+- A review adds, for the lines a PR modifies or deletes, the PRs that produced them and their stated reasons (from `mra why`, bounded by a size budget), so it can say "this undoes the fix from PR #x, whose author wrote …".
+
+## 5. Evaluation (gate for rollout)
+
+On two pilot projects, with questions written by the people who ask them, in Traditional Chinese, without PR numbers or file names: behaviour questions ("為什麼 … 會 …"), history questions, and questions whose reason was never written. Someone who knows each project labels, for a fixed SHA, the current behaviour, the written reason with its source, or "not written". The set includes changes with outdated PR bodies, force pushes, squash merges, stacked PRs, a revert and re-implementation, a later correction in discussion, and a missing discussion page.
+
+Scored separately: locating recall (found the right lines), attribution (right PR), quote fidelity (the quote supports the sentence), current behaviour correct, reason applicable to the code now, and confident wording when wrong. Rollout needs zero confidently-wrong reasons and stated thresholds on the rest, on a held-out set re-run monthly.
+
+## First version: the contract
+
+Review of the design showed which parts carry the goal and which can wait. The first version keeps a whole path working for two pilot projects and leaves the rest out.
+
+**Kept (the goal depends on them):**
+
+- **One SHA per answer.** The ref is resolved to a full SHA first; locating, reading, blame and every `file:line` use that SHA.
+- **Per-source status.** Every source is `complete`, `partial` (what is missing), `unavailable` (the error) or, for issues, `mentioned-in-text` with the search scope. A negative answer names what was read: "the PR body, discussion and issues mentioned in them that were read do not explain this", never "no reason was recorded". Evidence the answer budget dropped counts as not read.
+- **Attribution is assembled by the program.** The answer carries structured items (`sourceId`, snapshot hash, quote with its position and the surrounding paragraph, author, origin) and the program writes the attribution sentence and the permalink. The model may explain what the quoted text says, in a separate part of the answer, but never paraphrases a reason as fact. "What the source says was intended" and "what the code at this SHA does" are printed as two separate parts; nothing joins them with "therefore" unless the code shows the stated change.
+- **Origins.** `human` only for accounts with no machine marker in the text; `mra`, other `bot`, and `unknown` (marker absent but account shared with automation) never support a reason alone. A proposal is reported as "X suggested", never as "the team decided".
+- **Candidates, not a single cause.** Blame (normal and whitespace-ignoring, both shown when they differ) yields candidate commits; each is mapped to zero or more PRs with the relation `introduced`, `integrated` (a squash of several, a merge with conflict resolution) or `ported` (cherry-pick). A commit with no PR is still returned with its message and diff ("commit found, no PR"). Generated and vendored files are labelled as such and not attributed. When the candidates cannot be narrowed, the answer lists them and does not name one cause.
+- **Removed behaviour.** When the behaviour asked about comes from something deleted, blame of the current lines cannot find it; `git log -S/-G` over the located area is tried, and otherwise the answer says the cause was not located.
+- **Locating must show its path.** The locating step returns the ranges and how the question's condition reaches them (entry point, branch, setting). If it cannot, or the search went beyond its bounds, the answer keeps only the confirmed behaviour and stops before history.
+- **Review uses the old side.** For lines a PR modifies or deletes, the review queries with the diff's old-side SHA, path and line numbers; added lines have no history.
+- **Development can call it.** `mra why` is added to `mra dev`'s allowed tools, and the agent's instructions say when to call it; a failed lookup is reported, not skipped.
+- **Captured on demand, re-validated.** Evidence is captured when a lookup needs a PR, re-captured when its snapshot is `open`, `partial`, or older than the PR's `updated_at`, and stored with `capturedAt` and content hashes. Review comments keep `commit_id`, `original_commit_id`, line, side and `diff_hunk`.
+- **Evaluation with coverage.** The gate includes the answer rate on questions whose reason is written, so refusing everything fails.
+
+**Left out of the first version:** six-month backfill of every project (pilot projects capture on demand; backfill is a later step with a request budget estimated per repo first); a prebuilt `commits.jsonl` (commit-to-PR lookups are cached as they happen); an automatic revert graph and merge-method inference beyond what the API states; free paraphrase of reasons; automatic "adopted decision" judgement; an MCP server (the CLI first, which `mra dev` and review call).
+
+## Rollout
+
+1. First version for two pilot projects: on-demand capture, `mra why` (CLI), its use in `mra dev` and review, `mra ask` and the gateway with program-assembled citations.
+2. The evaluation on those projects, with questions from the people who ask them; fix what it shows.
+3. Sync and backfill, after a per-repo request budget estimate.
+4. All projects.
+
+## Open choices
+
+- Backfill window (six months by default; capture costs GitHub API calls only, no model).
+- Whether a review should also print "what this PR does, as I read it" for the author to correct. Not needed by this design; off.
+
+## Not in this design
+
+Pre-generated per-PR summaries (may be added later as a cache, regenerated from evidence, never as the source of truth); anchoring atoms to code; changing how the PKB is built.

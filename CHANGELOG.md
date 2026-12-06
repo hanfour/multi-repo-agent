@@ -7,6 +7,69 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`mra why <project> <path>[:<start>-<end>] [--ref <ref>] [--as-account <login>]
+  [--json]` says which changes produced these lines and what their pull requests
+  say, without a model.** Every read is at one SHA: the given ref, or the branch
+  `origin/HEAD` names read as `origin/<branch>` (what was merged, not a local
+  branch that may be behind). Without `origin/HEAD` the default branch is not
+  guessed: `mra why` exits non-zero, asks for `--ref` and lists the remote
+  branches. Nothing is fetched and the working tree is not read. GitHub is
+  always asked at github.com (`--hostname`), whatever `GH_HOST` says, and a
+  snapshot written by an earlier schema is captured again, never reused. The lines are
+  blamed twice, as written and ignoring whitespace, both returned and both
+  printed when they differ, with `-M -C`: moves inside the file and from files
+  changed in the same commit are followed, so a refactor that only moved code
+  is not named as its origin. A `blame.ignoreRevsFile` in the user's git
+  config is cleared, so the normal blame is git's plain answer and a
+  reformatting commit is named as such; the whitespace-ignoring blame stays the
+  separate view. In a shallow clone, lines blame hands to the
+  commit the history stops at are reported as "history truncated at <sha>"
+  (`historyTruncated`, `history.truncatedAt`) and not attributed. Lockfiles,
+  `dist/`, vendored directories, `*.min.*` and files whose header says they
+  are generated are labelled and not attributed. Each commit is mapped to its
+  PRs through GitHub's commit-to-pulls endpoint, with the relation
+  `introduced` (one of the PR's commits), `integrated` (its squash or merge
+  commit) or `unknown`. Lookups are cached per commit in
+  `~/.mra/knowledge/<project>/commit-prs/`, each record naming the GitHub
+  repository it was asked of: "no PR" for a day, a found PR until
+  it is re-checked after a week; when that re-check fails the cached PRs answer,
+  marked `freshness: unverified`. A commit with no PR is returned with its
+  message, author and its diff of the paths its lines lived in (whole lines up
+  to 8000 bytes, with the full size and whether it was truncated); when
+  `git show` fails the diff is `unavailable` with git's error, and nothing it
+  printed before failing is shown. Each
+  PR's evidence (the PR, its commits, comments, reviews, review comments with
+  their diff position, and issues its body and commit messages mention) is kept
+  in `~/.mra/knowledge/<project>/prs/<n>/evidence.json` and `raw/`, every source
+  with its status: `complete`, `partial` with what was not read, or `unavailable`
+  with gh's error. A cached lookup or snapshot of another repository (a
+  same-named project in another workspace whose origin is a fork) is a miss,
+  never an answer, also when GitHub cannot be asked. A failed read is never an
+  empty one. A snapshot is read again
+  when it is open, not complete, or older than the PR's `updated_at`, and a read
+  that finds the same texts rewrites nothing. Texts carry an origin: `mra` for
+  mra's summary heading, artifact line and not-posted-inline heading, and for
+  a severity prefix (`**[HIGH]**` or `[HIGH]`, CRITICAL to LOW) from the
+  account mra posts as (`--as-account`, else `ghAccounts[<owner>]` in the
+  config, else the account gh is logged in as); `bot` for bot accounts;
+  `unknown` for a severity prefix from any other account, and for unmarked
+  text from mra's account, with no author, or from anyone when mra's account
+  could not be determined (the output then says so once); `human` otherwise.
+  Logins are compared without regard to case, as GitHub treats them. A commit
+  GitHub links to no account keeps its git display name as `authorName`; the
+  name is not taken for a login, so the commit has no author and is
+  `unknown`.
+  Output quotes
+  sources verbatim with permalinks the program builds (path segments
+  percent-encoded): the PR body by paragraph, review comments on the files the
+  lines lived in (non-ASCII old paths included), everything else whole. Each
+  PR's quotes carry `snapshotSha256`, the hash of the evidence.json they were
+  read from: the stored file is read once and the quotes and the hash come
+  from that copy, or from the bytes written. A snapshot that could not be
+  saved has no hash and `snapshotStatus: unavailable` with the reason. Origins are labelled for the account of the current run, also
+  when an unverifiable snapshot answers.
+  sources verbatim with permalinks the program builds: the PR body by paragraph,
+  review comments on the files the lines lived in, everything else whole.
 - **`scripts/rules-selection-replay.sh` replays which review rules a set of
   changes picks, before and after a change to the selection code, with no
   model.** Each input row names a repository and a base and head commit (or a
@@ -98,6 +161,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   baseline run that inherited it can be told apart.
 
 ### Fixed
+- **A review finds its own prior findings again.** mra posts each inline
+  finding as `**[HIGH]** ...`, but the pattern that recognises them matched
+  only `[HIGH]`, so a re-review never saw its earlier findings or the replies
+  to them as its own. The pattern now matches the prefix mra posts, and the
+  tests build their fixtures from the posting code.
 - **With `MRA_REVIEW_RULES_DIR` set, a `.ts` file picks the `nestjs` rule layer
   only when the package it belongs to declares NestJS** (#92). The layer used
   to follow file-name suffixes (`.controller.ts`, `.service.ts`) and

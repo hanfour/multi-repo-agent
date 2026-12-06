@@ -220,6 +220,16 @@ chk 2 false "an ordinary remark from the same account is not a finding"
 chk 3 false "another account using the same format is not ours"
 chk 4 true  "our own review summary is recognised by its artifact marker"
 
+# mra posts inline findings as `**[HIGH]** ...`, which this does not recognise.
+# That is deliberate for now: recognising them switches on adjudication, which
+# as written drops real findings on any reply (hanfour/multi-repo-agent#98).
+# Change this only together with that fix.
+BOLD=$(jq -cn '[{id:1, author:"op", kind:"inline", path:"a.ts", line:1,
+  body:"**[HIGH]** a finding as mra posts it inline", isPriorReview:false}]')
+[[ "$(_review_mark_prior_reviews "$BOLD" op | jq -r '.[0].isPriorReview')" == false ]] \
+  && ok "a bold-prefixed inline finding is not yet recognised (#98)" \
+  || fail "a bold-prefixed inline finding is recognised, which switches on adjudication (#98)"
+
 # Identity unknown (the API call failed) → mark nothing, behave as before.
 NONE=$(_review_mark_prior_reviews "$RAW" "")
 [[ "$(jq -r '[.[] | select(.isPriorReview == true)] | length' <<<"$NONE")" == "0" ]] \

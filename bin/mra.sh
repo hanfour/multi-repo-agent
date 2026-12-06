@@ -31,7 +31,8 @@ MRA_LIBS=(
   test-audit pkb pkb-cache pkb-query pkb-prompts pkb-source
   eval eval-probe eval-ablation dev-agent dev
   prd prd-issues prd-scaffold
-  cmd-workspace cmd-repo cmd-review cmd-prd cmd-launch
+  why-github why-evidence why why-render
+  cmd-workspace cmd-repo cmd-review cmd-prd cmd-launch cmd-knowledge
 )
 
 for _mra_lib in "${MRA_LIBS[@]}"; do
