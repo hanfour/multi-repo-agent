@@ -18,7 +18,8 @@
 # "logged" is what the before side's log line claimed; the other layer columns
 # are the layers of the rules that reached the prompt. A row either side could
 # not select for is printed as <repo> <base> <head> ERROR <side>: <reason> and
-# counted apart from same and changed. A summary follows on stderr.
+# counted apart from same and changed. A summary follows on stderr, and the
+# script exits 1 when any row is an ERROR.
 set -euo pipefail
 
 MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -157,3 +158,4 @@ done < "$rows_file"
   printf 'rows=%s same=%s changed=%s errors=%s\n' "$total" "$((total - changed - failed))" "$changed" "$failed"
   sort "$work/layer-moves" | uniq -c | awk '{ printf "layer %s: %s in %s rows\n", $2, $3, $1 }'
 } >&2
+[[ $failed -eq 0 ]] || exit 1

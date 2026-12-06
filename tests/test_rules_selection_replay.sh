@@ -58,12 +58,20 @@ replay_with() {
     "$TMP/rows.tsv" >"$TMP/out.tsv" 2>"$TMP/err.log"
 }
 
-if replay_with bash; then ok "a replay with an unreadable row finishes"; else fail "a replay with an unreadable row exits non-zero"; fi
+if replay_with bash; then fail "a replay with an error row exits zero"; else ok "a replay with an error row exits non-zero"; fi
 summary=$(<"$TMP/err.log")
 has "a readable row reports the layers both sides pick" "$(head -1 "$TMP/out.tsv")" $'rails,common\trails-base common-base\tsame'
 has "a row whose diff fails is printed as an error" "$(sed -n 2p "$TMP/out.tsv")" $'ERROR\tbefore: git diff failed'
 has "a row whose head cannot be read is printed as an error" "$(sed -n 3p "$TMP/out.tsv")" $'ERROR\tmanifests:'
 has "failed rows are counted as errors, not as same" "$summary" "rows=3 same=1 changed=0 errors=2"
+
+head -1 "$TMP/rows.tsv" > "$TMP/clean.tsv"
+if bash "$SCRIPT_DIR/scripts/rules-selection-replay.sh" --before-ref HEAD --rules "$TMP/rules" \
+  "$TMP/clean.tsv" >"$TMP/clean.out" 2>"$TMP/clean.err"; then
+  ok "a replay with no error rows exits zero"
+else
+  fail "a replay with no error rows exits non-zero: $(<"$TMP/clean.err")"
+fi
 
 LOST="$TMP/lost"
 mkdir -p "$LOST/a" "$LOST/b"
@@ -89,7 +97,7 @@ printf '%s\t%s\t%s\n' "$REPO" "$base" "$head" "$REPO" "$missing" "$head" "$REPO"
 
 old_bash=/bin/bash
 if [[ -x "$old_bash" ]] && "$old_bash" -c '(( BASH_VERSINFO[0] < 4 ))'; then
-  if replay_with "$old_bash"; then ok "the replay runs under bash 3"; else fail "the replay fails under bash 3: $(<"$TMP/err.log")"; fi
+  replay_with "$old_bash" || true
   has "bash 3 reports the same summary" "$(<"$TMP/err.log")" "rows=3 same=1 changed=0 errors=2"
 else
   echo "SKIP: no bash older than 4 at $old_bash"

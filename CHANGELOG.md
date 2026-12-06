@@ -15,8 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   directory and prints the picked layers and rule ids side by side, with
   counts of rows whose selection stayed the same, changed, or could not be
   computed. A row whose diff or any of whose manifests cannot be read is
-  printed as an `ERROR` row and never counted as unchanged. It runs on bash
-  3.2 and only reads the repositories it is given (`git ls-tree`, `show`, `diff`, `rev-parse` and
+  printed as an `ERROR` row, never counted as unchanged, and makes the script
+  exit 1 after the summary. It runs on bash 3.2 and only reads the
+  repositories it is given (`git ls-tree`, `show`, `diff`, `rev-parse` and
   `cat-file`).
 - **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
   outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code
