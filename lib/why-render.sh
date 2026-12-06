@@ -47,6 +47,9 @@ def blame_lines($b):
            "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. The commit message by \($c.author), \($c.date), says: \($c.message | q)\(if $c.url then " \($c.url)" else "" end)"
          else
            "Commit \($c.commit | short) (\(linesof($c))): \($c.message | subject) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))
+           + (if $c.prLookup.freshness then
+                " (the PR lookup from \($c.prLookup.freshness.fetchedAt) could not be re-checked: \($c.prLookup.freshness.error))"
+              else "" end)
          end)),
      (.evidence[] | . as $e
       | ([$r.candidates[] | . as $c | $c.prs[] | select(.number == $e.number)

@@ -330,6 +330,41 @@ check "unchanged re-capture rewrites no snapshot" no "$([[ "$STORE/prs/3/evidenc
 check "unchanged re-capture rewrites no raw file" no "$([[ "$STORE/prs/3/raw/reviews.json" -nt "$TMP/marker" ]] && echo yes || echo no)"
 check "unchanged snapshot still answers" complete "$(jq -r '.evidence[] | select(.number == 1) | .sources.pr.status' <<<"$out")"
 
+# --- cached PR lookups expire -------------------------------------------------
+# "No PR" can change (a PR opened later, a lookup GitHub answered before it
+# indexed the commit), so it is kept for a day; a found PR is re-checked weekly.
+days_ago() { jq -rn --argjson d "$1" 'now - $d * 86400 | todate'; }
+cache_lookup() { jq -cn --arg s "$1" --arg at "$(days_ago "$2")" --argjson n "$3" '{sha: $s, fetchedAt: $at, numbers: $n}' > "$STORE/commit-prs/$1.json"; }
+C5_LOOKUP=$(list_path "$API/commits/$C5/pulls")
+C4_LOOKUP=$(list_path "$API/commits/$C4/pulls")
+
+cache_lookup "$C5" 0.5 '[]'; : > "$FAKE_GH_LOG"
+why_json src/main.js:7 --as-account mra-bot >/dev/null
+check "a recent no-PR lookup is used" 0 "$(gh_calls "$C5_LOOKUP")"
+cache_lookup "$C5" 2 '[]'; : > "$FAKE_GH_LOG"
+why_json src/main.js:7 --as-account mra-bot >/dev/null
+check "a no-PR lookup older than a day is asked again" 1 "$(gh_calls "$C5_LOOKUP")"
+
+cache_lookup "$C4" 6 '[3]'; : > "$FAKE_GH_LOG"
+why_json src/main.js:4 --as-account mra-bot >/dev/null
+check "a found PR younger than a week is used" 0 "$(gh_calls "$C4_LOOKUP")"
+cache_lookup "$C4" 8 '[3]'; : > "$FAKE_GH_LOG"
+out=$(why_json src/main.js:4 --as-account mra-bot)
+check "a found PR older than a week is re-checked" 1 "$(gh_calls "$C4_LOOKUP")"
+check "a re-checked lookup is stored with a new fetchedAt" yes \
+  "$(jq -r --arg d "$(days_ago 1)" 'if .fetchedAt > $d then "yes" else "no" end' "$STORE/commit-prs/$C4.json")"
+check "a re-checked lookup is not marked unverified" null "$(jq -c '.candidates[0].prLookup.freshness' <<<"$out")"
+
+cache_lookup "$C4" 8 '[3]'
+fx_fail "$C4_LOOKUP" 'gh: Server Error (HTTP 502)'
+out=$(why_json src/main.js:4 --as-account mra-bot)
+check "a failed re-check keeps the cached PR" '[3]' "$(jq -c '[.candidates[0].prs[].number]' <<<"$out")"
+check "a failed re-check marks the lookup unverified" unverified "$(jq -r '.candidates[0].prLookup.freshness.status' <<<"$out")"
+check "a failed re-check keeps gh's error" "gh: Server Error (HTTP 502)" "$(jq -r '.candidates[0].prLookup.freshness.error' <<<"$out")"
+text=$("$MRA" why "$PROJECT" src/main.js:4 --as-account mra-bot 2>/dev/null)
+contains "text says the PR lookup could not be re-checked" "the PR lookup from" "$text"
+fx_unfail "$C4_LOOKUP"
+
 # --- an edited PR body is re-captured -----------------------------------------
 old_hash=$(jq -r .pr.sha256 "$snap1")
 fx "$API/pulls/1" "$(pr_json 1 'Edited: addition is for invoices.' 2026-02-01T00:00:00Z "$MERGE_1" "$C1")"
