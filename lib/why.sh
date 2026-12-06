@@ -92,17 +92,26 @@ _why_classify() {
 
 # _why_blame <project-dir> <sha> <path> <start> <end> [-w]: line ranges, each
 # {start, end, commit, origPath, origStart}.
+# Porcelain C-quotes a path git considers unusual. With core.quotePath=false
+# non-ASCII names come through as they are; a name with a quote, backslash,
+# tab or newline is still quoted, and decode_path undoes that, so origPath
+# compares equal to the path GitHub gives a review comment.
 _why_blame() {
   local dir="$1" sha="$2" path="$3" start="$4" end="$5"
   shift 5
-  git -C "$dir" blame --line-porcelain "${_WHY_BLAME_FLAGS[@]}" "$@" -L "$start,$end" "$sha" -- "$path" \
+  git -C "$dir" -c core.quotePath=false blame --line-porcelain "${_WHY_BLAME_FLAGS[@]}" "$@" -L "$start,$end" "$sha" -- "$path" \
     | awk '
         /^\t/ { printf "%s\t%s\t%s\t%s\n", fin, sha, orig, fn; next }
         /^filename / { fn = substr($0, 10); next }
         $1 ~ /^[0-9a-f]+$/ && length($1) >= 40 && NF >= 3 { sha = $1; orig = $2; fin = $3 }
       ' \
-    | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t")
-        | {line: (.[0] | tonumber), commit: .[1], origLine: (.[2] | tonumber), origPath: .[3]})
+    | jq -Rsc 'def decode_path:
+          if startswith("\"") and endswith("\"") and length > 1
+          then .[1:-1] | gsub("\\\\(?<c>[\"\\\\tn])";
+                              if .c == "t" then "\t" elif .c == "n" then "\n" else .c end)
+          else . end;
+      split("\n") | map(select(length > 0) | split("\t")
+        | {line: (.[0] | tonumber), commit: .[1], origLine: (.[2] | tonumber), origPath: (.[3] | decode_path)})
       | reduce .[] as $l ([];
           if length > 0 and .[length - 1].commit == $l.commit and .[length - 1].origPath == $l.origPath
              and .[length - 1].end + 1 == $l.line
@@ -131,6 +140,41 @@ _why_commit_facts() {
     --arg m "$(git -C "$dir" log -1 --format=%B "$sha")" \
     --arg url "${slug:+https://github.com/$slug/commit/$sha}" \
     '{author: $a, date: $d, message: $m, url: (if $url == "" then null else $url end)}'
+}
+
+# _why_commit_diff <project-dir> <sha> <path>...: what the commit changed in
+# those paths, as {paths, text, bytes, truncated, limitBytes}. The text keeps
+# whole lines up to the limit; bytes is the size of the whole diff.
+_WHY_MAX_DIFF_BYTES=8000
+_why_commit_diff() {
+  local dir="$1" sha="$2" f bytes
+  shift 2
+  f=$(mktemp)
+  git -C "$dir" -c core.quotePath=false show --no-color --no-ext-diff --format= -M "$sha" -- "$@" > "$f"
+  bytes=$(wc -c < "$f" | tr -d ' ')
+  LC_ALL=C awk -v max="$_WHY_MAX_DIFF_BYTES" '{ n += length($0) + 1; if (n > max) exit; print }' "$f" > "$f.cut"
+  jq -cn --rawfile t "$f.cut" --argjson bytes "$bytes" --argjson max "$_WHY_MAX_DIFF_BYTES" \
+    '{paths: $ARGS.positional, text: $t, bytes: $bytes, truncated: ($bytes > $max), limitBytes: $max}' \
+    --args "$@"
+  rm -f "$f" "$f.cut"
+}
+
+# _why_add_diffs <project-dir> <candidates-file> <lookup-file>: each candidate
+# GitHub links to no PR gets its diff of the paths its lines lived in, since
+# the commit is then the only record of the change.
+_why_add_diffs() {
+  local dir="$1" cands="$2" lookup="$3" c sha paths
+  jq -c --slurpfile L "$lookup" '.[] | . + {noPr: ($L[0][.commit] | .status == "complete" and (.numbers | length) == 0)}' "$cands" \
+    | while IFS= read -r c; do
+        if [[ "$(jq -r .noPr <<<"$c")" == true ]]; then
+          sha=$(jq -r .commit <<<"$c")
+          mapfile -t paths < <(jq -r '.paths[]' <<<"$c")
+          jq -c --argjson d "$(_why_commit_diff "$dir" "$sha" "${paths[@]}")" 'del(.noPr) + {diff: $d}' <<<"$c"
+        else
+          jq -c 'del(.noPr)' <<<"$c"
+        fi
+      done | jq -sc . > "$cands.new"
+  mv "$cands.new" "$cands"
 }
 
 # The account mra posts as: --as-account, else ghAccounts[<owner>] in mra's
@@ -208,7 +252,7 @@ def quotes($paths):
   ref: $ref, refSource: $refSource, sha: $sha, path: $path,
   range: {start: $start, end: $end},
   codeUrl: (if $slug == "" then null
-            else "https://github.com/\($slug)/blob/\($sha)/\($path)#L\($start)-L\($end)" end),
+            else "https://github.com/\($slug)/blob/\($sha)/\($path | split("/") | map(@uri) | join("/"))#L\($start)-L\($end)" end),
   classification: $CLASS,
   blamePolicy: "-M -C (moves within the file and from files changed in the same commit); renames followed",
   mraAccount: $ACCT,
@@ -271,6 +315,7 @@ why_run() {
     jq -c 'map({key: .commit, value: {status: "unavailable", numbers: [],
       error: "origin is not a github.com repository"}}) | from_entries' "$tmp/cands.json" > "$tmp/lookup.json"
   fi
+  _why_add_diffs "$dir" "$tmp/cands.json" "$tmp/lookup.json"
 
   local out
   out=$(jq -s --arg project "$project" --arg slug "$slug" --arg ref "$ref" --arg refSource "$ref_source" \

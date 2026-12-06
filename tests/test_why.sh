@@ -132,6 +132,20 @@ C6=$(commit "2026-01-06T10:00:00Z" -m "Split subtraction into its own file")
 
 git -C "$SEED" remote add origin "$ORIGIN"
 git -C "$SEED" push -q -u origin main
+
+# A side branch: a file first written under a non-ASCII name, renamed to a name
+# with a space, then grown by a large commit that has no PR.
+git -C "$SEED" checkout -q -b i18n
+printf 'export const greet = "bonjour";\nexport const bye = "au revoir";\n' > "$SEED/src/café.js"
+git -C "$SEED" add -A
+C7=$(commit "2026-01-07T10:00:00Z" -m "Add greetings (#7)")
+git -C "$SEED" mv "src/café.js" "src/menu list.js"
+C8=$(commit "2026-01-08T10:00:00Z" -m "Rename greetings")
+awk 'BEGIN { for (i = 0; i < 3000; i++) printf "export const phrase%d = \"phrase number %d\";\n", i, i }' >> "$SEED/src/menu list.js"
+git -C "$SEED" add -A
+C9=$(commit "2026-01-09T10:00:00Z" -m "Add the phrase table")
+git -C "$SEED" push -q origin i18n
+git -C "$SEED" checkout -q main
 git clone -q "$ORIGIN" "$PROJECT_DIR"
 git -C "$PROJECT_DIR" remote set-url origin git@github.com:acme/widget.git
 # The local branch is behind origin and the working tree is dirty: neither
@@ -214,6 +228,15 @@ fx "$(list_path "$API/pulls/3/comments")" "[$(comment 311 mra-bot User "$MRA_FIN
 fx_next "$(list_path "$API/pulls/3/comments")"
 fx_fail "$(list_path "$API/pulls/3/comments" 2)" 'gh: Server Error (HTTP 502)'
 fx user "$(user detected-account)"
+
+MERGE_7=7777777777777777777777777777777777777777
+fx "$(list_path "$API/commits/$C7/pulls")" "[$(pr_json 7 'Greetings for the French menu.' 2026-01-08T00:00:00Z "$MERGE_7" "$C7")]"
+fx "$(list_path "$API/commits/$C8/pulls")" '[]'
+fx "$(list_path "$API/commits/$C9/pulls")" '[]'
+fx "$API/pulls/7" "$(pr_json 7 'Greetings for the French menu.' 2026-01-08T00:00:00Z "$MERGE_7" "$C7")"
+empty_lists 7
+fx "$(list_path "$API/pulls/7/commits")" "[$(pr_commit "$C7" 'Add greetings (#7)')]"
+fx "$(list_path "$API/pulls/7/comments")" "[$(comment 701 erin User 'Why French first?' 'src/café.js')]"
 
 why_json() { "$MRA" why "$PROJECT" "$@" --json 2>"$TMP/stderr"; }
 STORE="$HOME/.mra/knowledge/$PROJECT"
@@ -306,6 +329,34 @@ out=$(why_json src/sub.js --as-account mra-bot)
 check "moved lines are blamed on the commit that wrote them" "$C1" "$(jq -r '.blame.normal[0].commit' <<<"$out")"
 check "moved lines keep the file they were written in" src/old.js "$(jq -r '.blame.normal[0].origPath' <<<"$out")"
 check "moved lines map to that commit's PR" 1 "$(jq -r '.candidates[0].prs[0].number' <<<"$out")"
+
+# --- a file first written under a non-ASCII name -------------------------------
+out=$(why_json "src/menu list.js:1-2" --ref origin/i18n --as-account mra-bot)
+check "a non-ASCII old path is decoded" "src/café.js" "$(jq -r '.blame.normal[0].origPath' <<<"$out")"
+check "review comments on the non-ASCII old path are quoted" "Why French first?" \
+  "$(jq -r '.evidence[] | select(.number == 7) | .quotes[] | select(.id == 701) | .text' <<<"$out")"
+check "a path with a space is percent-encoded in the permalink" \
+  "https://github.com/acme/widget/blob/$C9/src/menu%20list.js#L1-L2" "$(jq -r .codeUrl <<<"$out")"
+out=$(why_json "src/café.js:1" --ref "$C7" --as-account mra-bot)
+check "a non-ASCII path is percent-encoded in the permalink" \
+  "https://github.com/acme/widget/blob/$C7/src/caf%C3%A9.js#L1-L1" "$(jq -r .codeUrl <<<"$out")"
+
+# --- a commit with no PR comes with its diff ----------------------------------
+out=$(why_json src/main.js:7 --as-account mra-bot)
+c5=$(jq -c --arg c "$C5" '.candidates[] | select(.commit == $c)' <<<"$out")
+contains "a no-PR commit carries its diff of the path" "+// TODO: div" "$(jq -r .diff.text <<<"$c5")"
+check "a small diff is whole" false "$(jq -r .diff.truncated <<<"$c5")"
+check "the diff names the paths it covers" '["src/main.js"]' "$(jq -c .diff.paths <<<"$c5")"
+out=$(why_json "src/menu list.js:3-4" --ref origin/i18n --as-account mra-bot)
+c9=$(jq -c --arg c "$C9" '.candidates[] | select(.commit == $c)' <<<"$out")
+check "a large diff is truncated" true "$(jq -r .diff.truncated <<<"$c9")"
+check "a truncated diff stays within its limit" yes \
+  "$(jq -r 'if (.diff.text | utf8bytelength) <= .diff.limitBytes then "yes" else "no" end' <<<"$c9")"
+check "a truncated diff states its full size" yes \
+  "$(jq -r 'if .diff.bytes > .diff.limitBytes then "yes" else "no" end' <<<"$c9")"
+text=$("$MRA" why "$PROJECT" "src/menu list.js:3-4" --ref origin/i18n --as-account mra-bot 2>/dev/null)
+contains "text shows the no-PR commit's diff" '+export const phrase0 = "phrase number 0";' "$text"
+contains "text says the diff was truncated" "diff truncated" "$text"
 
 # --- text rendering of the same facts ----------------------------------------
 text=$("$MRA" why "$PROJECT" src/main.js --as-account mra-bot 2>/dev/null)

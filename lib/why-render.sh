@@ -23,6 +23,12 @@ def quote_line:
   elif .kind == "review" then "\(who) wrote in a review (\(.state)): \(.text | q) \(.url)"
   elif .kind == "review-comment" then "\(who) wrote in a review comment on \(.path):\(.line // "?"): \(.text | q) \(.url)"
   else "issue \(.repo)#\(.number), mentioned in the PR text, opened by \(who), says: \(.text | q) \(.url)" end;
+def diff_lines:
+  if .diff then
+    "  diff of \(.diff.paths | join(", ")) in \(.commit | short):",
+    (.diff.text | rtrimstr("\n") | split("\n")[] | "    \(.)"),
+    (if .diff.truncated then "  (diff truncated: the first \(.diff.text | utf8bytelength) of \(.diff.bytes) bytes shown)" else empty end)
+  else empty end;
 def blame_lines($b):
   $b[] | "  lines \(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end)  \(.commit | short)  \(.origPath)";
 
@@ -44,7 +50,8 @@ def blame_lines($b):
         (if $c.prLookup.status != "complete" then
            "Commit \($c.commit | short) (\(linesof($c))): could not look up the PRs for commit \($c.commit | short) (\($c.prLookup.error)). The commit message by \($c.author), \($c.date), says: \($c.message | q)"
          elif ($c.prs | length) == 0 then
-           "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. The commit message by \($c.author), \($c.date), says: \($c.message | q)\(if $c.url then " \($c.url)" else "" end)"
+           "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. The commit message by \($c.author), \($c.date), says: \($c.message | q)\(if $c.url then " \($c.url)" else "" end)",
+           ($c | diff_lines)
          else
            "Commit \($c.commit | short) (\(linesof($c))): \($c.message | subject) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))
            + (if $c.prLookup.freshness then
