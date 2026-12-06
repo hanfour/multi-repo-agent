@@ -70,6 +70,7 @@ def blame_lines($b):
         "PR #\(.number) \"\(.title // "(title not read)")\" \(.url), \(.state // "state not read")\(if .mergedAt then " \(.mergedAt)" else "" end)",
         "  sources: PR: \(.sources.pr | status_text); commits: \(.sources.commits | status_text); comments: \(.sources.issueComments | status_text); reviews: \(.sources.reviews | status_text); review comments: \(.sources.reviewComments | status_text)",
         (.mentions[] | "  issue \(.repo)#\(.number) \(.status) (\(.foundIn | join(", "))): \(.fetch | status_text)"),
+        "  snapshot: \(.snapshot) (sha256 \(.snapshotSha256))",
         (if .freshness then "  this snapshot from \(.capturedAt) could not be re-checked: \(.freshness.error)" else empty end),
         (.quotes[] | "PR #\($e.number) (\($rel)): \(quote_line)"))
    end)

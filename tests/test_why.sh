@@ -319,6 +319,11 @@ check "review comment keeps its diff position" '{"line":2,"side":"RIGHT","commit
 
 snap1="$STORE/prs/1/evidence.json"
 check "evidence stored per PR" yes "$([[ -f "$snap1" && -f "$STORE/prs/1/raw/pr.json" ]] && echo yes || echo no)"
+file_sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+check "quotes are bound to the hash of the snapshot they came from" "$(file_sha "$snap1")" \
+  "$(ev 1 | jq -r .snapshotSha256)"
+check "every PR's quotes are bound to its snapshot" "$(file_sha "$STORE/prs/3/evidence.json")" \
+  "$(ev 3 | jq -r .snapshotSha256)"
 check "stored PR source has a content hash" 64 "$(jq -r '.pr.sha256 | length' "$snap1")"
 check "stored sources carry capturedAt" true "$(jq '[.sources[] | has("capturedAt")] | all' "$snap1")"
 check "stored review comment keeps original_commit_id" def \
@@ -388,6 +393,7 @@ contains "text: commit with no PR" "Commit ${C5:0:7} (lines 7): commit found, no
 contains "text: partial source said not read" "review comments: partial" "$text"
 contains "text: both blames shown when they differ" "Blame ignoring whitespace" "$text"
 contains "text: mra text labelled" "@mra-bot (mra) wrote in a review (COMMENTED)" "$text"
+contains "text: snapshot hash shown" "sha256 $(file_sha "$STORE/prs/1/evidence.json")" "$text"
 
 # --- second run: cached lookup, unchanged snapshots not rewritten -------------
 touch -t 200001010000 "$snap1" "$STORE/prs/3/evidence.json" "$STORE/prs/3/raw/reviews.json"
@@ -497,6 +503,8 @@ ev3=$(jq -c '.evidence[] | select(.number == 3)' <<<"$out")
 check "an unverifiable snapshot says so" unverified "$(jq -r .freshness.status <<<"$ev3")"
 check "an unverifiable snapshot is labelled for this run's account" mra \
   "$(jq -r '.quotes[] | select(.id == 311) | .origin' <<<"$ev3")"
+check "an unverifiable snapshot's quotes are bound to its hash" "$(file_sha "$STORE/prs/3/evidence.json")" \
+  "$(jq -r .snapshotSha256 <<<"$ev3")"
 fx_unfail "$API/pulls/3"
 
 # mra's follow-up comment for findings GitHub refused inline is mra's output.

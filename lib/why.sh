@@ -280,7 +280,7 @@ def quotes($paths):
     | ([$path] + [$cands[] | select(any(.prs[]; .number == $e.number)) | .paths[]] | unique) as $paths
     | {number, url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)"),
        title: .pr.title, state: .pr.state, author: .pr.author, mergedAt: .pr.mergedAt,
-       snapshot: ($snapdir + "/prs/\(.number)/evidence.json"), capturedAt, complete,
+       snapshot: ($snapdir + "/prs/\(.number)/evidence.json"), snapshotSha256, capturedAt, complete,
        freshness: (.freshness // null), sources, mentionSearch,
        mentions: [.mentions[] | {repo, number, url, status, foundIn,
                   fetch: ({status: .fetch.status} + (if .fetch.error then {error: .fetch.error} else {} end))}],

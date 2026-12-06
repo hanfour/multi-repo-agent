@@ -186,7 +186,9 @@ _why_capture() {
 }
 
 # why_pr_evidence <project> <slug> <n> <mra-account>: the PR's evidence JSON,
-# from the store when it is still current, otherwise captured again.
+# from the store when it is still current, otherwise captured again, with
+# snapshotSha256: the sha256 of the evidence.json the quotes are read from, so
+# a quote can be checked against the exact file later.
 why_pr_evidence() {
   local project="$1" slug="$2" n="$3" acct="$4" dir snap tmp pr_res
   dir="$(_why_knowledge_dir "$project")/prs/$n"
@@ -203,7 +205,8 @@ why_pr_evidence() {
     # and say so, rather than replacing it with a capture of nothing. The
     # snapshot itself is left as it is.
     _why_relabel "$acct" < "$snap" \
-      | jq --arg e "$(jq -r .error <<<"$pr_res")" '.freshness = {status: "unverified", error: $e}'
+      | jq --arg e "$(jq -r .error <<<"$pr_res")" --arg h "$(_why_sha256 < "$snap")" \
+          '.freshness = {status: "unverified", error: $e} | .snapshotSha256 = $h'
     rm -rf "$tmp"
     return 0
   else
@@ -212,6 +215,7 @@ why_pr_evidence() {
     _why_write_raw "$dir/raw" "$tmp"
   fi
   _why_relabel "$acct" < "$tmp/evidence.json" > "$tmp/labelled.json"
-  _why_keep_snapshot "$snap" "$tmp/labelled.json"
+  _why_keep_snapshot "$snap" "$tmp/labelled.json" > "$tmp/kept.json"
+  jq --arg h "$(_why_sha256 < "$snap")" '.snapshotSha256 = $h' "$tmp/kept.json"
   rm -rf "$tmp"
 }
