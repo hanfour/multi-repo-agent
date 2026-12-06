@@ -97,6 +97,8 @@ _why_gh_list() {
 # indexed) and a found PR is re-checked after a week. When that re-check fails
 # the cached PRs answer, marked `freshness: unverified`. A record names the
 # repository it was asked of; one of another repository is a miss.
+# Lookups are schema 2 since every request names github.com; earlier ones may
+# have come from the host GH_HOST named and are asked again.
 _WHY_NO_PR_MAX_AGE=86400
 _WHY_PR_MAX_AGE=604800
 
@@ -105,7 +107,7 @@ _why_commit_prs() {
   cache="$(_why_knowledge_dir "$project")/commit-prs/$sha.json"
   if [[ -f "$cache" ]]; then
     cached=$(jq -c --arg slug "$slug" --argjson none "$_WHY_NO_PR_MAX_AGE" --argjson some "$_WHY_PR_MAX_AGE" '
-      select((.numbers | type == "array") and ((.repo // "" | ascii_downcase) == ($slug | ascii_downcase)))
+      select(.schema == 2 and (.numbers | type == "array") and ((.repo // "" | ascii_downcase) == ($slug | ascii_downcase)))
       | ((.fetchedAt | fromdateiso8601?) // 0) as $at
       | . + {expired: ((now - $at) > (if (.numbers | length) == 0 then $none else $some end))}' \
       "$cache" 2>/dev/null) || cached=""
@@ -117,7 +119,7 @@ _why_commit_prs() {
   res=$(_why_gh_list "repos/$slug/commits/$sha/pulls")
   if [[ "$(jq -r .status <<<"$res")" == complete ]]; then
     jq -c --arg sha "$sha" --arg slug "$slug" --arg at "$(_why_now)" \
-      '{sha: $sha, repo: $slug, fetchedAt: $at, numbers: [.items[].number]}' <<<"$res" \
+      '{schema: 2, sha: $sha, repo: $slug, fetchedAt: $at, numbers: [.items[].number]}' <<<"$res" \
       | _why_write_if_changed "$cache" || true
     jq -c '{status: "complete", numbers: [.items[].number]}' <<<"$res"
   elif [[ -n "$cached" ]] && [[ "$(jq '.numbers | length' <<<"$cached")" -gt 0 ]]; then

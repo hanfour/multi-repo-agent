@@ -414,13 +414,19 @@ check "unchanged snapshot still answers" complete "$(jq -r '.evidence[] | select
 # "No PR" can change (a PR opened later, a lookup GitHub answered before it
 # indexed the commit), so it is kept for a day; a found PR is re-checked weekly.
 days_ago() { jq -rn --argjson d "$1" 'now - $d * 86400 | todate'; }
-cache_lookup() { jq -cn --arg s "$1" --arg at "$(days_ago "$2")" --argjson n "$3" '{sha: $s, repo: "acme/widget", fetchedAt: $at, numbers: $n}' > "$STORE/commit-prs/$1.json"; }
+cache_lookup() { jq -cn --arg s "$1" --arg at "$(days_ago "$2")" --argjson n "$3" '{schema: 2, sha: $s, repo: "acme/widget", fetchedAt: $at, numbers: $n}' > "$STORE/commit-prs/$1.json"; }
 C5_LOOKUP=$(list_path "$API/commits/$C5/pulls")
 C4_LOOKUP=$(list_path "$API/commits/$C4/pulls")
 
 cache_lookup "$C5" 0.5 '[]'; : > "$FAKE_GH_LOG"
 why_json src/main.js:7 --as-account mra-bot >/dev/null
 check "a recent no-PR lookup is used" 0 "$(gh_calls "$C5_LOOKUP")"
+# A lookup cached before the host was pinned may come from another host.
+jq -cn --arg s "$C5" --arg at "$(days_ago 0.5)" '{sha: $s, repo: "acme/widget", fetchedAt: $at, numbers: []}' > "$STORE/commit-prs/$C5.json"
+: > "$FAKE_GH_LOG"
+why_json src/main.js:7 --as-account mra-bot >/dev/null
+check "a lookup cached by an earlier schema is asked again" 1 "$(gh_calls "$C5_LOOKUP")"
+check "it is stored with the current schema" 2 "$(jq -r .schema "$STORE/commit-prs/$C5.json")"
 cache_lookup "$C5" 2 '[]'; : > "$FAKE_GH_LOG"
 why_json src/main.js:7 --as-account mra-bot >/dev/null
 check "a no-PR lookup older than a day is asked again" 1 "$(gh_calls "$C5_LOOKUP")"
