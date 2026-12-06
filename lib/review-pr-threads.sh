@@ -27,15 +27,6 @@ _MRA_THREAD_BODY_MAX="${MRA_REVIEW_THREAD_BODY_MAX:-4000}"
 # using the flat shape.
 _MRA_THREAD_LOC_JQ='(if ((.path // "") != "") then "\(.path):\(.line // 0)" else (.loc // "") end)'
 
-# Text mra writes into what it posts: a review summary or artifact link, the
-# follow-up comment listing findings GitHub refused inline, and
-# the severity prefix on each inline finding, exactly as _review_inline_comments
-# (lib/review-post.sh) writes it. A fallback comment carries its findings under
-# the summary heading, so the summary pattern covers it. `mra why`
-# (lib/why-evidence.sh) reads the same patterns to label a text's origin.
-MRA_POSTED_SUMMARY_RE='MRA artifact:|## MRA Code Review Summary|### MRA: findings that could not be posted inline'
-MRA_POSTED_FINDING_RE='^\*\*\[(CRITICAL|HIGH|MEDIUM)\]\*\* '
-
 # _review_mark_prior_reviews <discussion-json> <our-login>
 # Set `isPriorReview` on the items we posted.
 #
@@ -53,11 +44,12 @@ _review_mark_prior_reviews() {
     printf '%s' "$json" | jq -c 'map(.isPriorReview = false)' 2>/dev/null || printf '%s' "$json"
     return 0
   fi
-  printf '%s' "$json" | jq -c --arg self "$self" \
-    --arg summary "$MRA_POSTED_SUMMARY_RE" --arg finding "$MRA_POSTED_FINDING_RE" '
+  printf '%s' "$json" | jq -c --arg self "$self" '
     map(.isPriorReview =
       (((.author // "") == $self)
-       and ((.body // "") | test($finding) or test($summary))))
+       and (((.body // "") | test("^\\[(CRITICAL|HIGH|MEDIUM|LOW)\\]"))
+            or ((.body // "") | test("MRA artifact:"))
+            or ((.body // "") | test("## MRA Code Review Summary")))))
   ' 2>/dev/null || printf '%s' "$json"
 }
 
