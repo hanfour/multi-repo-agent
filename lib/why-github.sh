@@ -110,6 +110,7 @@ _why_with_timeout() {
       for my $k (qw(PERL5OPT PERL_UNICODE PERLIO)) {
         $ENV{$k} = delete $ENV{"_WHY_KEEP_$k"} if exists $ENV{"_WHY_KEEP_$k"};
       }
+      $SIG{PIPE} = "DEFAULT";
       exec @ARGV; exit 127;
     }
     close $w;
