@@ -335,10 +335,11 @@ contains "a diff that cannot be read is named, not dropped" "history unavailable
 
 # --- untrusted text stays data ------------------------------------------------
 # outside_fences: the lines of stdin a Markdown reader sees outside fenced code.
+# No {m,n} intervals: mawk (Ubuntu's default awk) cannot compile them.
 outside_fences() { awk '
-  fence != "" { line = $0; sub(/^ {0,3}/, "", line); sub(/[ \t]+$/, "", line)
+  fence != "" { line = $0; sub(/^(   |  | )/, "", line); sub(/[ \t]+$/, "", line)
                 if (line ~ ("^" fc "+$") && length(line) >= length(fence)) fence = ""; next }
-  /^ {0,3}(```|~~~)/ { line = $0; sub(/^ {0,3}/, "", line); fc = substr(line, 1, 1)
+  /^(   |  | )?(```|~~~)/ { line = $0; sub(/^(   |  | )/, "", line); fc = substr(line, 1, 1)
                        match(line, (fc == "`" ? "^`+" : "^~+")); fence = substr(line, 1, RLENGTH); next }
   { print }'; }
 inj=$(MRA_REVIEW_WHY_MAX_QUOTES=5 review_why_section "$PROJECT" "$P" range origin/injbase...origin/injmod)
