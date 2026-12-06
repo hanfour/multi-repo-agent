@@ -159,6 +159,22 @@ _review_findings_markdown() {
   printf '%s' "$1" | jq -r '.[] | "- **[\(.severity)]** `\(.path):\(.line)` — \(.body)"'
 }
 
+# The inline comments as the API takes them, one per finding of the review
+# JSON, in its order. The body's severity prefix is what MRA_POSTED_FINDING_RE
+# (lib/review-pr-threads.sh) recognises later.
+_review_inline_comments() {
+  printf '%s' "$1" | jq -c '[.comments[] | {
+    path: .path,
+    line: (.line // 1),
+    side: "RIGHT",
+    body: (
+      (if .severity == "CRITICAL" then "**[CRITICAL]** "
+       elif .severity == "HIGH" then "**[HIGH]** "
+       else "**[MEDIUM]** " end) + .body
+    )
+  }]'
+}
+
 # The verdict lines a stdout reader (the gateway's legacy path) parses, printed
 # once a review (not a plain comment) reached the PR. Batch and individual
 # posting both print them through here, so the same review reads the same
@@ -335,16 +351,7 @@ ${filtered_comments}"
   # Each inline comment as the API takes it, in the same order as
   # valid_review_json.comments: index i names the same finding in both.
   local comments_payload
-  comments_payload=$(echo "$valid_review_json" | jq -c '[.comments[] | {
-    path: .path,
-    line: (.line // 1),
-    side: "RIGHT",
-    body: (
-      (if .severity == "CRITICAL" then "**[CRITICAL]** "
-       elif .severity == "HIGH" then "**[HIGH]** "
-       else "**[MEDIUM]** " end) + .body
-    )
-  }]')
+  comments_payload=$(_review_inline_comments "$valid_review_json")
 
   # Bodies go through files, not argv: a long review body must not hit the
   # per-argument size limit.

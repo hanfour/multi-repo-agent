@@ -200,7 +200,14 @@ fx "$(list_path "$API/pulls/3/commits")" "[$(pr_commit "$SQUASHED_1" 'first try'
 fx "$(list_path "$API/pulls/3/reviews")" "[$(review 301 mra-bot COMMENTED '## MRA Code Review Summary
 
 Status: COMMENT'),$(review 302 erin APPROVED 'Looks right to me.')]"
-fx "$(list_path "$API/pulls/3/comments")" "[$(comment 311 mra-bot User '[HIGH] mul overflows for large inputs' src/main.js),$(comment 312 frank User 'Unrelated file.' other.js),$(comment 313 mra-bot User 'Fixed in the next push.' src/main.js),$(comment 314 'dependabot[bot]' Bot 'Bump.' src/main.js),$(comment 315 erin User 'Why a loop here?' src/main.js)]"
+# A finding as mra posts it inline (lib/review-post.sh), not a hand-written imitation.
+posted_finding() {
+  ( source "$MRA_DIR/lib/review-post.sh"
+    _review_inline_comments "$(jq -cn --arg s "$1" --arg b "$2" '{comments: [{severity: $s, path: "src/main.js", line: 2, body: $b}]}')" ) \
+    | jq -r '.[0].body'
+}
+MRA_FINDING=$(posted_finding HIGH 'mul overflows for large inputs')
+fx "$(list_path "$API/pulls/3/comments")" "[$(comment 311 mra-bot User "$MRA_FINDING" src/main.js),$(comment 312 frank User 'Unrelated file.' other.js),$(comment 313 mra-bot User 'Fixed in the next push.' src/main.js),$(comment 314 'dependabot[bot]' Bot 'Bump.' src/main.js),$(comment 315 erin User 'Why a loop here?' src/main.js)]"
 fx_next "$(list_path "$API/pulls/3/comments")"
 fx_fail "$(list_path "$API/pulls/3/comments" 2)" 'gh: Server Error (HTTP 502)'
 fx user "$(user detected-account)"

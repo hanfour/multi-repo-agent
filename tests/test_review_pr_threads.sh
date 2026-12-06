@@ -21,6 +21,7 @@ source "$MRA_DIR/lib/review-pr-discussion.sh"
 source "$MRA_DIR/lib/review-pr-threads.sh"
 source "$MRA_DIR/lib/review-verdict.sh"
 source "$MRA_DIR/lib/review-adjudication.sh"
+source "$MRA_DIR/lib/review-post.sh"
 
 errors=0; pass=0
 ok()   { echo "PASS: $1"; pass=$((pass+1)); }
@@ -203,13 +204,19 @@ bad=$(_review_enforce_adjudication 'not json' "$REBUTTED")
 # In the integration path MRA posts under the operator's own GitHub account, so
 # the author is a human's login and identity alone proves nothing. Both the
 # identity AND a content marker have to match.
-RAW=$(jq -cn '[
+# Bodies are the exact text mra posts inline (lib/review-post.sh).
+posted_body() {
+  _review_inline_comments "$(jq -cn --arg s "$1" --arg b "$2" '{comments: [{severity: $s, path: "a.ts", line: 1, body: $b}]}')" \
+    | jq -r '.[0].body'
+}
+RAW=$(jq -cn --arg mine "$(posted_body HIGH 'a finding MRA wrote')" \
+  --arg imitated "$(posted_body HIGH 'a human imitating the format')" '[
   {id:1, inReplyToId:null, author:"op", kind:"inline", path:"a.ts", line:1,
-   body:"[HIGH] a finding MRA wrote", createdAt:"1", isPriorReview:false},
+   body:$mine, createdAt:"1", isPriorReview:false},
   {id:2, inReplyToId:null, author:"op", kind:"comment", path:"", line:null,
    body:"looks good to me, merging after CI", createdAt:"2", isPriorReview:false},
   {id:3, inReplyToId:null, author:"other", kind:"inline", path:"b.ts", line:2,
-   body:"[HIGH] a human imitating the format", createdAt:"3", isPriorReview:false},
+   body:$imitated, createdAt:"3", isPriorReview:false},
   {id:4, inReplyToId:null, author:"op", kind:"review", path:"", line:null,
    body:"summary text\n\nMRA artifact: deadbeef", createdAt:"4", isPriorReview:false}]')
 MARKED=$(_review_mark_prior_reviews "$RAW" "op")
@@ -219,6 +226,13 @@ chk 1 true  "our own severity-prefixed finding is recognised"
 chk 2 false "an ordinary remark from the same account is not a finding"
 chk 3 false "another account using the same format is not ours"
 chk 4 true  "our own review summary is recognised by its artifact marker"
+
+for sev in CRITICAL HIGH MEDIUM LOW; do
+  one=$(jq -cn --arg b "$(posted_body "$sev" 'x is wrong')" '[{id:1, author:"op", body:$b}]')
+  [[ "$(_review_mark_prior_reviews "$one" op | jq -r '.[0].isPriorReview')" == true ]] \
+    && ok "a $sev finding as mra posts it inline is recognised" \
+    || fail "a $sev finding as mra posts it inline is not recognised: $(jq -r '.[0].body' <<<"$one")"
+done
 
 # Identity unknown (the API call failed) → mark nothing, behave as before.
 NONE=$(_review_mark_prior_reviews "$RAW" "")
