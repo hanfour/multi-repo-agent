@@ -430,6 +430,9 @@ has "a --range C^! review reads package.json at C, not the checkout" \
   "$(review_range --range "$with_nest^!")" "[nestjs-base]"
 has "a --range C^- review reads package.json at C, not the checkout" \
   "$(review_range --range "$with_nest^-")" "[nestjs-base]"
+# git diff accepts a tree as the end of a range; its manifests are read too.
+has "a range ending in a tree object reads package.json in that tree" \
+  "$(review_range --range "$with_nest~1..$with_nest^{tree}")" "[nestjs-base]"
 printf 'class Item\nend\n# edited\n' >> "$WS/app/app/models/item.rb"
 prompt=$(review_range --range "$with_nest^@")
 git -C "$WS/app" checkout -q -- .

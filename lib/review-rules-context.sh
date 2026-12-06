@@ -11,7 +11,7 @@ REVIEW_RULES_REVISION_UNKNOWN='?'
 # <revision>'s tree. A directory inside an installed package (node_modules,
 # bower_components, vendor) is never a candidate.
 _review_rules_manifests() {
-  local project_dir="$1" revision="$2" ts_files="$3" candidates commit types top path
+  local project_dir="$1" revision="$2" ts_files="$3" candidates tree types top path
   candidates=$(printf '%s\n' "$ts_files" | awk '
     {
       print "package.json"
@@ -23,9 +23,10 @@ _review_rules_manifests() {
       }
     }' | sort -u)
   if [[ -n "$revision" ]]; then
-    commit=$(git -C "$project_dir" rev-parse --verify --quiet "$revision^{commit}" 2>/dev/null) \
+    # A tree, not a commit: git diff also accepts a tree as a range's end.
+    tree=$(git -C "$project_dir" rev-parse --verify --quiet "$revision^{tree}" 2>/dev/null) \
       || return 1
-    types=$(printf '%s\n' "$candidates" | sed "s|^|$commit:|" \
+    types=$(printf '%s\n' "$candidates" | sed "s|^|$tree:|" \
       | git -C "$project_dir" cat-file --batch-check='%(objecttype)' 2>/dev/null) || return 1
     paste <(printf '%s\n' "$candidates") <(printf '%s\n' "$types") \
       | awk -F'\t' '$2 == "blob" { print $1 }'
