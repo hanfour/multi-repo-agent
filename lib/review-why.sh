@@ -84,9 +84,10 @@ _review_why_lookups() {
 _REVIEW_WHY_RENDER_JQ='
 def short: .[0:7];
 def subject: (split("\n") | .[0]);
+def ranges: map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
 def lines_of($c):
-  ($c.lines.normal | if length > 0 then . else $c.lines.ignoreWhitespace end)
-  | map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
+  if ($c.lines.normal | length) > 0 then "lines \($c.lines.normal | ranges)"
+  else "lines \($c.lines.ignoreWhitespace | ranges), ignoring whitespace" end;
 def clip: if length > $qchars then .[0:$qchars] + " [quote truncated]" else . end;
 def where:
   if .kind == "pr-body" then "in the PR body"
@@ -125,11 +126,11 @@ def answered:
      else empty end),
     ($a.candidates[] | . as $c
      | if $c.prLookup.status != "complete" then
-         "- commit \($c.commit | short) (lines \(lines_of($c))): its PRs could not be looked up: \($c.prLookup.error // "no answer"). Commit subject: \"\($c.message | subject)\""
+         "- commit \($c.commit | short) (\(lines_of($c))): its PRs could not be looked up: \($c.prLookup.error // "no answer"). Commit subject: \"\($c.message | subject)\""
        elif ($c.prs | length) == 0 then
-         "- commit \($c.commit | short) (lines \(lines_of($c))): no PR. Commit subject: \"\($c.message | subject)\""
+         "- commit \($c.commit | short) (\(lines_of($c))): no PR. Commit subject: \"\($c.message | subject)\""
        else
-         "- commit \($c.commit | short) (lines \(lines_of($c))): "
+         "- commit \($c.commit | short) (\(lines_of($c))): "
          + ([$c.prs[] | if .relation == "unknown" then "linked to PR #\(.number) (relation not known) \(.url)"
                     else "\(.relation) by PR #\(.number) \(.url)" end] | join(", "))
          + (if $c.prLookup.freshness then " (PR lookup from \($c.prLookup.freshness.fetchedAt), not re-checked: \($c.prLookup.freshness.error))" else "" end)

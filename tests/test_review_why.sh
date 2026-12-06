@@ -65,7 +65,15 @@ git -C "$SEED" add -A; ODD=$(commit 2026-01-04T10:00:00Z "Add a file whose name 
 git -C "$SEED" checkout -q -b oddmod
 printf 'one\nTWO\nthree\n' > "$SEED/$ODD_PATH"
 git -C "$SEED" commit -qam "change the odd file"
-git -C "$SEED" push -q origin modify addonly notes oddbase oddmod
+branch wsbase
+printf 'a\nb\nc\n' > "$SEED/src/fmt.js"
+git -C "$SEED" add -A; WA=$(commit 2026-01-05T10:00:00Z "Add fmt")
+printf 'a\n  b\nc\n' > "$SEED/src/fmt.js"
+git -C "$SEED" add -A; WB=$(commit 2026-01-06T10:00:00Z "Indent fmt")
+git -C "$SEED" checkout -q -b wsmod
+printf 'a\n  B\nc\n' > "$SEED/src/fmt.js"
+git -C "$SEED" commit -qam "change fmt"
+git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod
 git clone -q "$ORIGIN" "$P"
 git -C "$P" remote set-url origin git@github.com:acme/widget.git
 git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
@@ -92,6 +100,8 @@ fx "$(list_path "$API/pulls/1/comments")" "[$(comment 31 mra-bot User '**[HIGH]*
 fx user "$(user mra-bot)"
 fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: Server Error (HTTP 502)'
 fx "$(list_path "$API/commits/$ODD/pulls")" '[]'
+fx "$(list_path "$API/commits/$WA/pulls")" '[]'
+fx "$(list_path "$API/commits/$WB/pulls")" '[]'
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -202,6 +212,11 @@ mismatch=$(why_lookup() { jq -cn '{path: "src/other.js", range: {start: 1, end: 
 contains "an answer about other lines is reported as failed" \
   "history lookup failed: the answer is about src/other.js lines 1-3, not the lines asked" "$mismatch"
 lacks "an answer about other lines is not shown" "src/other.js lines 1-3:" "${mismatch/the answer is about src\/other.js lines 1-3, not/}"
+
+# --- the attribution method is named -----------------------------------------
+ws=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/wsmod)
+contains "a commit found only ignoring whitespace says so" "commit ${WA:0:7} (lines 2, ignoring whitespace): no PR" "$ws"
+contains "a commit found by plain blame is labelled plainly" "commit ${WB:0:7} (lines 2): no PR" "$ws"
 
 # --- the section is bounded --------------------------------------------------
 capped=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
