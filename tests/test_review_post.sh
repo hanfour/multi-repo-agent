@@ -227,6 +227,13 @@ GH_FALLBACK=ok post_fallback_comment acme/proj 1 "x" '{"comments":[]}' > "$TMP/o
 rc=$?
 [[ $rc -eq 0 ]] && ok "fallback: an accepted POST returns 0" || fail "fallback: accepted POST rc=$rc"
 
+# The fallback is found by its leading heading. A follow-up comment whose
+# findings quote "MRA Code Review" must never be taken for it and overwritten.
+comments='[{"id":7,"body":"Inline comments that could not be posted:\n- note: see the MRA Code Review docs"},{"id":8,"body":"## MRA Code Review Summary\nold"}]'
+found=$(jq -r "$MRA_REVIEW_FALLBACK_SELECT" <<<"$comments" | tr '\n' ' ')
+[[ "$found" == "8 " ]] && ok "fallback: found by its heading, not by a quoted phrase" \
+  || fail "fallback: selected [$found]"
+
 # --- 9. refusing before any POST is also "nothing posted" ---------------------
 : > "$CALLS"; rc=0
 MRA_REVIEW_EXPECTED_HEAD_SHA=0000000000000000000000000000000000000000 \

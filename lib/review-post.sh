@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Review result rendering + GitHub posting: emit verdict, notify, post inline / fallback review.
 
+# The fallback comment is the one whose body starts with the summary heading
+# post_fallback_comment writes; matching the phrase anywhere would also take
+# a follow-up comment whose findings quote it, and overwrite it.
+MRA_REVIEW_FALLBACK_SELECT='.[] | select((.body // "") | startswith("## MRA Code Review Summary")) | .id'
+
 _review_validate_expected_head() {
   local expected="$1" local_head="$2" remote_head="$3"
   [[ -n "$expected" && "$local_head" == "$expected" && "$remote_head" == "$expected" ]]
@@ -426,7 +431,7 @@ ${comments_text}"
   # Check for existing MRA comment
   local existing_id response
   existing_id=$(gh api "repos/$repo_slug/issues/$pr_number/comments" \
-    --jq '.[] | select(.body | contains("MRA Code Review")) | .id' 2>/dev/null | head -1)
+    --jq "$MRA_REVIEW_FALLBACK_SELECT" 2>/dev/null | head -1)
 
   if [[ -n "$existing_id" ]]; then
     if response=$(gh api "repos/$repo_slug/issues/comments/$existing_id" -X PATCH -f body="$body" 2>&1) \
