@@ -5,21 +5,53 @@
 # Seconds between gh pr checks polls while CI is pending (overridable for tests).
 CI_POLL_INTERVAL="${CI_POLL_INTERVAL:-30}"
 
-# Poll a PR's CI checks until they finish, by inspecting `gh pr checks` exit codes.
+# One read of a PR's CI. Prints pass | pending | failed | none | error.
+# `gh pr checks` exits 0 when every check passed and 8 while one is pending, but
+# a failed check, a PR with no checks and gh itself failing all exit 1; the JSON
+# buckets (gh 2.50+) tell those apart. gh reports "no checks" as an error with
+# only its message to go by, so that message is matched; gh does not localise it.
+pr_ci_state() {
+  local repo_dir="$1" branch="$2" rc=0 plain err_file json_err out
+  err_file=$(mktemp); json_err=$(mktemp)
+  plain=$(cd "$repo_dir" && gh pr checks "$branch" 2>"$err_file") || rc=$?
+  case "$rc" in
+    0) echo pass ;;
+    8) echo pending ;;
+    *)
+      out=$(cd "$repo_dir" && gh pr checks "$branch" --json bucket 2>"$json_err") || true
+      if printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        printf '%s' "$out" | jq -r '
+          if length == 0 then "none"
+          elif any(.[]; .bucket == "fail" or .bucket == "cancel") then "failed"
+          elif any(.[]; .bucket == "pending") then "pending"
+          else "pass" end'
+      elif grep -q "no checks reported" "$err_file" "$json_err"; then
+        echo none
+      elif grep -q "unknown flag" "$json_err" \
+           && printf '%s\n' "$plain" | awk -F'\t' '$2 == "fail" || $2 == "cancel" { found = 1 } END { exit !found }'; then
+        # gh before 2.50: no --json, so read the state column of the plain output.
+        echo failed
+      else
+        echo error
+      fi ;;
+  esac
+  rm -f "$err_file" "$json_err"
+}
+
+# Poll a PR's CI (pr_ci_state) until it finishes or timeout_sec passes.
 # Args: repo_dir branch timeout_sec [interval_sec]
-# Exit codes used: 0 = all passed; 8 = pending (keep waiting); any other non-zero
-# = not green (a failed check OR "no checks reported" — both stop, matching the
-# one-shot gate in merge_repo).
-# Returns: 0 green | 1 not green (failed/no-checks) | 2 timed out.
+# Returns: 0 green | 1 a check failed | 2 timed out | 3 no checks reported |
+#          4 CI status could not be read.
 wait_for_pr_checks() {
   local repo_dir="$1" branch="$2" timeout_sec="$3" interval_sec="${4:-$CI_POLL_INTERVAL}"
-  local start=$SECONDS rc
+  local start=$SECONDS
   while true; do
-    rc=0; (cd "$repo_dir" && gh pr checks "$branch" >/dev/null 2>&1) || rc=$?
-    case "$rc" in
-      0) return 0 ;;   # all checks passed
-      8) ;;            # pending — fall through to timeout check, then sleep
-      *) return 1 ;;   # failed / no-checks / other -> not green
+    case "$(pr_ci_state "$repo_dir" "$branch")" in
+      pass) return 0 ;;
+      pending) ;;
+      failed) return 1 ;;
+      none) return 3 ;;
+      *) return 4 ;;
     esac
     if (( SECONDS - start >= timeout_sec )); then
       return 2

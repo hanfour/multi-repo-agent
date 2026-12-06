@@ -91,8 +91,8 @@ mra branch merge --wait-ci        # Merge open PRs once CI is green
 | `mra sync [--safe] [--push] [--review] [--json]` | Clone/pull every repo; `--safe` is ff-only, `--push` pushes, `--review` auto-reviews, `--json` emits per-repo `{repo, action, ok}` |
 | `mra branch status [--all] [--fetch] [--json]` | Cross-repo branch overview (default: repos needing attention; `--json`: every repo) |
 | `mra branch new\|switch <name>` | Create/switch the same branch across all repos |
-| `mra branch pr [--base <ref>] [--dry-run] [repos…]` | Push feature branches and open PRs (deps first; optional `[repos…]` subset) |
-| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [repos…]` | Merge open PRs, gated on mergeable + CI; `--wait-ci` polls CI before merging |
+| `mra branch pr [--base <ref>] [--dry-run] [--json] [repos…]` | Push feature branches and open PRs (deps first; optional `[repos…]` subset) |
+| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [--json] [repos…]` | Merge open PRs, gated on mergeable + CI; `--wait-ci` polls CI before merging |
 
 `--json` (on `sync` and `branch status`) is designed for piping into other tooling — worker logs go to stderr so stdout stays valid JSON.
 
@@ -266,7 +266,7 @@ mra watch my-api                 # Auto-test on file change
 | `docker` | [Docker Desktop](https://docker.com) or [OrbStack](https://orbstack.dev) |
 | `jq` | `brew install jq` |
 | `python3` | Pre-installed on macOS; required by `mra scan` (`scanners/walk.py`) |
-| `gh` | `brew install gh` then `gh auth login` |
+| `gh` | `brew install gh` then `gh auth login`. 2.50 or later lets `branch merge` read CI states from `gh pr checks --json`; older versions fall back to the plain output |
 | `claude` | [claude.ai/code](https://claude.ai/code) |
 
 Optional: `yq` (`brew install yq`), `fswatch` (`brew install fswatch`)
@@ -496,8 +496,8 @@ Generate templates: `mra template`
 | `mra sync [--safe] [--push] [--review] [--json]` | Clone/pull all repos (`--json`: per-repo `{repo, action, ok}`) |
 | `mra branch status [--all] [--fetch] [--json]` | Cross-repo branch overview |
 | `mra branch new\|switch <name>` | Create/switch the same branch across repos |
-| `mra branch pr [--base <ref>] [--dry-run] [repos…]` | Push branches and open PRs (deps first; optional subset) |
-| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [repos…]` | Merge open PRs (mergeable + CI gated) |
+| `mra branch pr [--base <ref>] [--dry-run] [--json] [repos…]` | Push branches and open PRs (deps first; optional subset) |
+| `mra branch merge [--strategy S] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--dry-run] [--json] [repos…]` | Merge open PRs (mergeable + CI gated) |
 
 ### AI & Development
 

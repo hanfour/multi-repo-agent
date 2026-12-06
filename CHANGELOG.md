@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`mra branch pr --json` and `mra branch merge --json`** print the per-repo
+  outcomes as `[{repo, action, ok}]` on stdout, logs on stderr, exit code
+  unchanged. `action` is one of `opened`, `exists`, `would_open`,
+  `skipped_detached`, `skipped_on_base`, `skipped_no_commits`,
+  `base_not_found`, `push_failed`, `not_published`, `create_failed`, `merged`,
+  `would_merge`, `no_pr`, `pr_not_open`, `not_mergeable`,
+  `mergeability_unknown`, `ci_pending`, `ci_failed`, `ci_none`, `ci_error`,
+  `ci_timeout`, `merge_failed` or `not_reached`. A repo the scan passes over
+  (detached, or on its base) is listed too.
 - **`mra pkb-status <project> [--json]` gives one verdict on whether a PKB can
   be served.** Callers used to judge PKB health with their own rules, and those
   rules disagreed: a nightly refresh that only looked for `Error:` at the top of
@@ -77,6 +86,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   baseline run that inherited it can be told apart.
 
 ### Fixed
+- **Posting a review reports what reached the PR, and fails when nothing
+  did.** All four outcomes used to return 0 and log success. The plain-comment
+  fallback ignored gh's result, so a token without write access printed
+  `posted comment` while the PR stayed empty. The one-at-a-time retry after a
+  refused batch review counted against the comments inside the diff hunks but
+  read the unfiltered list by index, so it posted a comment outside the hunks
+  and dropped one inside them. Comments it could not post were lost. The retry
+  still posts the summary review first and the in-hunk comments after it, so a
+  refused summary leaves no inline comment behind for a retried run to post
+  twice; the comments GitHub refuses inline are listed in one follow-up PR
+  comment. The plain-comment fallback no longer repeats the out-of-hunk
+  findings. Posting ends with one stdout line,
+  `review post: mode=batch|individual|comment|none inline=N/M`. `mode=none`
+  makes `mra review --pr` exit 1. A summary review now prints the same
+  `status: ... | comments: ... | blockers: ...` line as a batch one, and both
+  print a `REVIEW_INCOMPLETE` line first when the posted review is the
+  incomplete placeholder, which the debate and personas strategies did not.
+  `mra integration review` never posts, so it is unchanged.
+- **`mra branch pr` and `mra branch merge` record one outcome per repo and
+  tell the states apart.** A `--base` that does not exist and a branch the push
+  did not fully publish were "skipped" with exit 0; both now fail (`branch pr`
+  exits 1). A PR whose mergeability GitHub has not computed yet (`UNKNOWN`,
+  normal right after a push) is asked again up to 4 times, 5 s apart
+  (`MERGEABLE_POLL_ATTEMPTS`, `MERGEABLE_POLL_INTERVAL`), and stops as
+  `mergeability_unknown` instead of "not mergeable". CI reads as pending
+  (pointing at `--wait-ci`), failed, no checks, or unreadable instead of "CI not
+  green" for all four; gh before 2.50, which has no `gh pr checks --json`,
+  falls back to the plain output. A merge that stops prints what merged, where it stopped
+  and why, and what was not reached.
 - **A missing or unreadable `config.json` says so.** Every command, `--help`
   included, exited 2 with no output. The exit code is still 2, with
   `config file not found: <path>` or `config file is not readable as JSON`.

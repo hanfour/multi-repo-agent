@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Review result rendering + GitHub posting: emit verdict, notify, post inline / fallback review.
 
+# The fallback comment is the one whose body starts with the summary heading
+# post_fallback_comment writes; matching the phrase anywhere would also take
+# a follow-up comment whose findings quote it, and overwrite it.
+MRA_REVIEW_FALLBACK_SELECT='.[] | select((.body // "") | startswith("## MRA Code Review Summary")) | .id'
+
 _review_validate_expected_head() {
   local expected="$1" local_head="$2" remote_head="$3"
   [[ -n "$expected" && "$local_head" == "$expected" && "$remote_head" == "$expected" ]]
@@ -131,9 +136,70 @@ resolve_pr_base() {
   echo "main"
 }
 
-# Post inline review to GitHub PR
+# The one line that tells a caller what reached the PR, printed on stdout as the
+# last thing post_inline_review does:
+#   review post: mode=<batch|individual|comment|none> inline=<N>/<M>
+# batch is one review carrying the inline comments; individual is a summary
+# review with the comments posted one at a time after it; comment is a plain PR
+# comment; none means nothing was posted. M counts the comments meant to go
+# inline (every finding, if posting stopped before the diff-hunk filter ran)
+# and N those GitHub accepted inline. In individual mode the refused ones are
+# listed in one follow-up comment; in comment mode the plain comment carries
+# them all. Returns non-zero only for none.
+_review_post_result() {
+  local mode="$1" posted="$2" total="$3"
+  printf 'review post: mode=%s inline=%s/%s\n' "$mode" "$posted" "$total"
+  [[ "$mode" != "none" ]]
+}
+
+# One markdown bullet per finding, for findings that live in a body instead of
+# inline. Args: JSON array of review comments.
+_review_findings_markdown() {
+  printf '%s' "$1" | jq -r '.[] | "- **[\(.severity)]** `\(.path):\(.line)` — \(.body)"'
+}
+
+# The verdict lines a stdout reader (the gateway's legacy path) parses, printed
+# once a review (not a plain comment) reached the PR. Batch and individual
+# posting both print them through here, so the same review reads the same
+# whichever way it was posted. An incomplete review carries the
+# REVIEW_INCOMPLETE marker: its status alone (COMMENT) reads as a finished one.
+_review_post_status_log() {
+  local status="$1" comment_count="$2" review_json="$3" blocker_count
+  if [[ "$(_review_status_for_notify "$review_json")" == "REVIEW_INCOMPLETE" ]]; then
+    log_warn "posted review is REVIEW_INCOMPLETE — not a verdict" "review"
+  fi
+  blocker_count=$(printf '%s' "$review_json" | jq '[.comments[]? | select(.severity == "CRITICAL" or .severity == "HIGH")] | length')
+  log_info "status: $status | comments: $comment_count | blockers: $blocker_count" "review"
+}
+
+# After the summary review is up: one plain PR comment listing the comments
+# GitHub would not take inline. Args: repo_slug pr_number JSON-array.
+# Deliberately without the "MRA Code Review" text post_fallback_comment looks
+# for, so a later fallback never overwrites it.
+_review_post_unplaced_comment() {
+  local repo_slug="$1" pr_number="$2" unposted="$3" text
+  text=$(printf '### MRA: findings that could not be posted inline\n\nThe review above lists these by location instead.\n\n%s\n' \
+    "$(_review_findings_markdown "$unposted")")
+  _review_post_api "repos/$repo_slug/issues/$pr_number/comments" "$(jq -n --arg body "$text" '{body: $body}')" >/dev/null
+}
+
+# POST a JSON payload to a GitHub endpoint and print the created object's id;
+# succeeds only when GitHub answered with one.
+_review_post_api() {
+  local endpoint="$1" payload="$2" payload_file response
+  payload_file=$(mktemp)
+  printf '%s' "$payload" > "$payload_file"
+  response=$(gh api "$endpoint" --method POST --input "$payload_file" 2>&1)
+  rm -f "$payload_file"
+  printf '%s' "$response" | jq -er '.id' 2>/dev/null
+}
+
+# Post inline review to GitHub PR. Ends with the _review_post_result line.
 post_inline_review() {
   local project_dir="$1" pr_number="$2" review_json="$3"
+  local finding_count
+  finding_count=$(printf '%s' "$review_json" | jq '(.comments // []) | length' 2>/dev/null) || true
+  [[ "$finding_count" =~ ^[0-9]+$ ]] || finding_count=0
 
   # --- Resolve repo slug ---
   local remote_url
@@ -143,7 +209,7 @@ post_inline_review() {
 
   if [[ -z "$repo_slug" ]]; then
     log_error "cannot determine repo from git remote" "review"
-    return 1
+    _review_post_result none 0 "$finding_count"; return
   fi
 
   review_json=$(_review_redact_secrets_json "$review_json")
@@ -161,11 +227,11 @@ post_inline_review() {
   expected_head="${MRA_REVIEW_EXPECTED_HEAD_SHA:-$local_head}"
   if [[ -z "$remote_head" || -z "$local_head" || -z "$expected_head" ]]; then
     log_error "cannot get PR head SHA" "review"
-    return 1
+    _review_post_result none 0 "$finding_count"; return
   fi
   if ! _review_validate_expected_head "$expected_head" "$local_head" "$remote_head"; then
     log_error "PR head changed during review (expected $expected_head, local $local_head, remote $remote_head); refusing to post" "review"
-    return 1
+    _review_post_result none 0 "$finding_count"; return
   fi
   commit_sha="$expected_head"
 
@@ -173,7 +239,7 @@ post_inline_review() {
   # malformed Claude output before turning it into a GitHub review. ---
   if ! _validate_review_json "$review_json"; then
     log_error "review JSON did not pass schema validation; skipping post" "review"
-    return 1
+    _review_post_result none 0 "$finding_count"; return
   fi
 
   # --- Map status to GitHub review event (TM-007). Model-produced
@@ -265,145 +331,87 @@ ${filtered_comments}"
   fi
 
   # --- Build API payload ---
-  local body_file
+  # Each inline comment as the API takes it, in the same order as
+  # valid_review_json.comments: index i names the same finding in both.
+  local comments_payload
+  comments_payload=$(echo "$valid_review_json" | jq -c '[.comments[] | {
+    path: .path,
+    line: (.line // 1),
+    side: "RIGHT",
+    body: (
+      (if .severity == "CRITICAL" then "**[CRITICAL]** "
+       elif .severity == "HIGH" then "**[HIGH]** "
+       else "**[MEDIUM]** " end) + .body
+    )
+  }]')
+
+  # Bodies go through files, not argv: a long review body must not hit the
+  # per-argument size limit.
+  local body_file payload
   body_file=$(mktemp)
-  echo "$body" > "$body_file"
+  printf '%s\n' "$body" > "$body_file"
+  payload=$(printf '%s' "$comments_payload" | jq -c --arg commit_id "$commit_sha" \
+    --rawfile body "$body_file" --arg event "$event" \
+    '{commit_id: $commit_id, body: $body, event: $event}
+     + (if length > 0 then {comments: .} else {} end)')
 
-  local payload
-  if [[ "$comment_count" -gt 0 ]]; then
-    # Build comments array for the API
-    local comments_payload
-    comments_payload=$(echo "$valid_review_json" | jq -c '[.comments[] | {
-      path: .path,
-      line: (.line // 1),
-      side: "RIGHT",
-      body: (
-        (if .severity == "CRITICAL" then "**[CRITICAL]** "
-         elif .severity == "HIGH" then "**[HIGH]** "
-         else "**[MEDIUM]** " end) + .body
-      )
-    }]')
-
-    payload=$(jq -n \
-      --arg commit_id "$commit_sha" \
-      --rawfile body "$body_file" \
-      --arg event "$event" \
-      --argjson comments "$comments_payload" \
-      '{commit_id: $commit_id, body: $body, event: $event, comments: $comments}')
-  else
-    payload=$(jq -n \
-      --arg commit_id "$commit_sha" \
-      --rawfile body "$body_file" \
-      --arg event "$event" \
-      '{commit_id: $commit_id, body: $body, event: $event}')
-  fi
-  rm -f "$body_file"
-
-  # --- Post review ---
   log_progress "posting inline review to $repo_slug#$pr_number ($comment_count comments)..." "review"
-
-  local payload_file
-  payload_file=$(mktemp)
-  echo "$payload" > "$payload_file"
-
-  local response
-  response=$(gh api "repos/$repo_slug/pulls/$pr_number/reviews" \
-    --method POST --input "$payload_file" 2>&1)
-  rm -f "$payload_file"
-
-  if echo "$response" | jq -e '.id' &>/dev/null; then
-    local review_id
-    review_id=$(echo "$response" | jq -r '.id')
-    log_success "review posted: $repo_slug#$pr_number (review #$review_id)" "review"
-    local blocker_count
-    blocker_count=$(printf '%s' "$review_json" | jq '[.comments[]? | select(.severity == "CRITICAL" or .severity == "HIGH")] | length')
-    log_info "status: $status | comments: $comment_count | blockers: $blocker_count" "review"
-  else
-    # Batch failed — try posting review without inline comments, then add comments individually
-    log_warn "batch inline review failed, trying individual comments..." "review"
-
-    # Post review body (summary) without inline comments
-    local body_file
-    body_file=$(mktemp)
-    echo "$body" > "$body_file"
-    local summary_payload
-    summary_payload=$(jq -n \
-      --arg commit_id "$commit_sha" \
-      --rawfile body "$body_file" \
-      --arg event "$event" \
-      '{commit_id: $commit_id, body: $body, event: $event}')
+  local review_id
+  if review_id=$(_review_post_api "repos/$repo_slug/pulls/$pr_number/reviews" "$payload"); then
     rm -f "$body_file"
-
-    local summary_file
-    summary_file=$(mktemp)
-    echo "$summary_payload" > "$summary_file"
-    local summary_response
-    summary_response=$(gh api "repos/$repo_slug/pulls/$pr_number/reviews" \
-      --method POST --input "$summary_file" 2>&1)
-    rm -f "$summary_file"
-
-    if echo "$summary_response" | jq -e '.id' &>/dev/null; then
-      log_success "summary review posted" "review"
-    else
-      log_warn "summary review also failed, falling back to PR comment" "review"
-      post_fallback_comment "$repo_slug" "$pr_number" "$body" "$review_json"
-      return
-    fi
-
-    # Post each inline comment individually as review comments
-    local posted=0 skipped=0
-    local i=0
-    while [[ $i -lt $comment_count ]]; do
-      local c_path c_line c_body
-      c_path=$(echo "$review_json" | jq -r ".comments[$i].path")
-      c_line=$(echo "$review_json" | jq -r ".comments[$i].line")
-      c_body=$(echo "$review_json" | jq -r ".comments[$i].body")
-      local c_severity
-      c_severity=$(echo "$review_json" | jq -r ".comments[$i].severity")
-
-      local prefix=""
-      case "$c_severity" in
-        CRITICAL) prefix="**[CRITICAL]** " ;;
-        HIGH) prefix="**[HIGH]** " ;;
-        *) prefix="**[MEDIUM]** " ;;
-      esac
-
-      local c_payload
-      c_payload=$(jq -n \
-        --arg commit_id "$commit_sha" \
-        --arg path "$c_path" \
-        --argjson line "$c_line" \
-        --arg side "RIGHT" \
-        --arg body "${prefix}${c_body}" \
-        '{commit_id: $commit_id, path: $path, line: $line, side: $side, body: $body}')
-
-      local c_file
-      c_file=$(mktemp)
-      echo "$c_payload" > "$c_file"
-      local c_response
-      c_response=$(gh api "repos/$repo_slug/pulls/$pr_number/comments" \
-        --method POST --input "$c_file" 2>&1)
-      rm -f "$c_file"
-
-      if echo "$c_response" | jq -e '.id' &>/dev/null; then
-        ((posted++))
-      else
-        ((skipped++))
-      fi
-      ((i++))
-    done
-
-    log_success "posted $posted/$comment_count inline comments ($skipped skipped)" "review"
+    log_success "review posted: $repo_slug#$pr_number (review #$review_id)" "review"
+    _review_post_status_log "$status" "$comment_count" "$review_json"
+    _review_post_result batch "$comment_count" "$comment_count"; return
   fi
+
+  # Batch refused: post the summary review on its own, then the comments one
+  # at a time. Summary first: if it is refused, no inline comment is on the PR
+  # yet, so a caller that retries the whole review posts nothing twice.
+  log_warn "batch inline review failed, posting the summary review on its own..." "review"
+  local summary_payload
+  summary_payload=$(jq -n --arg commit_id "$commit_sha" --rawfile body "$body_file" --arg event "$event" \
+    '{commit_id: $commit_id, body: $body, event: $event}')
+  rm -f "$body_file"
+  if ! _review_post_api "repos/$repo_slug/pulls/$pr_number/reviews" "$summary_payload" >/dev/null; then
+    log_warn "summary review also failed, falling back to PR comment" "review"
+    if post_fallback_comment "$repo_slug" "$pr_number" "$body" "$valid_review_json"; then
+      _review_post_result comment 0 "$comment_count"; return
+    fi
+    _review_post_result none 0 "$comment_count"; return
+  fi
+
+  local posted=0 unposted='[]' i
+  for ((i = 0; i < comment_count; i++)); do
+    if _review_post_api "repos/$repo_slug/pulls/$pr_number/comments" >/dev/null \
+         "$(printf '%s' "$comments_payload" | jq -c --arg commit_id "$commit_sha" --argjson i "$i" '{commit_id: $commit_id} + .[$i]')"; then
+      posted=$((posted + 1))
+    else
+      unposted=$(jq -c --argjson c "$(printf '%s' "$valid_review_json" | jq -c --argjson i "$i" '.comments[$i]')" \
+        '. + [$c]' <<<"$unposted")
+    fi
+  done
+
+  if [[ "$posted" -eq "$comment_count" ]]; then
+    log_success "summary review posted; $posted/$comment_count inline comments posted" "review"
+  elif _review_post_unplaced_comment "$repo_slug" "$pr_number" "$unposted"; then
+    log_warn "summary review posted; $posted/$comment_count inline comments posted, the rest are listed in a follow-up comment" "review"
+  else
+    # The review stands, so this stays a success: failing here would make a
+    # caller retry and post the summary and the accepted comments again.
+    log_error "summary review posted; $posted/$comment_count inline comments posted, and the follow-up comment listing the rest was refused" "review"
+  fi
+  _review_post_status_log "$status" "$comment_count" "$review_json"
+  _review_post_result individual "$posted" "$comment_count"
 }
 
-# Fallback: post as regular PR comment if inline review fails
+# Fallback: post as a regular PR comment when no review could be posted.
+# review_json's comments are appended as text; pass only those not already on
+# the PR. Returns non-zero when GitHub did not accept the comment.
 post_fallback_comment() {
   local repo_slug="$1" pr_number="$2" body="$3" review_json="$4"
 
-  # Append inline comments as text
   local comments_text
-  comments_text=$(echo "$review_json" | jq -r '.comments[]? | "- **[\(.severity)]** `\(.path):\(.line)` — \(.body)"')
+  comments_text=$(_review_findings_markdown "$(printf '%s' "$review_json" | jq -c '.comments // []')")
 
   if [[ -n "$comments_text" ]]; then
     body="${body}
@@ -421,15 +429,24 @@ ${comments_text}"
 <sub>Generated by <a href=\"https://github.com/hanfour/multi-repo-agent\">multi-repo-agent</a></sub>"
 
   # Check for existing MRA comment
-  local existing_id
+  local existing_id response
   existing_id=$(gh api "repos/$repo_slug/issues/$pr_number/comments" \
-    --jq '.[] | select(.body | contains("MRA Code Review")) | .id' 2>/dev/null | head -1)
+    --jq "$MRA_REVIEW_FALLBACK_SELECT" 2>/dev/null | head -1)
 
   if [[ -n "$existing_id" ]]; then
-    gh api "repos/$repo_slug/issues/comments/$existing_id" -X PATCH -f body="$body" > /dev/null 2>&1
-    log_success "updated existing comment on $repo_slug#$pr_number" "review"
-  else
-    gh api "repos/$repo_slug/issues/$pr_number/comments" -f body="$body" > /dev/null 2>&1
-    log_success "posted comment on $repo_slug#$pr_number" "review"
+    if response=$(gh api "repos/$repo_slug/issues/comments/$existing_id" -X PATCH -f body="$body" 2>&1) \
+       && printf '%s' "$response" | jq -e '.id' &>/dev/null; then
+      log_success "updated existing comment on $repo_slug#$pr_number" "review"
+      return 0
+    fi
+    log_error "could not update comment on $repo_slug#$pr_number: $(printf '%s' "$response" | head -c 300)" "review"
+    return 1
   fi
+  if response=$(gh api "repos/$repo_slug/issues/$pr_number/comments" -f body="$body" 2>&1) \
+     && printf '%s' "$response" | jq -e '.id' &>/dev/null; then
+    log_success "posted comment on $repo_slug#$pr_number" "review"
+    return 0
+  fi
+  log_error "could not post comment on $repo_slug#$pr_number: $(printf '%s' "$response" | head -c 300)" "review"
+  return 1
 }

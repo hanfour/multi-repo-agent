@@ -498,11 +498,11 @@ if out=$(merge_repo "$CGR" merge false false 60 2>&1); then rc=0; else rc=$?; fi
 if [[ $rc -eq 0 ]]; then echo "FAIL: timeout poll should make merge_repo return non-zero"; errors=$((errors+1)); fi
 case "$out" in *"did not finish within 60s"*) : ;; *) echo "FAIL: expected timeout stop message: $out"; errors=$((errors+1)) ;; esac
 
-# 8c. poll returns 1 (failed) -> "CI not green — stopping", non-zero
+# 8c. poll returns 1 (failed) -> "CI failed — stopping", non-zero
 wait_for_pr_checks() { return 1; }
 if out=$(merge_repo "$CGR" merge false false 60 2>&1); then rc=0; else rc=$?; fi
 if [[ $rc -eq 0 ]]; then echo "FAIL: failed poll should make merge_repo return non-zero"; errors=$((errors+1)); fi
-case "$out" in *"CI not green — stopping"*) : ;; *) echo "FAIL: expected not-green stop message: $out"; errors=$((errors+1)) ;; esac
+case "$out" in *"CI failed — stopping"*) : ;; *) echo "FAIL: expected CI-failed stop message: $out"; errors=$((errors+1)) ;; esac
 
 unset -f gh wait_for_pr_checks
 source "$SCRIPT_DIR/lib/ci.sh"   # restore real wait_for_pr_checks

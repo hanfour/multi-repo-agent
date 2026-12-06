@@ -58,8 +58,8 @@ Commands:
   branch status [--all] [--fetch] [--json]~  Cross-repo branch overview (default: repos needing attention; --json: machine-readable array of all repos)
   branch new <name> [repos...]~  Create+checkout a branch across repos
   branch switch <name>~          Switch repos that have <name> to it
-  branch pr [--base <ref>] [--dry-run] [repos...]~  Push feature branches and open PRs across repos (deps first; repos... = subset)
-  branch merge [--strategy S] [--dry-run] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [repos...]~  Merge open PRs across repos (deps first; mergeable+CI gated; --wait-ci polls CI; repos... = subset)
+  branch pr [--base <ref>] [--dry-run] [--json] [repos...]~  Push feature branches and open PRs across repos (deps first; repos... = subset)
+  branch merge [--strategy S] [--dry-run] [--delete-branch] [--wait-ci] [--ci-timeout <sec>] [--json] [repos...]~  Merge open PRs across repos (deps first; mergeable+CI gated; --wait-ci polls CI; repos... = subset)
   review <project> [--pr N] [--base <ref>] [--range A..B] [--head <ref>] [--working] [--provider claude|codex|fallback|dual] [--model M] [--strategy light|standard|debate] [--no-debate] [--personas]~  Code review
   integration describe|doctor|review~~  Versioned machine integration protocol
   plan <project> "<task>" [--model M] [--dual]~  Multi-expert plan; --dual = claude+codex council
