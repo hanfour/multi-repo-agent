@@ -25,7 +25,8 @@ git -C "$R" remote add origin git@github.com:acme/proj.git
 git -C "$R" commit -q --allow-empty -m init
 HEAD_SHA=$(git -C "$R" rev-parse HEAD)
 
-for lib in colors review-json review-post; do
+# Same relative order as bin/mra.sh: review-verdict defines review_is_incomplete.
+for lib in colors review-verdict review-json review-post; do
   # shellcheck source=/dev/null
   source "$SCRIPT_DIR/lib/$lib.sh"
 done
