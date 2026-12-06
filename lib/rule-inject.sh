@@ -84,7 +84,10 @@ _rule_char_count() {
 # react／vue／nestjs 三層在 5000 預算下層規則 0 條進得去、rails 只進 2 條，
 # 分層注入會變成一個假動作——參數換成 rails 了，prompt 裡卻還是只有 common。
 #
-#   第一輪  層規則先拿預算的一半（保底），照出處數收到裝不下為止。
+#   第一輪  層規則先拿預算的一半（保底），照出處數收到裝不下為止。多層
+#           合併時，每一層出處數最高的那條排在最前面、一定收：各層出處數
+#           的量級不同（rails 規則最多 40 個出處，vue 最多 12 個），合併
+#           排名會讓小層一條都進不來，prompt 裡沒有它的規則，log 卻說選了它。
 #   第二輪  common 規則拿「總預算減掉第一輪實際用掉的」，同樣照出處數收。
 #   第三輪  層規則還有沒收完的，用前兩輪剩下的額度繼續收。
 #
@@ -170,7 +173,7 @@ rule_render_block_layers() {
       local cnt tok
       cnt="$(rule_source_count "$f")"
       tok=$(( $(_rule_char_count "$(_rule_entry_text "$f")") / 2 ))
-      printf '%s\t%s\t%s\t%s\t%s\n' "$bucket" "$cnt" "$id" "$tok" "$f"
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$bucket" "$cnt" "$id" "$tok" "$f" "$l"
     done
   )"
   [ -n "$scanned" ] || return 0
@@ -180,22 +183,32 @@ rule_render_block_layers() {
   # 路線（TF-IDF／taxonomy）比較時才公平。用 awk 分流而不是 grep：grep 在
   # 零筆匹配時退出碼是 1，這裡兩份清單本來就可能是空的（只有 common 規則、
   # 或只有層規則），那是正常狀態，不該讓呼叫端的 set -e 因此中止。
-  local layer_ranked common_ranked
+  #
+  # 層規則清單再把每一層的第一名提到最前面（彼此仍照出處數排），第一輪無條件
+  # 收下這幾條，就是每層至少一條的保底；清單其餘部分維持原排名，所以第一輪
+  # 收的仍然是這份清單的前綴，第三輪用序號跳過的作法不變。只有一層時這個
+  # 重排不改變任何順序。
+  local layer_ranked common_ranked layer_minimum
   layer_ranked="$(printf '%s\n' "$scanned" \
-    | awk -F'\t' '$1 == "layer"' | LC_ALL=C sort -t $'\t' -k2,2nr -k3,3)"
+    | awk -F'\t' '$1 == "layer"' | LC_ALL=C sort -t $'\t' -k2,2nr -k3,3 \
+    | awk -F'\t' '!seen[$6]++ { print; next } { rest[++n] = $0 }
+        END { for (i = 1; i <= n; i++) print rest[i] }' \
+    | cut -f1-5)"
+  layer_minimum="$(printf '%s\n' "$scanned" \
+    | awk -F'\t' '$1 == "layer" && !seen[$6]++ { n++ } END { print n + 0 }')"
   common_ranked="$(printf '%s\n' "$scanned" \
-    | awk -F'\t' '$1 == "common"' | LC_ALL=C sort -t $'\t' -k2,2nr -k3,3)"
+    | awk -F'\t' '$1 == "common"' | LC_ALL=C sort -t $'\t' -k2,2nr -k3,3 | cut -f1-5)"
 
   local half=$((budget / 2))
   local used=0 taken=0 n_layer=0 n_common=0
   local bucket cnt id tok file idx
 
-  # 第一輪：層規則保底半數。不管 N 是多少都固定「至少收一條」，即使第一條
-  # 本身就超過預算：預算設太小時如果連一條都不收，產出的是空區塊，跟「這層
-  # 真的沒有規則」外觀上無法分辨。
+  # 第一輪：層規則保底半數。不管 N 是多少都固定「每層至少收一條」，即使
+  # 第一條本身就超過預算：預算設太小時如果連一條都不收，產出的是空區塊，跟
+  # 「這層真的沒有規則」外觀上無法分辨。
   while IFS=$'\t' read -r bucket cnt id tok file; do
     [ -n "$file" ] || continue
-    if [ "$taken" -gt 0 ] && [ $((used + tok)) -gt "$half" ]; then
+    if [ "$taken" -ge "$layer_minimum" ] && [ $((used + tok)) -gt "$half" ]; then
       break
     fi
     used=$((used + tok)); taken=$((taken + 1)); n_layer=$((n_layer + 1))

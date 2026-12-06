@@ -96,6 +96,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   now belongs to the deepest package `stack_versions_detect` names that
   contains it (the root in a single-package repo), and picks `nestjs` when that
   package declares `@nestjs/core` or `@nestjs/common`.
+- **Every rule layer a review picks contributes at least one rule when the
+  rules directory has any for it, and the log names only the layers that
+  contributed** (#92). All picked layers' rules shared one citation ranking,
+  and Rails rules carry up to 40 citations against Vue's 12, so a change
+  touching `.rb` and `.vue` files got three Rails rules and no Vue rule while
+  the log said `layers=rails,vue,common`. Each layer's top rule now goes in
+  first; the rest of the budget follows the shared ranking as before. A
+  single-layer selection renders exactly as it did.
 - **Posting a review reports what reached the PR, and fails when nothing
   did.** All four outcomes used to return 0 and log success. The plain-comment
   fallback ignored gh's result, so a token without write access printed

@@ -38,6 +38,26 @@ _review_rules_file_declares_nestjs() {
   [[ "$best_declares" == 1 ]]
 }
 
+# The layers, among <candidates>, of the rules a rendered block holds, comma
+# separated in candidate order. The renderer can leave a picked layer out (its
+# rules directory has none), so the log names what reached the prompt.
+_review_rules_block_layers() {
+  local rules_dir="$1" block="$2" candidates="$3" file id layer present=" " out=""
+  local ids
+  ids=$(printf '%s\n' "$block" | sed -n 's/^- \[\([^]]*\)\].*/\1/p')
+  for file in "$rules_dir"/*.md; do
+    [[ -e "$file" ]] || continue
+    id=$(rule_field "$file" id) || continue
+    grep -qxF -- "$id" <<< "$ids" || continue
+    layer=$(rule_field "$file" layer) || continue
+    present="$present$layer "
+  done
+  for layer in $candidates; do
+    [[ "$present" == *" $layer "* ]] && out="$out,$layer"
+  done
+  printf '%s' "${out#,}"
+}
+
 review_rules_context_append() {
   local context="$1" project_dir="$2" changed_files="$3"
   local rules_dir="${MRA_REVIEW_RULES_DIR:-}"
@@ -142,7 +162,8 @@ review_rules_context_append() {
 
   local rule_count
   rule_count=$(_rule_block_rule_count "$block")
-  printf 'review rules injected: layers=%s rules=%s\n' "$layers_for_log" "$rule_count" >&2
+  printf 'review rules injected: layers=%s rules=%s\n' \
+    "$(_review_rules_block_layers "$rules_dir" "$block" "${layers_for_log//,/ }")" "$rule_count" >&2
 
   # The block is shaped for a persona's FOCUS section; this prompt has no such
   # section, so only the rules themselves go in.

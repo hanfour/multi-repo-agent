@@ -211,6 +211,40 @@ has "React files select React rules" "$out" "[react-base]"
 has "plain JavaScript keeps common rules with React" "$out" "[common-base]"
 lacks "React changes omit NestJS rules" "$out" "[nestjs-base]"
 
+MIXED="$TMP/rules-mixed"
+mkdir -p "$MIXED"
+write_cited_rule() {
+  local layer="$1" id="$2" sources="$3" n
+  write_rule "$layer" "$id"
+  for ((n = 2; n <= sources; n++)); do
+    printf -- '- https://example.invalid/reviews/%s/%s\n' "$id" "$n" >> "$RULES/$id.md"
+  done
+  mv "$RULES/$id.md" "$MIXED/$id.md"
+}
+for i in 1 2 3 4; do write_cited_rule rails "rails-cited-$i" 9; done
+write_cited_rule vue vue-rare 1
+write_cited_rule common common-cited 5
+one_rule_tokens=$(( $(_rule_char_count "$(_rule_entry_text "$MIXED/rails-cited-1.md")") / 2 ))
+mixed_budget=$((one_rule_tokens * 3 + 3))
+out=$(MRA_RULE_INJECT_TOKEN_BUDGET="$mixed_budget" MRA_REVIEW_RULES_DIR="$MIXED" \
+  review_rules_context_append "" "$PROJECT" $'app/models/item.rb\napp/views/page.vue' 2>"$TMP/mixed.log")
+has "a layer with fewer citations keeps a rule beside one with more" "$out" "[vue-rare]"
+has "the layer with more citations keeps its top rule" "$out" "[rails-cited-1]"
+has "a budget that fits few rules logs the layers that contributed" \
+  "$(<"$TMP/mixed.log")" "layers=rails,vue,common rules="
+
+out=$(MRA_REVIEW_RULES_DIR="$MIXED" review_rules_context_append \
+  "" "$PROJECT" $'app/models/item.rb\nsrc/App.tsx' 2>"$TMP/no-react.log")
+has "a picked layer with no rules in the directory is left out of the log" \
+  "$(<"$TMP/no-react.log")" "layers=rails,common rules="
+
+mkdir -p "$TMP/rules-no-common"
+cp "$MIXED"/rails-cited-*.md "$TMP/rules-no-common/"
+MRA_REVIEW_RULES_DIR="$TMP/rules-no-common" review_rules_context_append \
+  "" "$PROJECT" "app/models/item.rb" >/dev/null 2>"$TMP/no-common.log"
+has "a rules directory without common rules does not log common" \
+  "$(<"$TMP/no-common.log")" "layers=rails rules=4"
+
 for i in {1..8}; do
   printf -v suffix '%02d' "$i"
   write_rule rails "rails-$suffix"
