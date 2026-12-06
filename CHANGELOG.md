@@ -190,17 +190,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   retry might.** An empty `base...head`, a project path that does not resolve
   inside the workspace, an invalid range and a missing API key in
   `~/.codex/auth.json` all came back as `invalid_output` with `retryable: true`.
-  mra now checks each of them before the model is called, with the same
-  functions the review uses, and reports `empty_diff`, `project_unresolved`,
+  mra now checks each of them before the model is called, on the same
+  conditions the review applies, and reports `empty_diff`, `project_unresolved`,
   `invalid_range` or `provider_auth_missing` with `retryable: false` and
-  `analysis.status: failed`; the review JSON in that result carries
-  `incompleteReason: preflight_failed`. These codes come only from those checks, never
+  `analysis.status: failed`. These codes come only from those checks, never
   from matching stderr, which also carries the provider's own output. The
   empty-range check reads the review's own changed-file list, and that list
   now ignores external diff helpers and textconv filters. A listing git could
   not produce is not an empty range: the check leaves it to the review, which
-  fails retryably. The check's temporary copy of the API key is removed
-  however the check ends, a signal included. When the review
+  fails retryably. The key check reads `~/.codex/auth.json` in place and
+  copies nothing; a file it cannot read or parse is left to the review too. When the review
   command itself fails, `mra integration review` now writes the artifact
   instead of exiting with no result file, its summary says `analysis command
   failed (exit N)`, and a failure that matches no known cause is

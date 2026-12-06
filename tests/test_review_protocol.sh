@@ -231,31 +231,40 @@ got=$(jq -c '[.errors[0].code, .errors[0].retryable]' "$TMP/result-list-fails.js
   || fail "a failed file listing: $got"
 [[ ! -e "$TMP/codex-was-called" ]] && pass "a failed file listing never reaches the model" || fail "a failed file listing reached the model"
 
-# The preflight's copy of the API key is removed however the check ends.
+# The auth check reads ~/.codex/auth.json where it is and copies nothing. It
+# refuses only what it can tell for certain; a file it cannot read or parse is
+# left to the review, which fails retryably.
+preflight_auth() {
+  local home="$1"
+  (
+    for lib in colors config project-path args review-diff review-verdict review-provider review-protocol; do
+      # shellcheck source=/dev/null
+      source "$ROOT/lib/$lib.sh"
+    done
+    TMPDIR="$AUTH_TMP" HOME="$home" _review_protocol_preflight "$TMP/work" project "$base...$head" codex 2>/dev/null
+  )
+}
 AUTH_TMP="$TMP/auth-tmp"
 mkdir -p "$AUTH_TMP"
-(
-  for lib in colors config project-path args review-diff review-verdict review-provider review-protocol; do
-    # shellcheck source=/dev/null
-    source "$ROOT/lib/$lib.sh"
-  done
-  _review_codex_auth_install() {
-    cp "$TMP/home/.codex/auth.json" "$2"
-    printf '%s\n' "$BASHPID" > "$TMP/auth-check-pid"
-    sleep 30 & wait "$!"
-  }
-  TMPDIR="$AUTH_TMP" HOME="$TMP/home" _review_protocol_preflight "$TMP/work" project "$base...$head" codex >/dev/null 2>&1
-) &
-preflight_job=$!
-for _ in $(seq 100); do [[ -s "$TMP/auth-check-pid" ]] && break; sleep 0.05; done
-[[ -n "$(find "$AUTH_TMP" -name auth.json)" ]] && pass "the auth check holds a key copy while it runs" || fail "the auth check made no key copy"
-auth_pid=$(cat "$TMP/auth-check-pid" 2>/dev/null || true)
-kill -TERM "$auth_pid" 2>/dev/null || true
-wait "$preflight_job" 2>/dev/null || true
-pkill -P "$auth_pid" sleep 2>/dev/null || true
-[[ -z "$(find "$AUTH_TMP" -name auth.json)" ]] && pass "a terminated auth check leaves no key copy" \
-  || fail "a terminated auth check left: $(find "$AUTH_TMP" -name auth.json)"
-find "$AUTH_TMP" -mindepth 1 | grep -q . && fail "a terminated auth check left its directory" || pass "a terminated auth check leaves no directory"
+got=$(preflight_auth "$TMP/home")
+[[ -z "$got" ]] && pass "a usable auth.json passes the preflight" || fail "a usable auth.json: $got"
+find "$AUTH_TMP" -mindepth 1 | grep -q . && fail "the auth check wrote: $(find "$AUTH_TMP" -mindepth 1)" || pass "the auth check makes no copy of the key"
+
+mkdir -p "$TMP/noauth-home"
+got=$(preflight_auth "$TMP/noauth-home" | jq -r '.code // empty')
+[[ "$got" == provider_auth_missing ]] && pass "no auth.json at all is provider_auth_missing" || fail "no auth.json: '$got'"
+
+mkdir -p "$TMP/torn-home/.codex"
+printf '{"OPENAI_API_KEY":"half-writ' > "$TMP/torn-home/.codex/auth.json"
+got=$(preflight_auth "$TMP/torn-home")
+[[ -z "$got" ]] && pass "an auth.json jq cannot parse is left to the review" || fail "an unparsable auth.json: $got"
+
+mkdir -p "$TMP/locked-home/.codex"
+cp "$TMP/home/.codex/auth.json" "$TMP/locked-home/.codex/auth.json"
+chmod 000 "$TMP/locked-home/.codex/auth.json"
+got=$(preflight_auth "$TMP/locked-home")
+chmod 600 "$TMP/locked-home/.codex/auth.json"
+[[ -z "$got" ]] && pass "an auth.json the check cannot read is left to the review" || fail "an unreadable auth.json: $got"
 
 # The classifier itself, for the cases no request can reach end to end.
 classify() {

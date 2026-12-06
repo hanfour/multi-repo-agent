@@ -156,18 +156,23 @@ _review_protocol_preflight() {
   fi
 }
 
-# The review's own auth install, into a directory that is removed however the
-# check ends: it holds a copy of the API key. A subshell keeps the traps local.
-# A check that cannot run (no temporary directory) does not refuse the request.
-_review_protocol_codex_auth_ready() (
-  local auth_dir
-  auth_dir=$(mktemp -d "${TMPDIR:-/tmp}/mra-auth-check.XXXXXX") || exit 0
-  trap 'rm -rf "$auth_dir"' EXIT
-  trap 'rm -rf "$auth_dir"; exit 130' INT
-  trap 'rm -rf "$auth_dir"; exit 143' TERM
-  trap 'rm -rf "$auth_dir"; exit 129' HUP
-  _review_codex_auth_install "${HOME:-}" "$auth_dir/auth.json"
-)
+# Whether a codex review could find its API key, read where it is: the check
+# copies nothing. It applies the review's own conditions (a regular file, not a
+# symlink, owned by this user, with a non-empty OPENAI_API_KEY) and fails only
+# on what it can tell for certain. A file it cannot read or parse, or whose
+# owner it cannot read, passes: the review then fails retryably if it must.
+_review_protocol_codex_auth_ready() {
+  local source="${HOME:-}/.codex/auth.json" owner rc=0
+  [[ -f "$source" && ! -L "$source" ]] || return 1
+  owner=$(_review_file_owner_uid "$source") || return 0
+  [[ "$owner" == "$(id -u)" ]] || return 1
+  [[ -r "$source" ]] || return 0
+  [[ -s "$source" ]] || return 1
+  jq -e '.OPENAI_API_KEY | type == "string" and length > 0' "$source" >/dev/null 2>&1 || rc=$?
+  # jq -e exits 1 when the expression is false or null; 2 and above is an
+  # error reading or parsing the file.
+  [[ "$rc" -ne 1 ]]
+}
 
 review_protocol_review() {
   local request_file="$1" result_file="$2" events_file="${3:-}"
