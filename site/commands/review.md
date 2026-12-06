@@ -78,9 +78,25 @@ counted as unverified. Sources that are not complete are named. The reviewer
 is told to use it to judge whether the change undoes a deliberate earlier
 decision, and not to report a finding only because history exists.
 
+Everything the section takes from git or GitHub (paths, commit subjects, PR
+titles, quotes, error texts) sits inside one fenced block whose fence is
+longer than any run of backticks inside it, so no quoted text can end the
+block or add a heading to the prompt; the text above the block says it is
+data, not instructions. A commit found only by the whitespace-ignoring blame
+is marked `ignoring whitespace`.
+
 A lookup that fails is named in the section, never dropped, and never fails
-the review. The section is cut at `MRA_REVIEW_WHY_MAX_BYTES` bytes and says
+the review; so is a file whose diff header cannot be read. The history is cut
+at `MRA_REVIEW_WHY_MAX_BYTES` bytes before it is fenced, and the section says
 so. Single-pass, debate and personas all receive it.
+
+Within one review each commit's PR lookup, each PR's evidence and the account
+mra posts as are read from GitHub once and reused for every range (a cache
+in a temporary directory, removed when the section is built). The lookups
+stop at `MRA_REVIEW_WHY_MAX_REQUESTS` GitHub requests or
+`MRA_REVIEW_WHY_MAX_SECONDS` seconds, whichever comes first: the budget is
+checked before each range, a range already started finishes, and the ranges
+left are listed as "not looked up: budget".
 
 The integration review (`mra integration review`) holds no GitHub credential,
 so there the section is built only from evidence an earlier `mra why` or
@@ -90,9 +106,11 @@ was not available. A CLI review reads GitHub as `mra why` does.
 | Variable | Default | Effect |
 |---|---|---|
 | `MRA_REVIEW_WHY` | unset | `1` adds the section. Unset, the prompt is unchanged. |
-| `MRA_REVIEW_WHY_MAX_BYTES` | `6000` | Size limit of the section. |
+| `MRA_REVIEW_WHY_MAX_BYTES` | `6000` | Size limit of the history inside the section's data block. |
 | `MRA_REVIEW_WHY_MAX_RANGES` | `20` | Changed ranges looked up; the rest are listed as not looked up. |
 | `MRA_REVIEW_WHY_MAX_QUOTES` | `3` | Quotes by people shown per PR. |
+| `MRA_REVIEW_WHY_MAX_REQUESTS` | `100` | GitHub requests the lookups may send per review; ranges left when they are used up are listed as not looked up. |
+| `MRA_REVIEW_WHY_MAX_SECONDS` | `90` | Seconds the lookups may take per review; ranges left when they are used up are listed as not looked up. |
 | `MRA_WHY_OFFLINE` | unset | Set by the integration review. Any value makes `mra why` read only its store, never GitHub. |
 
 ## Read-only guarantee

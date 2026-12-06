@@ -332,7 +332,7 @@ why_lookup() {
 
   # Blame and candidate lists can be as large as the file, so they travel
   # between jq calls as files, never as arguments.
-  local tmp acct="null" n c
+  local tmp acct="null" n c login
   tmp=$(mktemp -d)
   : > "$tmp/evidence.jsonl"
   printf '[]' > "$tmp/normal.json"; printf '[]' > "$tmp/ws.json"
@@ -346,12 +346,13 @@ why_lookup() {
     done | jq -sc . > "$tmp/cands.json"
   fi
   if [[ "$(jq length "$tmp/cands.json")" -gt 0 && -n "$slug" ]]; then
-    acct=$(_why_mra_account "$slug" "$acct_arg")
+    acct=$(_why_memo "account $slug $acct_arg" _why_mra_account "$slug" "$acct_arg")
     jq -r '.[].commit' "$tmp/cands.json" | while IFS= read -r c; do
-      _why_commit_prs "$project" "$slug" "$c" | jq -c --arg c "$c" '{key: $c, value: .}'
+      _why_memo "commit-prs $project $slug $c" _why_commit_prs "$project" "$slug" "$c" | jq -c --arg c "$c" '{key: $c, value: .}'
     done | jq -sc from_entries > "$tmp/lookup.json"
     for n in $(jq -r '[.[].numbers[]] | unique | .[]' "$tmp/lookup.json"); do
-      why_pr_evidence "$project" "$slug" "$n" "$(jq -r '.login // ""' <<<"$acct")" | jq -c . >> "$tmp/evidence.jsonl"
+      login=$(jq -r '.login // ""' <<<"$acct")
+      _why_memo "evidence $project $slug $n $login" why_pr_evidence "$project" "$slug" "$n" "$login" | jq -c . >> "$tmp/evidence.jsonl"
     done
   else
     jq -c 'map({key: .commit, value: {status: "unavailable", numbers: [],

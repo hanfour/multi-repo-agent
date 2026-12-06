@@ -16,6 +16,8 @@
 _REVIEW_WHY_MAX_BYTES_DEFAULT=6000
 _REVIEW_WHY_MAX_RANGES_DEFAULT=20
 _REVIEW_WHY_MAX_QUOTES_DEFAULT=3
+_REVIEW_WHY_MAX_REQUESTS_DEFAULT=100
+_REVIEW_WHY_MAX_SECONDS_DEFAULT=90
 _REVIEW_WHY_QUOTE_CHARS=400
 
 # _review_why_ranges <project-dir> <mode> <range-expr>: one JSON object per
@@ -76,12 +78,17 @@ def git_unquote:
   else . end;
 '
 
-# _review_why_lookups <project> <project-dir> <base-sha> <ranges-file> <max>:
-# one JSON object per range: {path, start, end, status: "answered", answer}
-# with mra why's JSON answer, {status: "failed", error}, or, past <max>,
-# {status: "skipped"}.
+# _review_why_lookups <project> <project-dir> <base-sha> <ranges-file> <max>
+# <max-requests> <max-seconds>: one JSON object per range: {path, start, end,
+# status: "answered", answer} with mra why's JSON answer, {status: "failed",
+# error}, past <max> {status: "skipped"}, and once the GitHub requests
+# (counted in MRA_WHY_REQUEST_LOG) or the seconds are used up {status:
+# "budget", reason}. The budget is checked before each range; a range already
+# started finishes.
 _review_why_lookups() {
-  local project="$1" dir="$2" base="$3" ranges="$4" max="$5" r path start end n=0 err out
+  local project="$1" dir="$2" base="$3" ranges="$4" max="$5" max_requests="$6" max_seconds="$7"
+  local r path start end n=0 err out started used over=""
+  started=$(date +%s)
   err=$(mktemp) || return 1
   out=$(mktemp) || { rm -f "$err"; return 1; }
   while IFS= read -r r; do
@@ -91,6 +98,17 @@ _review_why_lookups() {
     n=$((n + 1))
     if (( n > max )); then
       jq -c '. + {status: "skipped"}' <<<"$r"; continue
+    fi
+    if [[ -z "$over" ]]; then
+      used=$(wc -l < "${MRA_WHY_REQUEST_LOG:-/dev/null}" | tr -d ' ')
+      if (( used >= max_requests )); then
+        over="MRA_REVIEW_WHY_MAX_REQUESTS=$max_requests GitHub requests used up"
+      elif (( $(date +%s) - started >= max_seconds )); then
+        over="MRA_REVIEW_WHY_MAX_SECONDS=$max_seconds seconds used up"
+      fi
+    fi
+    if [[ -n "$over" ]]; then
+      jq -c --arg o "$over" '. + {status: "budget", reason: $o}' <<<"$r"; continue
     fi
     path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
     if why_lookup "$project" "$dir" "$path" "$start" "$end" "$base" "" true > "$out" 2> "$err" \
@@ -165,11 +183,13 @@ def answered:
        end),
     ($a.evidence[] | "- PR #\(.number) \"\(.title // "(title not available)")\"", evidence_lines);
 
-(.[] | select(.status != "skipped") | "",
+(.[] | select(.status != "skipped" and .status != "budget") | "",
   if .status == "answered" then answered
   elif .status == "failed" then "### \(.path) lines \(.start)-\(.end)", "- history lookup failed: \(.error)"
   elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
   else empty end),
+([.[] | select(.status == "budget")] as $b
+ | if ($b | length) > 0 then "", "Ranges not looked up: budget (\($b[0].reason)): \([$b[] | "\(.path) \(.start)-\(.end)"] | join(", "))" else empty end),
 ([.[] | select(.status == "skipped") | "\(.path) \(.start)-\(.end)"]
  | if length > 0 then "", "Not looked up (more than \($maxr) changed ranges): \(join(", "))" else empty end)
 '
@@ -205,6 +225,10 @@ review_why_section() {
   local max_bytes="${MRA_REVIEW_WHY_MAX_BYTES:-$_REVIEW_WHY_MAX_BYTES_DEFAULT}"
   local max_ranges="${MRA_REVIEW_WHY_MAX_RANGES:-$_REVIEW_WHY_MAX_RANGES_DEFAULT}"
   local max_quotes="${MRA_REVIEW_WHY_MAX_QUOTES:-$_REVIEW_WHY_MAX_QUOTES_DEFAULT}"
+  local max_requests="${MRA_REVIEW_WHY_MAX_REQUESTS:-$_REVIEW_WHY_MAX_REQUESTS_DEFAULT}"
+  local max_seconds="${MRA_REVIEW_WHY_MAX_SECONDS:-$_REVIEW_WHY_MAX_SECONDS_DEFAULT}"
+  [[ "$max_requests" =~ ^[0-9]+$ ]] || max_requests=$_REVIEW_WHY_MAX_REQUESTS_DEFAULT
+  [[ "$max_seconds" =~ ^[0-9]+$ ]] || max_seconds=$_REVIEW_WHY_MAX_SECONDS_DEFAULT
   [[ "$max_bytes" =~ ^[0-9]+$ ]] || max_bytes=$_REVIEW_WHY_MAX_BYTES_DEFAULT
   [[ "$max_ranges" =~ ^[0-9]+$ ]] || max_ranges=$_REVIEW_WHY_MAX_RANGES_DEFAULT
   [[ "$max_quotes" =~ ^[0-9]+$ ]] || max_quotes=$_REVIEW_WHY_MAX_QUOTES_DEFAULT
@@ -215,7 +239,10 @@ review_why_section() {
     rm -rf "$tmp"; return 0
   fi
   if base=$(review_diff_base "$dir" "$mode" "$range_expr") && [[ -n "$base" ]]; then
-    _review_why_lookups "$project" "$dir" "$base" "$tmp/ranges.jsonl" "$max_ranges" > "$tmp/results.jsonl" || true
+    mkdir -p "$tmp/cache"; : > "$tmp/requests"
+    MRA_WHY_RUN_CACHE="$tmp/cache" MRA_WHY_REQUEST_LOG="$tmp/requests" \
+      _review_why_lookups "$project" "$dir" "$base" "$tmp/ranges.jsonl" "$max_ranges" "$max_requests" "$max_seconds" \
+      > "$tmp/results.jsonl" || true
   else
     base="unknown"
     jq -c 'if has("status") then . else . + {status: "failed", error: "the commit the diff starts from could not be determined"} end' \

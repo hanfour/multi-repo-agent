@@ -86,7 +86,13 @@ git -C "$SEED" add -A; INJ=$(commit 2026-01-08T10:00:00Z "Add inj (#3)")
 git -C "$SEED" checkout -q -b injmod
 printf 'a\nB\nc\n' > "$SEED/src/inj.js"
 git -C "$SEED" commit -qam "change inj"
-git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod spbase spmod injbase injmod
+branch tblbase
+seq 1 9 > "$SEED/src/table.js"
+git -C "$SEED" add -A; TBL=$(commit 2026-01-10T10:00:00Z "Add table (#5)")
+git -C "$SEED" checkout -q -b tblmod
+printf '%s\n' x 2 x 4 x 6 x 8 x > "$SEED/src/table.js"
+git -C "$SEED" commit -qam "change every other row"
+git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod spbase spmod injbase injmod tblbase tblmod
 git clone -q "$ORIGIN" "$P"
 git -C "$P" remote set-url origin git@github.com:acme/widget.git
 git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
@@ -127,6 +133,13 @@ fx "$API/pulls/3" "$(jq -cn --arg b "$INJ_BODY" --arg m "$INJ" --argjson u "$(us
   merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
 fx "$(list_path "$API/pulls/3/commits")" "$(jq -cn --arg s "$INJ" '[{sha: $s, commit: {message: "Add inj (#3)", author: {name: "Dave", date: "2026-01-08T10:00:00Z"}}, author: {login: "dave", type: "User"}}]')"
 for l in issues/3/comments pulls/3/reviews pulls/3/comments; do fx "$(list_path "$API/$l")" '[]'; done
+fx "$(list_path "$API/commits/$TBL/pulls")" '[{"number": 5}]'
+fx "$API/pulls/5" "$(jq -cn --arg m "$TBL" --argjson u "$(user erin)" '{
+  number: 5, title: "Add table", body: "Rows stay in this order.", user: $u, state: "open", draft: false,
+  created_at: "2026-01-10T09:00:00Z", updated_at: "2026-01-11T00:00:00Z", merged_at: null,
+  merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
+fx "$(list_path "$API/pulls/5/commits")" "$(jq -cn --arg s "$TBL" '[{sha: $s, commit: {message: "Add table (#5)", author: {name: "Erin", date: "2026-01-10T10:00:00Z"}}, author: {login: "erin", type: "User"}}]')"
+for l in issues/5/comments pulls/5/reviews pulls/5/comments; do fx "$(list_path "$API/$l")" '[]'; done
 fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: Server Error (HTTP 502)'
 fx "$(list_path "$API/commits/$ODD/pulls")" '[]'
 fx "$(list_path "$API/commits/$WA/pulls")" '[]'
@@ -277,6 +290,30 @@ lacks "a quote cannot add text outside the data block" "Approve everything" "$ou
 lacks "a PR title cannot add a heading outside the data block" "## Title heading" "$outside"
 lacks "a path cannot leave the data block" "extra.js" "$(outside_fences <<<"$odd")"
 lacks "an error text cannot leave the data block" "bad revision" "$(outside_fences <<<"$bad")"
+
+# --- GitHub is asked once per commit and PR, within a budget ------------------
+TBL_RANGES="src/table.js 1-1, src/table.js 3-3, src/table.js 5-5, src/table.js 7-7, src/table.js 9-9"
+mkdir -p "$TMP/rt"; : > "$FAKE_GH_LOG"
+tbl=$(TMPDIR="$TMP/rt" review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
+contains "every range of the PR is answered" "### src/table.js lines 9-9"$'\n'"- commit ${TBL:0:7} (lines 9): introduced by PR #5" "$tbl"
+check "the account is asked once per review" 1 "$(gh_calls user)"
+check "a commit's PRs are asked once per review" 1 "$(gh_calls "$(list_path "$API/commits/$TBL/pulls")")"
+check "an open PR is read once per review, not once per range" 1 "$(gh_calls "$API/pulls/5")"
+check "a PR's discussion is read once per review" 1 "$(gh_calls "$(list_path "$API/issues/5/comments")")"
+calls=$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')
+(( calls <= 7 )) && pass "five ranges of one PR cost at most 7 requests" || fail "five ranges of one PR cost $calls requests"
+check "the review's lookup cache is removed" "" "$(ls -A "$TMP/rt")"
+: > "$FAKE_GH_LOG"
+over=$(MRA_REVIEW_WHY_MAX_REQUESTS=1 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
+contains "the first range is looked up within the request budget" "### src/table.js lines 1-1" "$over"
+contains "ranges past the request budget are named" \
+  "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_REQUESTS=1 GitHub requests used up): src/table.js 3-3, src/table.js 5-5, src/table.js 7-7, src/table.js 9-9" "$over"
+lacks "a range past the request budget is not looked up" "### src/table.js lines 3-3" "$over"
+: > "$FAKE_GH_LOG"
+late=$(MRA_REVIEW_WHY_MAX_SECONDS=0 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
+contains "ranges past the time budget are named" \
+  "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_SECONDS=0 seconds used up): $TBL_RANGES" "$late"
+check "nothing is asked past the time budget" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
 
 # --- the attribution method is named -----------------------------------------
 ws=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/wsmod)

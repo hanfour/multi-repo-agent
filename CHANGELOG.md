@@ -23,8 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   only because history exists. A failed lookup is named in the section and
   never fails the review. The section is cut at `MRA_REVIEW_WHY_MAX_BYTES`
   (6000) and says so; past `MRA_REVIEW_WHY_MAX_RANGES` (20) ranges the rest are
-  listed as not looked up. Single-pass, debate and personas all receive it.
-  The integration review holds no GitHub credential, so it sets
+  listed as not looked up. Each commit's PR lookup and each PR's evidence is
+  read once per review, and the lookups stop at `MRA_REVIEW_WHY_MAX_REQUESTS`
+  (100) GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS` (90), listing the
+  ranges left as "not looked up: budget". Text from git and GitHub sits in a
+  fenced data block no quote can close. Single-pass, debate and personas all
+  receive it. The integration review holds no GitHub credential, so it sets
   `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
   evidence store only, writes nothing for a PR it has no evidence of, and the
   section says what was not available. Unset, the prompt is byte-identical to

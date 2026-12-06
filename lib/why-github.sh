@@ -38,6 +38,28 @@ _why_gh_error() {
 
 _WHY_OFFLINE_ERROR="GitHub is not read here; only evidence captured earlier is used"
 
+# A caller that bounds or shares work across several lookups (the review)
+# sets these; `mra why` on its own leaves them unset.
+#   MRA_WHY_REQUEST_LOG  a file that gets one line per request sent to GitHub
+#   MRA_WHY_RUN_CACHE    a directory in which _why_memo keeps answers
+_why_count_request() {
+  [[ -z "${MRA_WHY_REQUEST_LOG:-}" ]] || printf '%s\n' "$1" >> "$MRA_WHY_REQUEST_LOG"
+}
+
+# _why_memo <key> <command...>: the command's output; with MRA_WHY_RUN_CACHE
+# set, the first answer for <key> is kept there and reused.
+_why_memo() {
+  local key="$1" f
+  shift
+  [[ -n "${MRA_WHY_RUN_CACHE:-}" ]] || { "$@"; return; }
+  f="$MRA_WHY_RUN_CACHE/$(printf '%s' "$key" | _why_sha256)"
+  if [[ ! -f "$f" ]]; then
+    "$@" > "$f.$$" || { rm -f "$f.$$"; return 1; }
+    mv "$f.$$" "$f"
+  fi
+  cat "$f"
+}
+
 # _why_gh_object <api-path>: {status: complete, value} or {status: unavailable, error}.
 _why_gh_object() {
   local path="$1" out err rc
@@ -47,6 +69,7 @@ _why_gh_object() {
   err=$(mktemp)
   # --hostname: only github.com origins are read, so GH_HOST must not send
   # these requests to another host whose answers would be stored as this one.
+  _why_count_request "$path"
   out=$(gh api --hostname github.com "$path" 2>"$err"); rc=$?
   if [[ $rc -eq 0 ]] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out"; then
     jq -c '{status: "complete", value: .}' <<<"$out"
@@ -69,6 +92,7 @@ _why_gh_list() {
   [[ "$path" == *\?* ]] && sep='&'
   dir=$(mktemp -d)
   while :; do
+    _why_count_request "${path}${sep}per_page=100&page=${page}"
     raw=$(gh api --hostname github.com -i "${path}${sep}per_page=100&page=${page}" 2>"$dir/err"); rc=$?
     raw=${raw//$'\r'/}
     headers=${raw%%$'\n\n'*}
