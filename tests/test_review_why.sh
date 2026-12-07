@@ -161,7 +161,9 @@ fx "$API/pulls/7" "$(jq -cn --arg t "$NUL_TICKS" --arg m "$NUL" --argjson u "$(u
 fx "$(list_path "$API/pulls/7/commits")" "$(jq -cn --arg s "$NUL" '[{sha: $s, commit: {message: "Add nul (#7)", author: {name: "Frank", date: "2026-01-12T10:00:00Z"}}, author: {login: "frank", type: "User"}}]')"
 for l in issues/7/comments pulls/7/reviews pulls/7/comments; do fx "$(list_path "$API/$l")" '[]'; done
 fx "$(list_path "$API/commits/$TBL/pulls")" '[{"number": 5}]'
-fx "$API/pulls/5" "$(jq -cn --arg m "$TBL" --argjson u "$(user erin)" '{
+# PR 5 is opened by the account mra posts as, with no marker in its body: the
+# account owner's own words.
+fx "$API/pulls/5" "$(jq -cn --arg m "$TBL" --argjson u "$(user mra-bot)" '{
   number: 5, title: "Add table", body: "Rows stay in this order.", user: $u, state: "open", draft: false,
   created_at: "2026-01-10T09:00:00Z", updated_at: "2026-01-11T00:00:00Z", merged_at: null,
   merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
@@ -368,6 +370,8 @@ mkdir -p "$TMP/rt"; : > "$FAKE_GH_LOG"
 tbl=$(TMPDIR="$TMP/rt" review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
 contains "every range of the PR is answered" "### src/table.js lines 9-9"$'\n'"- commit ${TBL:0:7} (lines 9): introduced by PR #5" "$tbl"
 check "the account is asked once per review" 1 "$(gh_calls user)"
+contains "a PR body by mra's account without a marker is quoted as a person's" \
+  '@mra-bot wrote in the PR body: "Rows stay in this order." https://github.com/acme/widget/pull/5' "$tbl"
 check "a commit's PRs are asked once per review" 1 "$(gh_calls "$(list_path "$API/commits/$TBL/pulls")")"
 check "an open PR is read once per review, not once per range" 1 "$(gh_calls "$API/pulls/5")"
 check "a PR's discussion is read once per review" 1 "$(gh_calls "$(list_path "$API/issues/5/comments")")"

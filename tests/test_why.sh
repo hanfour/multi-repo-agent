@@ -155,7 +155,7 @@ PR1_BODY='Adds the adder.
 
 We need addition because the billing page sums totals. Fixes #9.'
 fx "$(list_path "$API/commits/$C1/pulls")" "[$(pr_json 1 "$PR1_BODY" 2026-01-06T00:00:00Z "$MERGE_1" "$C1")]"
-fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 'Reformat only.' 2026-01-06T00:00:00Z "$MERGE_2" "$C2")]"
+fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 'Reformat only.' 2026-01-06T00:00:00Z "$MERGE_2" "$C2" mra-bot)]"
 fx "$(list_path "$API/commits/$C4/pulls")" "[$(pr_json 3 'Multiply, see other/lib#4.' 2026-01-06T00:00:00Z "$C4" "$SQUASHED_2")]"
 fx "$(list_path "$API/commits/$C5/pulls")" '[]'
 fx "$(list_path "$API/commits/$C6/pulls")" '[]'
@@ -168,7 +168,7 @@ fx_next "$(list_path "$API/issues/1/comments")"
 fx "$(list_path "$API/issues/1/comments" 2)" "[$(comment 102 carol User 'Second page comment.')]"
 fx "$API/issues/9" "$(jq -cn --argjson u "$(user dave)" '{number: 9, title: "Totals are wrong", body: "The billing page shows no total.", user: $u, state: "closed", created_at: "2025-12-01T00:00:00Z", updated_at: "2025-12-02T00:00:00Z", html_url: "https://github.com/acme/widget/issues/9"}')"
 
-fx "$API/pulls/2" "$(pr_json 2 'Reformat only.' 2026-01-06T00:00:00Z "$MERGE_2" "$C2")"
+fx "$API/pulls/2" "$(pr_json 2 'Reformat only.' 2026-01-06T00:00:00Z "$MERGE_2" "$C2" mra-bot)"
 empty_lists 2
 fx "$(list_path "$API/pulls/2/commits")" "[$(pr_commit "$C2" 'Reformat with four-space indent')]"
 
@@ -268,12 +268,14 @@ origin_of() { ev 3 | jq -r --argjson id "$1" '.quotes[] | select(.id == $id) | .
 check "mra summary review is origin mra" mra "$(origin_of 301)"
 check "human review is human" human "$(origin_of 302)"
 check "severity-marked comment by mra's account is mra" mra "$(origin_of 311)"
-check "mra's account without a marker is unknown" unknown "$(origin_of 313)"
+check "mra's account without a marker is the account owner's" human "$(origin_of 313)"
 check "bot account is bot" bot "$(origin_of 314)"
 check "human review comment is human" human "$(origin_of 315)"
 check "a text with no author is unknown, not human" unknown "$(origin_of 316)"
 check "a text with no author is noted once" 1 "$(jq '[.notes[] | select(test("no author"))] | length' <<<"$out")"
 check "review comments on other files are not quoted" "" "$(origin_of 312)"
+check "a PR body by mra's account with no marker is human" human \
+  "$(ev 2 | jq -r '.quotes[] | select(.kind == "pr-body") | .origin')"
 check "review comment keeps its diff position" '{"line":2,"side":"RIGHT","commitId":"abc","originalCommitId":"def","diffHunk":"@@ -1,3 +1,3 @@"}' \
   "$(ev 3 | jq -c '.quotes[] | select(.id == 315) | {line, side, commitId, originalCommitId, diffHunk}')"
 
@@ -353,6 +355,8 @@ contains "text: commit with no PR" "Commit ${C5:0:7} (lines 7): commit found, no
 contains "text: partial source said not read" "review comments: partial" "$text"
 contains "text: both blames shown when they differ" "Blame ignoring whitespace" "$text"
 contains "text: mra text labelled" "@mra-bot (mra) wrote in a review (COMMENTED)" "$text"
+contains "text: unmarked text by mra's account is attributed to its login" \
+  "the author @mra-bot (human) wrote in the PR body: 'Reformat only.'" "$text"
 contains "text: snapshot hash shown" "sha256 $(file_sha "$STORE/prs/1/evidence.json")" "$text"
 check "text: the no-author note is printed once" 1 "$(grep -c 'no author' <<<"$text")"
 
@@ -580,42 +584,73 @@ text=$("$MRA" why "$PROJECT" src/main.js:4-6 2>/dev/null)
 check "text: the undetermined-account note is printed once" 1 "$(grep -c 'could not be determined' <<<"$text")"
 fx_unfail user
 
-# What mra posts, recognised by `mra why` whoever the account: a severity
-# prefix (bold as posted inline, bare as older reviews wrote it) is mra only
-# from mra's account and unknown from any other, never human.
+# What mra, or a gateway posting for it, writes to GitHub carries a marker.
+# A structural marker (a heading, a hidden HTML comment, an artifact line) is
+# mra whoever posted it. A marker a person could type (a severity prefix,
+# REVIEW_INCOMPLETE, a template heading) is mra only from mra's account; a
+# severity prefix from another account is unknown, never human. Text from mra's
+# account with no marker is the account owner's own, so it is human.
 origin_for() { # account author body
   ( source "$MRA_DIR/lib/why-github.sh"; source "$MRA_DIR/lib/why-evidence.sh"
     jq -cn --arg a "$2" --arg b "$3" '{author: $a, body: $b}' | _why_relabel "$1" | jq -r .origin )
 }
 for sev in CRITICAL HIGH MEDIUM LOW; do
-  for body in "**[$sev]** x is wrong" "[$sev] x is wrong"; do
+  for body in "**[$sev]** x is wrong" "[$sev] x is wrong" "[$sev] issue (blocking): x is wrong"; do
     check "'$body' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
     check "'$body' from another account is unknown" unknown "$(origin_for mra-bot erin "$body")"
     check "'$body' with mra's account undetermined is unknown" unknown "$(origin_for "" erin "$body")"
   done
 done
-for body in '## MRA Code Review Summary
-
-Status: COMMENT' 'summary
-
-MRA artifact: deadbeef' '### MRA: findings that could not be posted inline
-
-The review above lists these by location instead.'; do
-  check "'${body%%$'\n'*}' is mra" mra "$(origin_for mra-bot someone "$body")"
+STRUCTURAL=(
+  $'## MRA Code Review Summary\n\n**Status:** `REVIEW_INCOMPLETE`\n**Issues found:** N/A (review did not complete)'
+  $'Status: COMMENT\n\nMRA artifact: deadbeef'
+  $'### MRA: findings that could not be posted inline\n\nThe review above lists these by location instead.'
+  $'Looks fine.\n\n<!-- pmk-review-run: 0b7a8c2e-1d3f-4a5b-9c6d-7e8f90a1b2c3 -->'
+  'PMK approval for MRA artifact deadbeef'
+  $'Fallback comment.\n\n---\n<sub>Generated by <a href="https://github.com/owner/multi-repo-agent">multi-repo-agent</a></sub>'
+  $'## Summary\n\nAdd a cache\n\n## Test Plan\n- [ ] review findings addressed by mra dev loop'
+  $'**[LOW]** y could be simpler\n\n<!-- mra:finding -->'
+  $'Add a cache\n\n<!-- mra:dev-pr -->'
+  $'Cache the token\n\n## Acceptance\n- [ ] it works\n\n<!-- mra-prd REQ-1:T1 -->'
+  $'## 問題（使用者回報）\nIt fails.\n\n## 診斷（pmk grounded）\nA null check is missing.'
+  $'Fixes #1\n\n## Automated repair\nAdd the null check.\n\nThis draft was generated from a Slack bug report. Review the diff before merging.'
+)
+for body in "${STRUCTURAL[@]}"; do
+  check "'${body%%$'\n'*}' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
+  check "'${body%%$'\n'*}' from another account is mra" mra "$(origin_for mra-bot erin "$body")"
 done
+for body in $'**Status:** `REVIEW_INCOMPLETE`' $'Add a cache.\n\n## Cross-Project Impact\ndepends on: api#4'; do
+  check "'${body%%$'\n'*}' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
+  check "'${body%%$'\n'*}' from another account is human" human "$(origin_for mra-bot erin "$body")"
+done
+check "unmarked text from mra's account is human" human "$(origin_for mra-bot mra-bot 'We keep the cache because the API is rate limited.')"
 check "unmarked text from another account is human" human "$(origin_for mra-bot erin 'Why a loop here?')"
 check "unmarked text with mra's account undetermined is unknown" unknown "$(origin_for "" erin 'Why a loop here?')"
 check "unmarked text with no author is unknown" unknown "$(origin_for mra-bot "" 'Why a loop here?')"
+check "unmarked text from a bot is bot" bot "$(origin_for mra-bot 'renovate[bot]' 'Bump.')"
 
-# Every severity prefix and heading the review posts is one `mra why` knows.
+# Every severity prefix, heading and hidden marker mra posts is one `mra why` knows.
 while IFS= read -r posted; do
   [[ -n "$posted" ]] || continue
   check "posted marker '$posted' is recognised" mra "$(origin_for mra-bot mra-bot "$posted rest")"
 done < <(grep -oE '\*\*\[[A-Z]+\]\*\* |## MRA Code Review Summary|### MRA: findings that could not be posted inline' "$MRA_DIR/lib/review-post.sh" | sort -u)
+hidden=$(grep -rhoE '<!-- mra:[a-z-]+ -->' "$MRA_DIR/lib" "$MRA_DIR/agents" | sort -u)
+check "mra posts hidden markers" yes "$([[ -n "$hidden" ]] && echo yes || echo no)"
+while IFS= read -r posted; do
+  [[ -n "$posted" ]] || continue
+  check "hidden marker '$posted' is recognised from any account" mra "$(origin_for mra-bot erin "x $posted")"
+done <<<"$hidden"
+
+# Every place mra writes text to GitHub, by file. A new one fails here until it
+# carries a marker `mra why` recognises and is counted below.
+writes=$(cd "$MRA_DIR" && grep -rnE 'gh (pr|issue) (create|comment|review|edit)|gh api .*(--method|-X) (POST|PATCH|PUT)|gh api .*-f body=|^ *(-f body=|-X (POST|PATCH|PUT))' \
+  lib bin agents actions scripts mcp-server/src 2>/dev/null | grep -v ':[0-9]*: *log_' | cut -d: -f1 | sort | uniq -c | awk '{print $2 "=" $1}' | paste -sd' ' -)
+check "every GitHub write is accounted for" \
+  "actions/mra-code-review/action.yml=2 agents/orchestrator.md=1 lib/dev.sh=1 lib/pr-ops.sh=1 lib/prd-issues.sh=2 lib/review-post.sh=3 lib/workflow.sh=1" "$writes"
 
 # GitHub logins are case-insensitive: the account and bot suffix match in any case.
 check "a finding from mra's account in another case is mra" mra "$(origin_for mra-bot MRA-Bot '**[HIGH]** x is wrong')"
-check "unmarked text from mra's account in another case is unknown" unknown "$(origin_for MRA-Bot mra-bot 'Why a loop here?')"
+check "unmarked text from mra's account in another case is human" human "$(origin_for MRA-Bot mra-bot 'Why a loop here?')"
 check "a bot suffix in another case is bot" bot "$(origin_for mra-bot 'Renovate[Bot]' 'Bump.')"
 
 # --- a commit GitHub links to no account --------------------------------------

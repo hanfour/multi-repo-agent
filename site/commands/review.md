@@ -74,7 +74,13 @@ the way they are": per range, the commits that wrote the lines and the pull
 requests behind them with their relation (`introduced`, `integrated`), and up
 to `MRA_REVIEW_WHY_MAX_QUOTES` quotes per PR, each with its permalink. Only
 text written by a person is quoted; text by mra, bots or unknown authors is
-counted as unverified. Sources that are not complete are named. The reviewer
+counted as unverified. What mra and a gateway posting for it write to GitHub
+is recognised by its content, not its account: the review summary heading, a
+finding's severity prefix, a hidden `<!-- mra:<kind> -->` comment and the
+other markers listed in `lib/why-evidence.sh`. So when mra posts under the
+same account that opens the pull requests, that account's unmarked text, such
+as its PR bodies and replies, is quoted as the person's. Sources that are not
+complete are named. The reviewer
 is told to use it to judge whether the change undoes a deliberate earlier
 decision, and not to report a finding only because history exists.
 

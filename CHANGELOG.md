@@ -101,14 +101,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   never an answer, also when GitHub cannot be asked. A failed read is never an
   empty one. A snapshot is read again
   when it is open, not complete, or older than the PR's `updated_at`, and a read
-  that finds the same texts rewrites nothing. Texts carry an origin: `mra` for
-  mra's summary heading, artifact line and not-posted-inline heading, and for
-  a severity prefix (`**[HIGH]**` or `[HIGH]`, CRITICAL to LOW) from the
-  account mra posts as (`--as-account`, else `ghAccounts[<owner>]` in the
-  config, else the account gh is logged in as); `bot` for bot accounts;
-  `unknown` for a severity prefix from any other account, and for unmarked
-  text from mra's account, with no author, or from anyone when mra's account
-  could not be determined (the output then says so once); `human` otherwise.
+  that finds the same texts rewrites nothing. Texts carry an origin, decided
+  by content, not by account, because mra often posts under the same account
+  that opens the pull requests: `mra` for a structural marker from any
+  account (mra's summary heading, not-posted-inline heading and fallback
+  footer, a hidden `<!-- mra:<kind> -->` or `<!-- mra-prd -->` comment, the
+  `mra dev` PR footer, and what a gateway posting for mra writes: the
+  `MRA artifact:` line, its `<!-- pmk-review-run: -->` comment, its approval
+  body, its bug-report issue heading and draft-fix sentence), and for a marker
+  a person could type (a severity prefix `**[HIGH]**` or `[HIGH]`, CRITICAL to
+  LOW, `REVIEW_INCOMPLETE`, `## Cross-Project Impact`) from the account mra
+  posts as (`--as-account`, else `ghAccounts[<owner>]` in the config, else
+  the account gh is logged in as); `bot` for bot accounts; `unknown` for a
+  severity prefix from any other account, and for unmarked text with no
+  author or from anyone when mra's account could not be determined (the
+  output then says so once); `human` otherwise, including unmarked text from
+  mra's account, which is that account owner's own. mra marks what it posts
+  that had no structural marker: an inline finding ends with
+  `<!-- mra:finding -->`, a `mra dev` PR body with `<!-- mra:dev-pr -->`, and
+  the launch orchestrator's PR template with `<!-- mra:pr -->`; none of them is
+  visible on GitHub.
   Logins are compared without regard to case, as GitHub treats them. A commit
   GitHub links to no account keeps its git display name as `authorName`; the
   name is not taken for a login, so the commit has no author and is
