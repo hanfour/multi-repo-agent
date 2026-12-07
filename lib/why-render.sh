@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Text rendering of `mra why --json`: the same facts, one per line. Quotes are
-# printed whole and verbatim; a source that was not read, or read only in
-# part, says so next to the PR it belongs to.
+# Text rendering of `mra why --json`: the same facts, one per line. Only what
+# people wrote is quoted, whole and verbatim; texts by mra, bots or unknown
+# authors are counted, not printed, as the review's history section does, and a
+# person's text that carries machine-written text is named with its link. A
+# source that was not read, or read only in part, says so next to the PR it
+# belongs to.
 
 # shellcheck shell=bash
 
@@ -17,6 +20,22 @@ def who:
   elif .authorName then "\(.authorName), no GitHub account (\(.origin))"
   else "no recorded author (\(.origin))" end;
 def q: "\u0027\(.)\u0027";
+# A commit message is printed only by its quotable paragraphs (why_quotable in
+# lib/why-evidence.sh), and its subject only when its first paragraph is one.
+def first_line: if (.quotable[0].paragraph // -1) == 0 then (.quotable[0].text | subject) else null end;
+def ids: "author \(.authorEmail // "unknown"), committer \(.committerEmail // "unknown")";
+def said:
+  if .origin == "human" then
+    (if (.quotable // [] | length) > 0
+     then "The commit message by \(.authorName), \(.date), says: \(.quotable | map(.text) | join("\n\n") | q)"
+     else "Its message by \(.authorName) quotes someone else, so it is not quoted." end)
+  elif .origin == "mra" then "It was written by mra (\(ids)), so its message is not quoted."
+  elif .origin == "bot" then "It was written by a bot (\(ids)), so its message is not quoted."
+  elif .origin == "mixed" then "Its message contains machine-written text, so it is not quoted (\(ids))."
+  else "Who wrote its message is not known (\(ids)), so it is not quoted." end;
+def subject_of:
+  if .origin != "human" then "(message not quoted: \(.origin))"
+  else (first_line // "(subject not quoted: it quotes someone else)") end;
 def status_text:
   .status + (if .missing then " (\(.missing))" elif .error then " (\(.error))" else "" end);
 def quote_line:
@@ -26,6 +45,13 @@ def quote_line:
   elif .kind == "review" then "\(who) wrote in a review (\(.state)): \(.text | q) \(.url)"
   elif .kind == "review-comment" then "\(who) wrote in a review comment on \(.path):\(.line // "?"): \(.text | q) \(.url)"
   else "issue \(.repo)#\(.number), mentioned in the PR text, opened by \(who), says: \(.text | q) \(.url)" end;
+# One line per person whose texts carry machine-written text, with their links.
+def mixed_lines:
+  [.[] | select(.origin == "mixed")] | unique_by(.sourceId) | group_by(.author // .authorName // "")[]
+  | length as $n
+  | "\($n) text\(if $n == 1 then "" else "s" end) by \(.[0] | if .author then "@\(.author)" else (.authorName // "someone") end) "
+    + (if $n == 1 then "contains machine-written text and is not quoted: " else "contain machine-written text and are not quoted: " end)
+    + (map(.url) | join(" "));
 def diff_lines:
   if .diff.status == "unavailable" then
     "  the diff of \(.diff.paths | join(", ")) in \(.commit | short) could not be read: \(.diff.error)"
@@ -55,12 +81,12 @@ def blame_lines($b):
      (.candidates[] | . as $c
       | "",
         (if $c.prLookup.status != "complete" then
-           "Commit \($c.commit | short) (\(linesof($c))): could not look up the PRs for commit \($c.commit | short) (\($c.prLookup.error)). The commit message by \($c.author), \($c.date), says: \($c.message | q)"
+           "Commit \($c.commit | short) (\(linesof($c))): could not look up the PRs for commit \($c.commit | short) (\($c.prLookup.error)). \($c | said)"
          elif ($c.prs | length) == 0 then
-           "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. The commit message by \($c.author), \($c.date), says: \($c.message | q)\(if $c.url then " \($c.url)" else "" end)",
+           "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. \($c | said)\(if $c.url then " \($c.url)" else "" end)",
            ($c | diff_lines)
          else
-           "Commit \($c.commit | short) (\(linesof($c))): \($c.message | subject) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))
+           "Commit \($c.commit | short) (\(linesof($c))): \($c | subject_of) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))
            + (if $c.prLookup.freshness then
                 " (the PR lookup from \($c.prLookup.freshness.fetchedAt) could not be re-checked: \($c.prLookup.freshness.error))"
               else "" end)
@@ -76,7 +102,12 @@ def blame_lines($b):
         (if .snapshotSha256 then "  snapshot: \(.snapshot) (sha256 \(.snapshotSha256))"
          else "  snapshot: not saved (\(.snapshotStatus.error)); these quotes cannot be checked against a stored file" end),
         (if .freshness then "  this snapshot from \(.capturedAt) could not be re-checked: \(.freshness.error)" else empty end),
-        (.quotes[] | "PR #\($e.number) (\($rel)): \(quote_line)"))
+        (.quotes[] | select(.origin == "human") | "PR #\($e.number) (\($rel)): \(quote_line)"),
+        (.quotes | mixed_lines | "PR #\($e.number): \(.)"),
+        ([.quotes[] | select(.origin != "human" and .origin != "mixed")] as $u
+         | if ($u | length) > 0 then
+             "PR #\($e.number): unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
+           else empty end))
    end)
 '
 

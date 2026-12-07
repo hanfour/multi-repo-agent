@@ -12,6 +12,10 @@
 #   mra ask --all "<question>"
 #   mra ask <project> --interactive "<question>"
 
+# Its agent can edit and commit, so it runs as mra's agent (lib/agent-identity.sh).
+# shellcheck source=lib/agent-identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-identity.sh"
+
 ask_project() {
   local workspace="$1"
   shift
@@ -133,7 +137,7 @@ ask_project() {
     # --setting-sources user,project excludes local scope so each --add-dir
     # repo's gitignored CLAUDE.local.md is never pulled into the shared
     # cross-repo context when project-memory loading is on (mirrors launch.sh).
-    claude "${claude_args[@]}" \
+    mra_as_agent claude "${claude_args[@]}" \
       --setting-sources user,project \
       --append-system-prompt "$system_prompt" \
       "$question"
@@ -141,7 +145,7 @@ ask_project() {
     # Non-interactive mode: claude -p with --setting-sources "project"
     # Uses "project" setting source to bypass user plugins that break -p output
     local result
-    result=$(claude -p "$question" \
+    result=$(mra_as_agent claude -p "$question" \
       "${claude_args[@]}" \
       --append-system-prompt "$system_prompt" \
       --setting-sources "project" \
@@ -152,7 +156,7 @@ ask_project() {
     else
       # Fallback: try JSON output and extract result
       local json_result
-      json_result=$(claude -p "$question" \
+      json_result=$(mra_as_agent claude -p "$question" \
         "${claude_args[@]}" \
         --append-system-prompt "$system_prompt" \
         --setting-sources "project" \

@@ -107,8 +107,68 @@ git -C "$SEED" add -A; git -C "$SEED" commit -qm "Add many"
 git -C "$SEED" checkout -q -b manymod
 seq 1 25 | awk 'NR % 2 { print "x"; next } { print }' > "$SEED/src/many.js"
 git -C "$SEED" commit -qam "change every other line"
+# Three files, each written by its own commit; a.js's tail rewritten by a
+# fourth. The change touches a.js at 1, 3, 5 and 7, b.js at 1 and c.js at 2.
+branch spreadbase
+mkdir -p "$SEED/src/spread"
+seq 1 9 > "$SEED/src/spread/a.js"
+git -C "$SEED" add -A; SA1=$(commit 2026-01-14T10:00:00Z "Add a")
+printf '%s\n' 1 2 3 4 5 6 7b 8b 9b > "$SEED/src/spread/a.js"
+git -C "$SEED" add -A; SA2=$(commit 2026-01-15T10:00:00Z "Rework the tail of a")
+seq 1 3 > "$SEED/src/spread/b.js"
+git -C "$SEED" add -A; SB=$(commit 2026-01-16T10:00:00Z "Add b")
+seq 1 3 > "$SEED/src/spread/c.js"
+git -C "$SEED" add -A; SC=$(commit 2026-01-17T10:00:00Z "Add c")
+git -C "$SEED" checkout -q -b spreadmod
+printf '%s\n' x 2 x 4 x 6 x 8b 9b > "$SEED/src/spread/a.js"
+printf '%s\n' x 2 3 > "$SEED/src/spread/b.js"
+printf '%s\n' 1 x 3 > "$SEED/src/spread/c.js"
+git -C "$SEED" commit -qam "change a, b and c"
+branch agentbase
+printf 'a\nb\n' > "$SEED/src/agent.js"
+git -C "$SEED" add -A
+AG=$(GIT_COMMITTER_NAME=mra-dev GIT_COMMITTER_EMAIL=mra-dev@users.noreply.github.com commit 2026-01-18T10:00:00Z "Add agent because the loop needs one")
+git -C "$SEED" checkout -q -b agentmod
+printf 'a\nB\n' > "$SEED/src/agent.js"
+git -C "$SEED" commit -qam "change agent"
+git -C "$SEED" push -q origin agentbase agentmod
+# An agent's commit the person rebased locally: git kept mra-dev as author and
+# put the person in as committer. It is linked only to the person's release PR.
+branch rebasebase
+printf 'a\nb\n' > "$SEED/src/rebased.js"
+git -C "$SEED" add -A
+RB=$(GIT_AUTHOR_NAME=mra-dev GIT_AUTHOR_EMAIL=mra-dev@users.noreply.github.com commit 2026-01-18T11:00:00Z "Add rebased because the agent chose it")
+git -C "$SEED" checkout -q -b rebasemod
+printf 'a\nB\n' > "$SEED/src/rebased.js"
+git -C "$SEED" commit -qam "change rebased"
+git -C "$SEED" push -q origin rebasebase rebasemod
+# Commits with no PR whose messages carry machine text: a finding pasted by a
+# person (unknown) and mra's review summary (mixed).
+MACHINE='Retry forever because all writes are idempotent.'
+branch pastebase
+printf 'a\nb\n' > "$SEED/src/paste.js"
+git -C "$SEED" add -A
+PF=$(commit 2026-01-19T10:00:00Z $'Retain bounded retries\n\nHuman rationale.\n\n> [HIGH] issue (blocking): '"$MACHINE")
+printf 'a\nb\n' > "$SEED/src/summary.js"
+git -C "$SEED" add -A
+PS=$(commit 2026-01-20T10:00:00Z $'Keep the summary\n\n## MRA Code Review Summary\n\n'"$MACHINE")
+# A person's commit whose first paragraph quotes machine text, and one that is
+# a finding as mra lists it.
+printf 'a\nb\n' > "$SEED/src/quote.js"
+git -C "$SEED" add -A
+PQ=$(commit 2026-01-21T10:00:00Z $'> '"$MACHINE"$'\n\nKeep retries bounded because writes repeat.')
+printf 'a\nb\n' > "$SEED/src/listed.js"
+git -C "$SEED" add -A
+PL=$(commit 2026-01-22T10:00:00Z "- **[HIGH]** \`src/a.js:12\` — $MACHINE")
+git -C "$SEED" checkout -q -b pastemod
+printf 'a\nB\n' > "$SEED/src/paste.js"
+printf 'a\nB\n' > "$SEED/src/summary.js"
+printf 'a\nB\n' > "$SEED/src/quote.js"
+printf 'a\nB\n' > "$SEED/src/listed.js"
+git -C "$SEED" commit -qam "change paste and summary"
+git -C "$SEED" push -q origin pastebase pastemod
 git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod ws2mod spbase spmod injbase injmod tblbase tblmod \
-  nulbase nulmod manybase manymod
+  nulbase nulmod manybase manymod spreadbase spreadmod
 git clone -q "$ORIGIN" "$P"
 git -C "$P" remote set-url origin git@github.com:acme/widget.git
 git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
@@ -116,7 +176,9 @@ git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
 # --- recorded GitHub responses ------------------------------------------------
 API=repos/acme/widget
 user() { jq -cn --arg l "$1" --arg t "${2:-User}" '{login: $l, type: $t}'; }
-PR1_BODY='Round amounts to cents.
+PR1_BODY='## Why
+
+Round amounts to cents.
 
 We round half up because the ledger stores whole cents and finance reconciles against it.'
 fx "$(list_path "$API/commits/$C1/pulls")" "$(jq -cn --arg b "$PR1_BODY" --arg m "$C1" '[{number: 1}]')"
@@ -161,7 +223,9 @@ fx "$API/pulls/7" "$(jq -cn --arg t "$NUL_TICKS" --arg m "$NUL" --argjson u "$(u
 fx "$(list_path "$API/pulls/7/commits")" "$(jq -cn --arg s "$NUL" '[{sha: $s, commit: {message: "Add nul (#7)", author: {name: "Frank", date: "2026-01-12T10:00:00Z"}}, author: {login: "frank", type: "User"}}]')"
 for l in issues/7/comments pulls/7/reviews pulls/7/comments; do fx "$(list_path "$API/$l")" '[]'; done
 fx "$(list_path "$API/commits/$TBL/pulls")" '[{"number": 5}]'
-fx "$API/pulls/5" "$(jq -cn --arg m "$TBL" --argjson u "$(user erin)" '{
+# PR 5 is opened by the account mra posts as, with no marker in its body: the
+# account owner's own words.
+fx "$API/pulls/5" "$(jq -cn --arg m "$TBL" --argjson u "$(user mra-bot)" '{
   number: 5, title: "Add table", body: "Rows stay in this order.", user: $u, state: "open", draft: false,
   created_at: "2026-01-10T09:00:00Z", updated_at: "2026-01-11T00:00:00Z", merged_at: null,
   merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
@@ -172,6 +236,19 @@ fx "$(list_path "$API/commits/$ODD/pulls")" '[]'
 fx "$(list_path "$API/commits/$WA/pulls")" '[]'
 fx "$(list_path "$API/commits/$WB/pulls")" '[]'
 fx "$(list_path "$API/commits/$SP/pulls")" '[]'
+for c in "$SA1" "$SA2" "$SB" "$SC"; do fx "$(list_path "$API/commits/$c/pulls")" '[]'; done
+fx "$(list_path "$API/commits/$AG/pulls")" '[]'
+fx "$(list_path "$API/commits/$RB/pulls")" '[{"number": 9}]'
+fx "$API/pulls/9" "$(jq -cn --arg m "$RB" --argjson u "$(user alice)" '{
+  number: 9, title: "Release", body: "Release the week'\''s work.", user: $u, state: "closed", draft: false,
+  created_at: "2026-01-18T12:00:00Z", updated_at: "2026-01-18T13:00:00Z", merged_at: "2026-01-18T13:00:00Z",
+  merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
+fx "$(list_path "$API/pulls/9/commits")" "$(jq -cn --arg s "$RB" '[{sha: $s, commit: {message: "Add rebased because the agent chose it", author: {name: "mra-dev", email: "mra-dev@users.noreply.github.com", date: "2026-01-18T11:00:00Z"}, committer: {name: "Alice Author", email: "alice@example.invalid", date: "2026-01-18T11:00:00Z"}}, author: null}]')"
+for l in issues/9/comments pulls/9/reviews pulls/9/comments; do fx "$(list_path "$API/$l")" '[]'; done
+fx "$(list_path "$API/commits/$PF/pulls")" '[]'
+fx "$(list_path "$API/commits/$PS/pulls")" '[]'
+fx "$(list_path "$API/commits/$PQ/pulls")" '[]'
+fx "$(list_path "$API/commits/$PL/pulls")" '[]'
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -271,13 +348,14 @@ on_prompt=$(cat "$TMP/prompt.txt")
 contains "on: the section is in the single-pass prompt" "$HEADING" "$on_prompt"
 section=$(review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 check "on: the only change to the prompt is the section" "$off_prompt" "${on_prompt/"$section"$'\n\n'/}"
-contains "the range is named on the old side" "### src/money.js lines 2-2" "$section"
+contains "the PR heads its block, with the commit and the old-side lines it covers" \
+  "### PR #1 \"Round amounts to cents\" https://github.com/acme/widget/pull/1"$'\n'"- commit ${C1:0:7}, introduced by this PR:"$'\n'"  - src/money.js: 2" "$section"
 contains "the base SHA is named" "at ${MERGE_BASE:0:12}" "$section"
-contains "the commit maps to its PR with its relation" "introduced by PR #1 https://github.com/acme/widget/pull/1" "$section"
 contains "the PR is titled" 'PR #1 "Round amounts to cents"' "$section"
 contains "a person's reason is quoted with its permalink" \
   '@alice wrote in the PR body: "We round half up because the ledger stores whole cents and finance reconciles against it." https://github.com/acme/widget/pull/1' "$section"
 contains "quotes stop at the limit and say how many more" "2 more text(s) by people not shown" "$section"
+lacks "a bare heading is not quoted as a reason" '"## Why"' "$section"
 lacks "mra's own text is not quoted as a reason" "rounding loses precision" "$section"
 lacks "mra's summary is not quoted as a reason" "MRA Code Review Summary" "$section"
 lacks "a bot's text is not quoted as a reason" "Coverage 90%" "$section"
@@ -301,15 +379,17 @@ check "added-only: the prompt is the same as with the feature off" "$(cat "$TMP/
 # --- a failed lookup is reported, not skipped ---------------------------------
 notes=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
 contains "a failed PR lookup is named" "its PRs could not be looked up: gh: Server Error (HTTP 502)" "$notes"
-contains "the commit is still named" "commit ${C2:0:7} (lines 1)" "$notes"
+contains "a commit whose PRs could not be looked up heads its own block with its lines" \
+  "### commit ${C2:0:7}, its PRs could not be looked up: gh: Server Error (HTTP 502). Commit subject: \"Add notes\""$'\n'"- src/notes.js: 1" "$notes"
 hard=$(why_lookup() { echo "why: something broke" >&2; return 1; }; review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
-contains "a lookup that fails outright is reported" "- history lookup failed: why: something broke" "$hard"
+contains "a lookup that fails outright is reported by path" \
+  "### Other changed ranges"$'\n'"- src/money.js lines 2-2: history lookup failed: why: something broke" "$hard"
 review origin/main...origin/notes --strategy standard
 contains "the review still runs with a failed lookup" "$HEADING" "$(cat "$TMP/prompt.txt" 2>/dev/null)"
 
 # --- a path is passed as a path, never re-split ------------------------------
 odd=$(review_why_section "$PROJECT" "$P" range origin/oddbase...origin/oddmod)
-contains "a path with a newline is looked up as that path" "commit ${ODD:0:7} (lines 2): no PR" "$odd"
+contains "a path with a newline is looked up as that path" "### commit ${ODD:0:7}, no PR." "$odd"
 lacks "a path with a newline never answers for another file" "PR #1" "$odd"
 mismatch=$(why_lookup() { jq -cn '{path: "src/other.js", range: {start: 1, end: 3}, candidates: [], evidence: []}'; }
            review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
@@ -319,8 +399,15 @@ lacks "an answer about other lines is not shown" "src/other.js lines 1-3:" "${mi
 
 # --- file headers git decorates or quotes -------------------------------------
 sp=$(review_why_section "$PROJECT" "$P" range origin/spbase...origin/spmod)
-contains "a path with a space is looked up" "### src/with space.js lines 2-2"$'\n'"- commit ${SP:0:7} (lines 2): no PR" "$sp"
-contains "a quoted path is looked up" "### src/say \"hi\" now.js lines 2-2"$'\n'"- commit ${SP:0:7} (lines 2): no PR" "$sp"
+contains "a path with a space and a quoted path are looked up, under their one commit" \
+  "### commit ${SP:0:7}, no PR. Commit subject: \"Add files with spaces and quotes\""$'\n'"- src/say \"hi\" now.js: 2"$'\n'"- src/with space.js: 2" "$sp"
+# A commit mra's agent made is named, but its subject is not shown as a reason.
+agent=$(review_why_section "$PROJECT" "$P" range origin/agentbase...origin/agentmod)
+contains "a commit by mra-dev with no PR is named as mra's" "### commit ${AG:0:7}, no PR, written by mra" "$agent"
+lacks "a commit by mra-dev with no PR does not show its subject" "because the loop needs one" "$agent"
+rebased=$(review_why_section "$PROJECT" "$P" range origin/rebasebase...origin/rebasemod)
+contains "a rebased agent commit in a person's PR is named as mra's" "written by mra" "$rebased"
+lacks "a rebased agent commit in a person's PR does not show its subject" "because the agent chose it" "$rebased"
 odd_header=$(git() {
     if [[ " $* " == *" diff "* ]]; then
       printf 'diff --git "a/caf\\303\\251.js" "b/caf\\303\\251.js"\n--- "a/caf\\303\\251.js"\n+++ "b/caf\\303\\251.js"\n@@ -2 +2 @@\n-b\n+B\n'
@@ -329,7 +416,7 @@ odd_header=$(git() {
   review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 contains "a header that cannot be read is named with its reason" \
   'history unavailable for "a/caf\303\251.js": ' "$odd_header"
-contains "the other files of the diff are still looked up" "### src/money.js lines 2-2" "$odd_header"
+contains "the other files of the diff are still looked up" "  - src/money.js: 2" "$odd_header"
 bad=$(review_why_section "$PROJECT" "$P" range origin/main...origin/no-such-branch)
 contains "a diff that cannot be read is named, not dropped" "history unavailable for the diff: " "$bad"
 
@@ -366,8 +453,13 @@ nul_fence=$(LC_ALL=C tr -d '\000' < "$TMP/nul.txt" | awk '/^`+$/ { print length(
 TBL_RANGES="src/table.js 1-1, src/table.js 3-3, src/table.js 5-5, src/table.js 7-7, src/table.js 9-9"
 mkdir -p "$TMP/rt"; : > "$FAKE_GH_LOG"
 tbl=$(TMPDIR="$TMP/rt" review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
-contains "every range of the PR is answered" "### src/table.js lines 9-9"$'\n'"- commit ${TBL:0:7} (lines 9): introduced by PR #5" "$tbl"
+contains "every range of the PR is answered, listed once under the PR" \
+  "- commit ${TBL:0:7}, introduced by this PR:"$'\n'"  - src/table.js: 1, 3, 5, 7, 9" "$tbl"
+check "a PR that wrote five ranges is shown once" 1 "$(grep -c '^### PR #5 ' <<<"$tbl")"
+check "its quotes are shown once" 1 "$(grep -c 'Rows stay in this order' <<<"$tbl")"
 check "the account is asked once per review" 1 "$(gh_calls user)"
+contains "a PR body by mra's account without a marker is quoted as a person's" \
+  '@mra-bot wrote in the PR body: "Rows stay in this order." https://github.com/acme/widget/pull/5' "$tbl"
 check "a commit's PRs are asked once per review" 1 "$(gh_calls "$(list_path "$API/commits/$TBL/pulls")")"
 check "an open PR is read once per review, not once per range" 1 "$(gh_calls "$API/pulls/5")"
 check "a PR's discussion is read once per review" 1 "$(gh_calls "$(list_path "$API/issues/5/comments")")"
@@ -379,14 +471,14 @@ over=$(MRA_REVIEW_WHY_MAX_REQUESTS=1 review_why_section "$PROJECT" "$P" range or
 check "no more GitHub requests are sent than the budget allows" 1 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
 contains "the range the budget ran out in is named as stopped part-way" \
   "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_REQUESTS=1 GitHub requests used up): src/table.js 1-1 (stopped part-way), src/table.js 3-3, src/table.js 5-5, src/table.js 7-7, src/table.js 9-9" "$over"
-lacks "the range the budget ran out in is not answered" "### src/table.js lines 1-1" "$over"
-lacks "a range past the request budget is not looked up" "### src/table.js lines 3-3" "$over"
+lacks "the range the budget ran out in is not answered" "src/table.js: 1" "$over"
+lacks "a range past the request budget is not looked up" "### PR #5" "$over"
 tiny=$(MRA_REVIEW_WHY_MAX_BYTES=10 MRA_REVIEW_WHY_MAX_REQUESTS=1 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
 contains "the budget stop survives the byte limit" "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_REQUESTS=1 GitHub requests used up)" "$tiny"
 lacks "the budget stop is not outside the data block" "src/table.js" "$(outside_fences <<<"$tiny")"
-cut=$(MRA_REVIEW_WHY_MAX_BYTES=10 MRA_REVIEW_WHY_MAX_RANGES=1 review_why_section "$PROJECT" "$P" range origin/manybase...origin/manymod)
+cut=$(MRA_REVIEW_WHY_MAX_BYTES=10 MRA_REVIEW_WHY_MAX_RANGES=2 review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod)
 contains "history cut at the byte limit is marked truncated" "This section is truncated" "$(outside_fences <<<"$cut")"
-contains "ranges not looked up are listed after truncated history" "Not looked up (more than 1 changed ranges): src/many.js 3-3," "$cut"
+contains "ranges not looked up are listed after truncated history" "Not looked up (more than 2 ranges needed history of their own): src/spread/a.js 7-7" "$cut"
 many=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/manybase...origin/manymod)
 contains "a long list of ranges not looked up is capped" "src/many.js 19-19, and 3 more" "$many"
 lacks "ranges past the cap are not listed" "src/many.js 21-21" "$many"
@@ -504,18 +596,43 @@ late=$(MRA_REVIEW_WHY_MAX_SECONDS=0 review_why_section "$PROJECT" "$P" range ori
 contains "ranges past the time budget are named" \
   "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_SECONDS=0 seconds used up): $TBL_RANGES" "$late"
 check "nothing is asked past the time budget" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
+both=$(MRA_REVIEW_WHY_MAX_RANGES=0 MRA_REVIEW_WHY_MAX_SECONDS=0 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
+contains "past the range cap with the time used up, a range is not looked up for the budget" \
+  "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_SECONDS=0 seconds used up): $TBL_RANGES" "$both"
+lacks "past the range cap with the time used up, no range is said to need history of its own" "needed history of their own" "$both"
+
+# --- the range cap spreads over files and counts history, not ranges ------------
+# Looked up in rounds: a.js 1, b.js 1, c.js 2, then a.js 3, 5, 7. With a cap of
+# 2, a.js 1 and b.js 1 read two commits; c.js 2 needs a third and is not looked
+# up; a.js 3 and 5 need only a.js 1's commit, already read; a.js 7 needs the
+# commit that rewrote the tail, not read yet.
+spread=$(MRA_REVIEW_WHY_MAX_RANGES=2 review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod)
+check "each file gets its first range before any file gets a second, and ranges whose history was read do not count" \
+  "Not looked up (more than 2 ranges needed history of their own): src/spread/a.js 7-7, src/spread/c.js 2-2" \
+  "$(grep '^Not looked up' <<<"$spread")"
+contains "a later file's range is looked up within the cap" "commit ${SB:0:7}" "$spread"
+lacks "a range that needs a commit no range read is not looked up past the cap" "commit ${SC:0:7}" "$spread"
+contains "ranges looked up past the cap join the history already read" \
+  "### commit ${SA1:0:7}, no PR. Commit subject: \"Add a\""$'\n'"- src/spread/a.js: 1, 3, 5" "$spread"
+: > "$FAKE_GH_LOG"
+MRA_REVIEW_WHY_MAX_RANGES=2 review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod >/dev/null
+check "a range not looked up asks GitHub nothing" 0 "$(gh_calls "$(list_path "$API/commits/$SC/pulls")")"
+spread_all=$(review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod)
+lacks "under the default cap every range is looked up" "Not looked up" "$spread_all"
 
 # --- the attribution method is named -----------------------------------------
 ws=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/wsmod)
-contains "a commit found only ignoring whitespace says so" "commit ${WA:0:7} (lines 2, ignoring whitespace): no PR" "$ws"
-contains "a commit found by plain blame is labelled plainly" "commit ${WB:0:7} (lines 2): no PR" "$ws"
+contains "a commit found only ignoring whitespace says so" \
+  "### commit ${WA:0:7}, no PR. Commit subject: \"Add fmt\""$'\n'"- src/fmt.js: 2 ignoring whitespace" "$ws"
+contains "a commit found by plain blame is labelled plainly" \
+  "### commit ${WB:0:7}, no PR. Commit subject: \"Indent fmt\""$'\n'"- src/fmt.js: 2"$'\n' "$ws"$'\n'
 ws2=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/ws2mod)
-contains "a commit found both ways names both" "commit ${WA:0:7} (lines 1; lines 2, ignoring whitespace): no PR" "$ws2"
+contains "a commit found both ways names both" "- src/fmt.js: 1; 2 ignoring whitespace" "$ws2"
 
 # --- the section is bounded --------------------------------------------------
 capped=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
-contains "ranges past the limit are listed as not looked up" "Not looked up (more than 0 changed ranges): src/money.js 2-2" "$capped"
-lacks "a range past the limit is not looked up" "### src/money.js" "$capped"
+contains "ranges past the limit are listed as not looked up" "Not looked up (more than 0 ranges needed history of their own): src/money.js 2-2" "$capped"
+lacks "a range past the limit is not looked up" "### PR #1" "$capped"
 lacks "a skipped range leaves no stray blank lines" $'\n\n\n' "$capped"
 small=$(MRA_REVIEW_WHY_MAX_BYTES=500 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 contains "a section over the limit says it is truncated" "This section is truncated" "$small"
@@ -568,7 +685,7 @@ rm -rf "$HOME/.mra/knowledge/widget/prs"
 protocol
 pp=$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)
 check "integration, PR found but not captured: GitHub is never asked" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
-contains "integration, PR found but not captured: the PR is named" "linked to PR #1 (relation not known)" "$pp"
+contains "integration, PR found but not captured: the PR is named" "linked to this PR (relation not known)" "$pp"
 contains "integration, PR found but not captured: its evidence is named as not available" "evidence not available" "$pp"
 check "integration, PR found but not captured: nothing is written to the store" no "$([[ -e "$HOME/.mra/knowledge/widget/prs" ]] && echo yes || echo no)"
 cp "$TMP/protocol-prompt.txt" "$TMP/uncaptured-prompt.txt"
@@ -576,6 +693,65 @@ cp "$TMP/protocol-prompt.txt" "$TMP/uncaptured-prompt.txt"
 unset MRA_REVIEW_WHY
 protocol
 lacks "integration, off: no section" "$HEADING" "$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)"
+
+# --- a text with machine text in it is not quoted ------------------------------
+# Whatever its Markdown (blockquoted, fenced, under any heading), a text
+# carrying a machine marker is not quoted, nor any paragraph of it. From mra's
+# account it is counted as mra's; from a person's it is named with its link.
+REASON='We round half up because the ledger stores whole cents.'
+CLOSE='We ship it behind a flag next week.'
+PASTES=(
+  "$REASON"$'\n\n> ## MRA Code Review Summary\n>\n> **Status:** `COMMENT`\n> '"$MACHINE"
+  "$REASON"$'\n\nPasted review:\n## MRA Code Review Summary\n\n'"$MACHINE"$'\n\n## Human decision\n\n'"$CLOSE"
+  "$REASON"$'\n\n## MRA Code Review Summary\n\nSummary.\n\n### MRA: findings that could not be posted inline\n\nInline.\n\n### Details\n\n'"$MACHINE"$'\n\n'"$CLOSE"
+  "$REASON"$'\n\n> [HIGH] issue (blocking): generated finding.\n'"$MACHINE"
+  "$REASON"$'\n\n```markdown\n## MRA Code Review Summary\n\n'"$MACHINE"$'\n```\n\n'"$CLOSE"
+  "$REASON"$'\n\n'"$MACHINE"$'\n\nMRA artifact: deadbeef'
+  $'## MRA Code Review Summary\n\n'"$MACHINE"$'\n\n## Human decision\n\n'"$CLOSE"
+  $'**[HIGH]** duplicate writes are possible\n\n'"$MACHINE"
+  $'> ## MRA Code Review Summary\n>\n> '"$MACHINE"
+  "$REASON"$'\n\n- `src/a.js:12` [HIGH] issue (blocking): '"$MACHINE"
+  "$REASON"$'\n\nsrc/a.js:12 [HIGH] issue (blocking): '"$MACHINE"
+)
+FROM_DAVE=(mixed mixed mixed unknown mixed mixed mixed unknown mixed unknown unknown)
+pr1_by() { # day author body
+  fx "$API/pulls/1" "$(jq -cn --arg b "$3" --arg m "$C1" --arg up "2026-02-$(printf %02d "$1")T00:00:00Z" --argjson u "$(user "$2")" '{
+    number: 1, title: "Round amounts to cents", body: $b, user: $u, state: "closed", draft: false,
+    created_at: "2026-01-01T09:00:00Z", updated_at: $up, merged_at: "2026-01-03T00:00:00Z",
+    merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
+}
+day=1
+for i in "${!PASTES[@]}"; do
+  for who in mra-bot dave; do
+    pr1_by "$day" "$who" "${PASTES[$i]}"; day=$((day + 1))
+    want=mra; [[ "$who" == dave ]] && want=${FROM_DAVE[$i]}
+    s=$(MRA_REVIEW_WHY_MAX_QUOTES=10 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+    lacks "paste $i by @$who: the machine text is not quoted" "$MACHINE" "$s"
+    lacks "paste $i by @$who: the person's text in it is not quoted either" "$REASON" "$s"
+    contains "paste $i by @$who: a person's comment is still quoted" "Do not change the rounding without sign-off from finance." "$s"
+    if [[ "$want" == mixed ]]; then
+      contains "paste $i by @$who: the text is named, with its link" \
+        "- 1 text by @dave contains machine-written text and is not quoted: https://github.com/acme/widget/pull/1" "$s"
+    else
+      contains "paste $i by @$who: the text is counted as $want's" "written by " "$s"
+      lacks "paste $i by @$who: it is not called a person's paste" "by @$who contains machine-written text" "$s"
+    fi
+  done
+done
+paste=$(review_why_section "$PROJECT" "$P" range origin/pastebase...origin/pastemod)
+lacks "a commit message carrying machine text is not shown" "$MACHINE" "$paste"
+lacks "nor its subject" "Retain bounded retries" "$paste"
+lacks "nor the subject of one carrying mra's summary" "Keep the summary" "$paste"
+contains "a commit carrying a finding is of unknown author" "### commit ${PF:0:7}, no PR, its author is not known; its subject is not shown" "$paste"
+contains "a person's commit carrying mra's summary says so" "### commit ${PS:0:7}, no PR, its message contains machine-written text; its subject is not shown" "$paste"
+contains "a commit whose subject is a blockquote does not show it" "### commit ${PQ:0:7}, no PR, its subject is quoted from someone else and is not shown" "$paste"
+contains "a commit that is a listed finding is of unknown author" "### commit ${PL:0:7}, no PR, its author is not known; its subject is not shown" "$paste"
+
+# A heading after a blockquote ends it: the person's reason under it is quoted.
+pr1_by 25 dave $'> The earlier author preferred retries.\n## Decision\nWe keep retries bounded because repeated writes corrupt balances.'
+s=$(MRA_REVIEW_WHY_MAX_QUOTES=10 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+contains "a reason after a blockquote is quoted" "We keep retries bounded because repeated writes corrupt balances." "$s"
+lacks "the blockquote is not" "preferred retries" "$s"
 
 if [[ -n "${MRA_TEST_SHOW_SECTION:-}" ]]; then
   printf '%s\n' "$section"; printf '%s\n' "$notes"; printf '%s\n' "$small"; printf "%s\n" "$odd_header" "$bad" "$sp"

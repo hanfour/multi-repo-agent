@@ -16,16 +16,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whatever diff settings are configured (`diff.interHunkContext` no longer
   merges two additions into one hunk that names the lines between them).
   The prompt gains a section "Why the lines this PR changes are the way they
-  are": per range, the commits that wrote the lines, the pull requests behind
-  them with their relation, and up to `MRA_REVIEW_WHY_MAX_QUOTES` (3) quotes
-  per PR with permalinks. Only text written by a person is quoted; text by
+  are", grouped by pull request: each PR once, with its title and permalink,
+  the commits it holds that wrote the lines (with their relation) and every
+  file and line they cover in one list (`path: 132, 138, 142-143`, lines
+  found only by the whitespace-ignoring blame marked `ignoring whitespace`),
+  and up to `MRA_REVIEW_WHY_MAX_QUOTES` (3) quotes with permalinks. A commit
+  with no PR, or whose PRs could not be looked up, is its own group the same
+  way; failed lookups and ranges with nothing to group (a generated file, a
+  shallow clone's history) are listed by path after the groups. Only text written by a person is quoted; text by
   mra, bots or unknown authors is counted as unverified, and sources that are
   not complete are named. The reviewer is told to use it to judge whether the
   change undoes a deliberate earlier decision, and not to report a finding
   only because history exists. A failed lookup is named in the section and
   never fails the review. The section is cut at `MRA_REVIEW_WHY_MAX_BYTES`
-  (6000) and says so; past `MRA_REVIEW_WHY_MAX_RANGES` (20) ranges the rest are
-  listed as not looked up. Each commit's PR lookup and each PR's evidence is
+  (12000) and says so. Ranges are looked up in rounds, each changed file's
+  first range in diff order, then each file's second, so a cap reached early
+  still leaves every file some history. `MRA_REVIEW_WHY_MAX_RANGES` (20)
+  counts the ranges that needed history of their own (a failed lookup, or an
+  answer naming a commit no earlier range named); once it is reached, a range
+  whose blame names only commits already read is still looked up, from the
+  review's cache, and the rest are listed as not looked up. Each commit's PR lookup and each PR's evidence is
   read once per review, and the lookups stop at `MRA_REVIEW_WHY_MAX_REQUESTS`
   (100) GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS` (90). Both are hard
   caps enforced on each request: none is sent past the request limit, and one
@@ -36,13 +46,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as the caller exported them, empty or not). A reader that stops early stops
   the request and its processes too, with status 141, including a process
   the request was starting at that moment. The range the budget ran out in is
-  listed as "stopped part-way", not answered, and the ranges left as "not looked up: budget";
+  listed as "stopped part-way", not answered, and the ranges left as "not looked up: budget" (also those past `MRA_REVIEW_WHY_MAX_RANGES`, once the budget is used up);
   these lists sit after the history, outside `MRA_REVIEW_WHY_MAX_BYTES`, and
   name at most 10 ranges, then "and N more". Temporary files are removed when
   the review is interrupted too. Text from git and GitHub sits in a fenced data
   block no quote can close, with control characters such as NUL replaced by
   U+FFFD, and a commit found both by plain and whitespace-ignoring blame names
-  both sets of lines. Single-pass, debate and personas all
+  both sets of lines (`1; 2 ignoring whitespace`). Single-pass, debate and personas all
   receive it. The integration review holds no GitHub credential, so it sets
   `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
   evidence store only, writes nothing for a PR it has no evidence of, and the
@@ -101,18 +111,104 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   never an answer, also when GitHub cannot be asked. A failed read is never an
   empty one. A snapshot is read again
   when it is open, not complete, or older than the PR's `updated_at`, and a read
-  that finds the same texts rewrites nothing. Texts carry an origin: `mra` for
-  mra's summary heading, artifact line and not-posted-inline heading, and for
-  a severity prefix (`**[HIGH]**` or `[HIGH]`, CRITICAL to LOW) from the
-  account mra posts as (`--as-account`, else `ghAccounts[<owner>]` in the
-  config, else the account gh is logged in as); `bot` for bot accounts;
-  `unknown` for a severity prefix from any other account, and for unmarked
-  text from mra's account, with no author, or from anyone when mra's account
-  could not be determined (the output then says so once); `human` otherwise.
+  that finds the same texts rewrites nothing. Texts carry an origin, decided
+  by content, not by account, because mra often posts under the same account
+  that opens the pull requests, and decided for the whole text: a PR body,
+  review, comment or commit message with a machine marker anywhere in it,
+  blockquoted, fenced or under any heading, is never quoted, not even the
+  paragraphs a person wrote around the pasted part (deciding per paragraph
+  was tried and quoted machine text as a person's through headings without
+  blank lines, nested headings, lazy blockquote lines and fenced pastes). A
+  hidden marker anywhere (`<!-- mra:<kind> -->`, `<!-- mra-prd -->`, a
+  gateway's `<!-- pmk-review-run: -->`, with any spacing after `<!--`) makes
+  the text `mra`. Markers are matched with zero-width characters removed and
+  `&nbsp;`/`&#160;` read as spaces. A visible
+  structural marker (mra's summary heading, not-posted-inline heading and
+  "Generated by" footer, the `mra dev` PR footer, and what a gateway posting
+  for mra writes: the `MRA artifact:` line, its approval body, its bug-report
+  issue headings, `## Automated repair` and draft-fix sentence; a heading in
+  any case or spacing, or a line that reads as one once rendered and copied,
+  without its `#`s, link or hidden comment, the footer's "Generated by
+  multi-repo-agent" included) makes it `mra` from mra's account, a
+  bot or no author, and `mixed` from a person on another account or in a
+  commit a person committed: such a
+  text is listed with its link ("1 text by @bob contains machine-written text
+  and is not quoted: <link>"). A marker a person could type (a severity
+  prefix `**[HIGH]**` or `[HIGH]`, CRITICAL to LOW, on any line, after
+  indentation, list and blockquote markers, as in mra's own finding list
+  `- **[HIGH]** \`src/a.js:12\` — ...`; the gateway's fixed phrase
+  `[HIGH] issue (blocking):` anywhere in a line, as in its list of findings
+  it could not post inline, ``- `src/a.js:12` [HIGH] issue (blocking): ...``,
+  with or without the backticks; `REVIEW_INCOMPLETE`) makes it `mra` from a
+  bot or the account mra posts as (`--as-account`, else `ghAccounts[<owner>]`
+  in the config, else the account gh is logged in as); a severity prefix from
+  any other account makes it `unknown`, and both make a commit whose GitHub
+  account is not known `unknown`. The orchestrator's `Cross-Project Impact`
+  heading is a fixed heading, matched as rendered and copied too, so it marks
+  a text from any account. Of a pull request, only the messages of the commits
+  that wrote the lines asked about are quoted; another commit it lists may
+  belong to pull requests never looked up. In a quoted text a blockquoted paragraph,
+  with the plain lines that continue it, is someone else's words and is not
+  shown; a heading, fence, list item or rule after it ends it, and a plain
+  line continues it only while a paragraph in it is open (not after a blank
+  `>` line, a fence closed inside the quote, or a Setext underline `> ===`
+  or `> ---` under a quoted line), as in CommonMark. Full-width letters and other hand edits that hide a marker are
+  not recognised (the spec lists these limits). `bot` is for bot
+  accounts and for commits a `...[bot]` name or bot noreply email authored or
+  committed; `unknown` for unmarked text with no author or from anyone when
+  mra's account could not be determined (the output then says so once);
+  `human` otherwise, including unmarked text from mra's account, which is
+  that account owner's own. mra marks what it posts that had no hidden
+  marker: an inline finding ends with `<!-- mra:finding -->`, a review
+  summary, the follow-up comment listing findings that could not go inline
+  and the fallback PR comment with `<!-- mra:review -->` (so one stays mra's
+  after an edit removes its visible heading), a `mra dev` PR
+  body with `<!-- mra:dev-pr -->`, every body `mra_pr_create` posts (the
+  launch orchestrator's template included) with `<!-- mra:pr -->`, and the
+  body `mra branch pr` builds from the commits, as gh's `--fill` would, with
+  `<!-- mra:pr-fill -->`; none of them is visible on GitHub.
   Logins are compared without regard to case, as GitHub treats them. A commit
   GitHub links to no account keeps its git display name as `authorName`; the
   name is not taken for a login, so the commit has no author and is
   `unknown`.
+  A commit message is `human` only when that is known. mra's agents commit
+  as mra-dev, author and committer (`GIT_AUTHOR_*` and `GIT_COMMITTER_*` set
+  to `mra-dev` and `mra-dev@users.noreply.github.com` by `mra_as_agent`): the
+  `mra dev` agent, the launch orchestrator (and so its sub-agents), `mra ask`,
+  every run through `claude_invoke`, the PKB builders, the test audit, the
+  review Action's claude and the PRD scaffold's own commits. The author is set
+  too because a person who rebases an agent's commit locally becomes its
+  committer while git keeps the author; on GitHub these commits now show
+  mra-dev as their author. A commit whose author or committer is mra-dev, or
+  whose committer is the gateway's `pmk-bot@users.noreply.github.com`, is
+  `mra` (from GitHub's commit payload for a PR's commits, from git for a
+  blamed commit), whichever PRs carry it. A commit by GitHub's web-flow committer (a squash or rebase merged
+  in the browser) carries text GitHub assembled, its squashed PR's commit
+  messages included: it is `mra` or `bot` when its PRs are and `unknown`
+  otherwise, never `human`, because the PR it was squashed from need not be
+  among those looked up; the PR's own body is quoted instead. A commit the person committed that belongs to any PR of mra's is
+  `unknown`, whatever other PRs it also belongs to, the conservative
+  treatment of agent commits from before mra-dev that a person's PR later
+  carried (a PR body that is `mixed` counts as mra's here);
+  it is `mra` when every PR is an `mra dev` PR with no mra-dev commits. A
+  `Co-Authored-By` trailer is not a marker. Snapshots are schema 4, which
+  keeps each commit's `authorEmail` and `committerEmail`; an earlier snapshot
+  is read again. Text a person copies from a rendered mra page into their own
+  PR body or comment, unquoted and with no visible marker left, is that
+  person's statement and is quoted as theirs; text mra posts is never quoted.
+  So is a commit the person makes that keeps an agent's message (their own
+  interactive squash or fixup) and a comment an agent posts under their
+  account in a session they drive (`mra ask --interactive`, `mra launch`).
+  `mra plan --dual` now runs codex as mra's agent too: it runs with its own
+  sandbox off inside mra's and could commit in the temporary directory.
+  A commit message, a blamed commit's with no PR included, goes by the same
+  whole-text rule. A blamed commit's git author name is `authorName` in
+  `mra why --json` and is never compared with mra's account. A commit message
+  is printed by its quotable paragraphs only, and its subject only when its
+  first paragraph is one.
+  `mra why`'s text output quotes only `human` texts, by paragraph, lists
+  `mixed` ones with their links, counts the rest as unverified, and prints no message or subject of a commit that is not
+  `human`, as the review's history section does.
   Output quotes
   sources verbatim with permalinks the program builds (path segments
   percent-encoded): the PR body by paragraph, review comments on the files the
@@ -121,9 +217,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   read from: the stored file is read once and the quotes and the hash come
   from that copy, or from the bytes written. A snapshot that could not be
   saved has no hash and `snapshotStatus: unavailable` with the reason. Origins are labelled for the account of the current run, also
-  when an unverifiable snapshot answers.
-  sources verbatim with permalinks the program builds: the PR body by paragraph,
-  review comments on the files the lines lived in, everything else whole.
+  when an unverifiable snapshot answers. A text that gives no reason is not
+  quoted: a paragraph made only of Markdown headings (such as `## Why`),
+  rules or bare list markers, and any text with fewer than 6 letters or
+  digits besides those (`LGTM`). A kept paragraph keeps its index in the body.
 - **`scripts/rules-selection-replay.sh` replays which review rules a set of
   changes picks, before and after a change to the selection code, with no
   model.** Each input row names a repository and a base and head commit (or a

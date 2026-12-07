@@ -235,6 +235,22 @@ found=$(jq -r "$MRA_REVIEW_FALLBACK_SELECT" <<<"$comments" | tr '\n' ' ')
 [[ "$found" == "8 " ]] && ok "fallback: found by its heading, not by a quoted phrase" \
   || fail "fallback: selected [$found]"
 
+# --- 8b. every body mra posts ends in a hidden marker -------------------------
+# `mra why` never quotes text that carries one as a person's reason.
+ends_marked() { [[ "$2" == *$'\n<!-- mra:review -->' ]] && ok "marker: $1 ends with the hidden marker" || fail "marker: $1 body: $2"; }
+GH_BATCH=ok run_post
+ends_marked "batch review" "$(body_of batch | jq -r .body)"
+GH_BATCH=fail GH_INDIV=fail GH_SUMMARY=ok GH_FALLBACK=ok run_post
+ends_marked "summary review" "$(body_of summary | jq -r .body)"
+ends_marked "follow-up comment" "$(cat "$BODIES/followup" 2>/dev/null)"
+GH_BATCH=fail GH_SUMMARY=fail GH_FALLBACK=ok run_post
+fb=$(cat "$BODIES/fallback" 2>/dev/null)
+ends_marked "fallback comment" "$fb"
+[[ "$fb" == "## MRA Code Review Summary"* ]] && ok "marker: the fallback still starts with its heading" || fail "marker: fallback head: ${fb:0:60}"
+[[ "$(grep -o '<!-- mra:review -->' <<<"$fb" | wc -l | tr -d ' ')" == 1 ]] && ok "marker: the fallback carries it once" || fail "marker: fallback marker count"
+GH_BATCH=fail GH_SUMMARY=fail GH_FALLBACK=ok GH_EXISTING=8 run_post
+ends_marked "updated fallback comment" "$(cat "$BODIES/fallback" 2>/dev/null)"
+
 # --- 9. refusing before any POST is also "nothing posted" ---------------------
 : > "$CALLS"; rc=0
 MRA_REVIEW_EXPECTED_HEAD_SHA=0000000000000000000000000000000000000000 \

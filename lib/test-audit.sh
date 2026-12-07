@@ -2,6 +2,11 @@
 # mra test-audit: audits project tests against Kent Beck 11 principles
 # via the test-architect persona.
 
+# Its agents are denied Write and Edit, but settings can allow Bash, and so a
+# commit: they run as mra's agent (lib/agent-identity.sh).
+# shellcheck source=lib/agent-identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-identity.sh"
+
 # find_test_files <dir>: list test files (macOS/Linux compatible)
 find_test_files() {
   local dir="$1"
@@ -105,7 +110,7 @@ run_test_audit() {
       prompt=$(build_audit_prompt "$f" "${body}${trunc_note}" "$lang_directive")
       local _ad_arr=()
       expand_add_dir_string _ad_arr "$claude_add_dirs"
-      claude -p "$prompt" \
+      mra_as_agent claude -p "$prompt" \
         "${_ad_arr[@]}" \
         --model "$model" \
         --max-turns 3 \

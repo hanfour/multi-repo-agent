@@ -50,7 +50,7 @@ line=""
 IFS= read -r -t 2 line 2>/dev/null || true
 stdin_state=closed
 [[ "$line" == "PARENT-STDIN-MARKER" ]] && stdin_state=inherited
-echo "codex: $* | gh=${GH_TOKEN-unset} github=${GITHUB_TOKEN-unset} home=$HOME stdin=$stdin_state" >> "$REC"
+echo "codex: $* | gh=${GH_TOKEN-unset} github=${GITHUB_TOKEN-unset} home=$HOME stdin=$stdin_state ga=${GIT_AUTHOR_EMAIL-unset} gc=${GIT_COMMITTER_EMAIL-unset}" >> "$REC"
 echo "<codex-out>"
 STUB
 chmod +x "$TMP/bin/claude" "$TMP/bin/codex"
@@ -83,6 +83,17 @@ esac
 # other.
 rec=$(run_with_creds codex)
 
+# codex runs with its own sandbox off inside mra's, which allows writes and git
+# in the temporary directory, so it can commit: it commits as mra's agent
+# (lib/agent-identity.sh), whichever of the two runs below reaches it.
+agent_identity_ok() {
+  case "$1" in
+    *"ga=mra-dev@users.noreply.github.com gc=mra-dev@users.noreply.github.com"*) ok "codex in the plan path commits as mra's agent" ;;
+    *) fail "codex in the plan path commits as the person: $1" ;;
+  esac
+}
+[[ -n "$rec" ]] && agent_identity_ok "$rec"
+
 if ! command -v sandbox-exec >/dev/null 2>&1; then
   [[ -z "$rec" ]] && ok "codex is refused where no sandbox can be applied" \
                   || fail "codex ran unsandboxed with the operator's credentials: $rec"
@@ -92,7 +103,7 @@ if ! command -v sandbox-exec >/dev/null 2>&1; then
         call_model codex "PROMPT" sonnet "$TMP/proj" "" 4 2>&1 || true)
   esc=$(cat "$REC")
   case "$esc" in
-    *"gh=unset"*) ok "the explicit escape hatch still strips the tokens" ;;
+    *"gh=unset"*) ok "the explicit escape hatch still strips the tokens"; agent_identity_ok "$esc" ;;
     "") fail "the escape hatch did not run codex at all: $out" ;;
     *) fail "the escape hatch leaked GitHub credentials: $esc" ;;
   esac

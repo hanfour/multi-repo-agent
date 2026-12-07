@@ -117,8 +117,10 @@ _launch_interactive() {
     claude_args+=(--append-system-prompt "$combined_prompt")
   fi
 
-  # (c) Launch via MRA_CLAUDE_BIN when set (enables test shims), fall back to claude
-  "${MRA_CLAUDE_BIN:-claude}" "${claude_args[@]}"
+  # (c) Launch via MRA_CLAUDE_BIN when set (enables test shims), fall back to claude.
+  # The session and the sub-agents it starts commit as mra-dev, author and committer
+  # (lib/agent-identity.sh).
+  mra_as_agent "${MRA_CLAUDE_BIN:-claude}" "${claude_args[@]}"
 }
 
 launch_claude() {

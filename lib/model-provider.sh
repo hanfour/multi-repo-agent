@@ -2,6 +2,10 @@
 # Model provider abstraction for mra: dispatch one prompt to claude or codex.
 # Depends on: expand_add_dir_string (lib/args.sh), log_error (lib/colors.sh).
 # Binary names are env-overridable (MRA_CLAUDE_BIN / MRA_CODEX_BIN) for tests.
+# codex runs with its own sandbox off inside mra's, which allows git in the
+# temporary directory, so it can commit: it runs as mra's agent.
+# shellcheck source=lib/agent-identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-identity.sh"
 
 # Run one prompt against a provider, printing the model's response to stdout.
 # Args: provider prompt model project_dir add_dirs max_turns
@@ -63,7 +67,7 @@ call_model() {
       (
         cd "$project_dir" || return 1
         MRA_REVIEW_SANDBOX_WRITABLE_ROOTS="${TMPDIR:-/tmp}" \
-        MRA_REVIEW_AUTH_PROVIDER=codex _review_without_github_credentials \
+        MRA_REVIEW_AUTH_PROVIDER=codex mra_as_agent _review_without_github_credentials \
           "${_cmd[@]}" exec "${_sandbox_args[@]}" "${_provider_overrides[@]}" "$prompt" </dev/null
       )
       ;;

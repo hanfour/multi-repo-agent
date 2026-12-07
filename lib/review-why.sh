@@ -13,7 +13,7 @@
 
 # shellcheck shell=bash
 
-_REVIEW_WHY_MAX_BYTES_DEFAULT=6000
+_REVIEW_WHY_MAX_BYTES_DEFAULT=12000
 _REVIEW_WHY_MAX_RANGES_DEFAULT=20
 _REVIEW_WHY_MAX_QUOTES_DEFAULT=3
 _REVIEW_WHY_MAX_REQUESTS_DEFAULT=100
@@ -82,6 +82,19 @@ def git_unquote:
   else . end;
 '
 
+# _review_why_order: the ranges of _review_why_ranges, numbered in diff order
+# (.i) and put in the order they are looked up: each file's first range in
+# diff order, then each file's second, and so on, so a cap reached early still
+# leaves every changed file some history. A line that is already a status
+# stays where it is in its round.
+_review_why_order() {
+  jq -sc 'to_entries | map(.value + {i: .key})
+    | reduce .[] as $r ({seen: {}, out: []};
+        ($r.path // "\u0000\($r.i)") as $k | (.seen[$k] // 0) as $n
+        | .seen[$k] = $n + 1 | .out += [$r + {round: $n}])
+    | .out | sort_by([.round, .i])[] | del(.round)'
+}
+
 # _review_why_lookups <project> <project-dir> <base-sha> <ranges-file> <max>
 # <max-requests> <max-seconds>: one JSON object per range: {path, start, end,
 # status: "answered", answer} with mra why's JSON answer, {status: "failed",
@@ -90,42 +103,68 @@ def git_unquote:
 # (lib/why-github.sh refuses or stops the request that would pass it), so the
 # range it ran out in is {status: "budget", partial: true}, never an answer
 # built from reads that were refused; the ranges after it are not looked up.
+#
+# <max> counts the ranges that needed history no earlier range read: a failed
+# lookup, or an answer naming a commit no earlier answer named. Requests and
+# seconds already bound what GitHub is asked; this bounds how many separate
+# pieces of history the section holds. Once <max> is reached a range is still
+# looked up when blame names only commits already read, since its answer then
+# comes from this review's cache and adds its line numbers to history already
+# shown.
 _review_why_lookups() {
   local project="$1" dir="$2" base="$3" ranges="$4" max="$5" max_requests="$6" max_seconds="$7"
-  local r path start end n=0 err out stop deadline
+  local r path start end n=0 err out stop deadline res seen='[]' new
   deadline=$(( $(date +%s) + max_seconds ))
   err=$(_why_mktemp) && out=$(_why_mktemp) && stop=$(_why_mktemp) || return 1
   while IFS= read -r r; do
     if jq -e 'has("status")' <<<"$r" >/dev/null; then
       printf '%s\n' "$r"; continue
     fi
-    n=$((n + 1))
-    if (( n > max )); then
-      jq -c '. + {status: "skipped"}' <<<"$r"; continue
-    fi
+    path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
     [[ -s "$stop" ]] || (( $(date +%s) < deadline )) || echo seconds > "$stop"
     if [[ -s "$stop" ]]; then
       _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" false; continue
     fi
-    path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
+    if (( n >= max )) && ! _review_why_read_already "$dir" "$base" "$path" "$start" "$end" "$seen"; then
+      jq -c '. + {status: "skipped"}' <<<"$r"; continue
+    fi
     MRA_WHY_MAX_REQUESTS="$max_requests" MRA_WHY_DEADLINE="$deadline" MRA_WHY_BUDGET_STOP="$stop" \
       why_lookup "$project" "$dir" "$path" "$start" "$end" "$base" "" true > "$out" 2> "$err" \
       && jq -e 'type == "object"' "$out" >/dev/null 2>&1 || : > "$out"
     if [[ -s "$stop" ]]; then
-      _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" true
+      _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" true; continue
     elif [[ -s "$out" ]]; then
-      jq -c --argjson r "$r" '
+      res=$(jq -c --argjson r "$r" '
         if .path == $r.path and .range.start == $r.start and .range.end == $r.end
         then $r + {status: "answered", answer: .}
         else $r + {status: "failed",
                    error: "the answer is about \(.path) lines \(.range.start)-\(.range.end), not the lines asked; it is not shown"}
-        end' "$out"
+        end' "$out")
     else
-      jq -cn --argjson r "$r" --arg e "$(sed $'s/\x1b\\[[0-9;]*m//g' "$err" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)" \
-        '$r + {status: "failed", error: (if $e == "" then "mra why gave no answer" else $e end)}'
+      res=$(jq -cn --argjson r "$r" --arg e "$(sed $'s/\x1b\\[[0-9;]*m//g' "$err" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)" \
+        '$r + {status: "failed", error: (if $e == "" then "mra why gave no answer" else $e end)}')
     fi
+    printf '%s\n' "$res"
+    new=$(jq -c --argjson s "$seen" 'if .status == "answered" then [.answer.candidates[].commit] - $s else null end' <<<"$res")
+    [[ "$new" == "[]" ]] || n=$((n + 1))
+    [[ "$new" == null ]] || seen=$(jq -c --argjson s "$seen" '$s + .' <<<"$new")
   done < "$ranges"
   rm -f "$err" "$out" "$stop"
+}
+
+# _review_why_read_already <project-dir> <base> <path> <start> <end> <seen>:
+# succeeds when blame at <base> names at least one commit for the lines and
+# every one is in the JSON array <seen>. Blame is local; nothing is asked of
+# GitHub.
+_review_why_read_already() {
+  local f
+  f=$(_why_mktemp) || return 1
+  _why_blame "$1" "$2" "$3" "$4" "$5" > "$f" 2>/dev/null \
+    && _why_blame "$1" "$2" "$3" "$4" "$5" -w > "$f.w" 2>/dev/null \
+    && _why_candidates "$f" "$f.w" | jq -e --argjson s "$6" '[.[].commit] as $c | ($c | length) > 0 and ($c - $s) == []' >/dev/null
+  local rc=$?
+  rm -f "$f" "$f.w"
+  return $rc
 }
 
 # _review_why_over <range> <stop-file> <max-requests> <max-seconds> <partial>:
@@ -141,16 +180,12 @@ _review_why_over() {
 _REVIEW_WHY_RENDER_JQ='
 def short: .[0:7];
 def subject: (split("\n") | .[0]);
-def ranges: map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
+def ordered_unique(f): reduce .[] as $x ([]; if any(.[]; (. | f) == ($x | f)) then . else . + [$x] end);
+def runs:
+  unique
+  | reduce .[] as $l ([]; if length > 0 and .[-1].end + 1 == $l then .[-1].end = $l else . + [{start: $l, end: $l}] end)
+  | map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
 def line_numbers: [.[]? | range(.start; .end + 1)];
-def to_ranges:
-  reduce .[] as $l ([]; if length > 0 and .[-1].end + 1 == $l then .[-1].end = $l else . + [{start: $l, end: $l}] end);
-def lines_of($c):
-  ($c.lines.normal // []) as $n
-  | (($c.lines.ignoreWhitespace | line_numbers) - ($n | line_numbers) | unique | to_ranges) as $w
-  | [(if ($n | length) > 0 then "lines \($n | ranges)" else empty end),
-     (if ($w | length) > 0 then "lines \($w | ranges), ignoring whitespace" else empty end)]
-  | join("; ");
 def clip: if length > $qchars then .[0:$qchars] + " [quote truncated]" else . end;
 def where:
   if .kind == "pr-body" then "in the PR body"
@@ -166,54 +201,105 @@ def gaps:
    + [.mentions[] | select(.fetch.status != "complete") | "issue \(.repo)#\(.number) \(.fetch | status_text)"]);
 def evidence_lines:
   if .title == null and .sources.pr.status != "complete" then
-    "  - evidence not available: \(.snapshotStatus.error // "the PR could not be read") (\(.sources.pr.error // "no answer"))"
+    "- evidence not available: \(.snapshotStatus.error // "the PR could not be read") (\(.sources.pr.error // "no answer"))"
   else
-    (gaps | if length > 0 then "  - sources not complete: \(join("; "))" else empty end),
-    (if .freshness then "  - captured \(.capturedAt // "earlier"), not re-checked: \(.freshness.error)" else empty end),
+    (gaps | if length > 0 then "- sources not complete: \(join("; "))" else empty end),
+    (if .freshness then "- captured \(.capturedAt // "earlier"), not re-checked: \(.freshness.error)" else empty end),
     ([.quotes[] | select(.origin == "human")] as $h
-     | ($h[0:$maxq][] | "  - \(who) wrote \(where): \"\(.text | clip)\" \(.url)"),
-       (if ($h | length) > $maxq then "  - \(($h | length) - $maxq) more text(s) by people not shown" else empty end)),
-    ([.quotes[] | select(.origin != "human")] as $u
+     | ($h[0:$maxq][] | "- \(who) wrote \(where): \"\(.text | clip)\" \(.url)"),
+       (if ($h | length) > $maxq then "- \(($h | length) - $maxq) more text(s) by people not shown" else empty end)),
+    ([.quotes[] | select(.origin == "mixed")] | unique_by(.sourceId) | group_by(.author // .authorName // "")[]
+     | length as $n
+     | "- \($n) text\(if $n == 1 then "" else "s" end) by \(.[0] | who) "
+       + (if $n == 1 then "contains machine-written text and is not quoted: " else "contain machine-written text and are not quoted: " end)
+       + ((.[0:$maxq] | map(.url) | join(" ")) + (if $n > $maxq then " and \($n - $maxq) more" else "" end))),
+    ([.quotes[] | select(.origin != "human" and .origin != "mixed")] as $u
      | if ($u | length) > 0 then
-         "  - unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
+         "- unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
        else empty end)
   end;
-def answered:
-  .answer as $a
-  | "### \(.path) lines \(.start)-\(.end)",
-    (if $a.classification then
-       "- \($a.path) is \($a.classification.kind) (\($a.classification.reason)); its lines are not attributed to a change."
-     else empty end),
-    (if ($a.history.truncatedAt | length) > 0 then
-       "- shallow clone: lines written at or before \($a.history.truncatedAt | map(short) | join(", ")) cannot be attributed."
-     else empty end),
-    ($a.candidates[] | . as $c
-     | if $c.prLookup.status != "complete" then
-         "- commit \($c.commit | short) (\(lines_of($c))): its PRs could not be looked up: \($c.prLookup.error // "no answer"). Commit subject: \"\($c.message | subject)\""
-       elif ($c.prs | length) == 0 then
-         "- commit \($c.commit | short) (\(lines_of($c))): no PR. Commit subject: \"\($c.message | subject)\""
-       else
-         "- commit \($c.commit | short) (\(lines_of($c))): "
-         + ([$c.prs[] | if .relation == "unknown" then "linked to PR #\(.number) (relation not known) \(.url)"
-                    else "\(.relation) by PR #\(.number) \(.url)" end] | join(", "))
-         + (if $c.prLookup.freshness then " (PR lookup from \($c.prLookup.freshness.fetchedAt), not re-checked: \($c.prLookup.freshness.error))" else "" end)
-       end),
-    ($a.evidence[] | "- PR #\(.number) \"\(.title // "(title not available)")\"", evidence_lines);
+
+# links: one entry per answered range, commit and PR (or per range and commit
+# when the commit has no PR or its PRs could not be looked up), keyed by what
+# it is grouped under, in diff order.
+def links:
+  .[] | select(.status == "answered") | .path as $p | .answer as $a
+  | $a.candidates[] | . as $c
+  | {path: $p, commit: $c.commit, c: $c,
+     normal: ($c.lines.normal | line_numbers), ws: ($c.lines.ignoreWhitespace | line_numbers)} as $l
+  | if $c.prLookup.status == "complete" and ($c.prs | length) > 0 then
+      $c.prs[] | . as $pr
+      | $l + {key: "pr \(.number)", pr: $pr, ev: ([$a.evidence[] | select(.number == $pr.number)][0])}
+    else $l + {key: "commit \($c.commit)"} end;
+def groups:
+  reduce links as $e ({order: [], by: {}};
+    if .by[$e.key] then .by[$e.key] += [$e] else .order += [$e.key] | .by[$e.key] = [$e] end)
+  | .by as $by | .order | map($by[.]);
+# The lines of one group in one file: those found by plain blame, then those
+# found only ignoring whitespace, labelled.
+def file_lines:
+  ordered_unique(.path)[].path as $path
+  | [.[] | select(.path == $path)] as $f
+  | ([$f[].normal[]] | unique) as $n | (([$f[].ws[]] | unique) - $n) as $w
+  | "\($path): " + ([(if ($n | length) > 0 then $n | runs else empty end),
+                     (if ($w | length) > 0 then "\($w | runs) ignoring whitespace" else empty end)] | join("; "));
+def relation:
+  if .relation == "unknown" then "linked to this PR (relation not known)" else "\(.relation) by this PR" end;
+def pr_group:
+  .[0].pr as $pr
+  | ((.[0].ev // {title: null, sources: {pr: {status: "missing"}}})
+     + {quotes: ([.[].ev.quotes[]?] | ordered_unique([.sourceId, .paragraph]))}) as $ev
+  | "### PR #\($pr.number) \"\($ev.title // "(title not available)")\" \($pr.url)",
+    (ordered_unique(.commit)[].commit as $sha | [.[] | select(.commit == $sha)] as $cs | $cs[0] as $f
+     | "- commit \($sha | short), \($f.pr | relation)"
+       + (if $f.c.prLookup.freshness then " (PR lookup from \($f.c.prLookup.freshness.fetchedAt), not re-checked: \($f.c.prLookup.freshness.error))" else "" end)
+       + ":",
+       ($cs | file_lines | "  - \(.)")),
+    ($ev | evidence_lines);
+def commit_group:
+  .[0].c as $c
+  | (if $c.origin == "human" then
+       (if ($c.quotable[0].paragraph // -1) == 0 then ". Commit subject: \"\($c.quotable[0].text | subject)\""
+        else ", its subject is quoted from someone else and is not shown" end)
+     elif $c.origin == "mra" then ", written by mra; its subject is not shown"
+     elif $c.origin == "bot" then ", written by a bot; its subject is not shown"
+     elif $c.origin == "mixed" then ", its message contains machine-written text; its subject is not shown"
+     else ", its author is not known; its subject is not shown" end) as $subject
+  | (if $c.prLookup.status != "complete" then
+       "### commit \($c.commit | short), its PRs could not be looked up: \($c.prLookup.error // "no answer")\($subject)"
+     else "### commit \($c.commit | short), no PR\($subject)" end),
+    (file_lines | "- \(.)");
+# What a range says apart from its commits, and ranges with no answer.
+def range_notes:
+  .[] | "\(.path) lines \(.start)-\(.end)" as $r
+  | if .status == "answered" then
+      .answer as $a
+      | (if $a.classification then
+           "- \($r): \($a.path) is \($a.classification.kind) (\($a.classification.reason)); its lines are not attributed to a change."
+         else empty end),
+        (if ($a.history.truncatedAt | length) > 0 then
+           "- \($r): shallow clone: lines written at or before \($a.history.truncatedAt | map(short) | join(", ")) cannot be attributed."
+         else empty end)
+    elif .status == "failed" then "- \($r): history lookup failed: \(.error)"
+    elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
+    else empty end;
 
 def listed:
   (.[0:$maxl] | map("\(.path) \(.start)-\(.end)" + (if .partial then " (stopped part-way)" else "" end)) | join(", "))
   + (if length > $maxl then ", and \(length - $maxl) more" else "" end);
+# The history grouped by PR, or by commit when a commit has no PR, each group
+# once with every file and line it covers; then the ranges with nothing to
+# group, by path.
 def body:
-  .[] | select(.status != "skipped" and .status != "budget") | "",
-    if .status == "answered" then answered
-    elif .status == "failed" then "### \(.path) lines \(.start)-\(.end)", "- history lookup failed: \(.error)"
-    elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
-    else empty end;
+  sort_by(.i)
+  | (groups[] | "", (if .[0].pr then pr_group else commit_group end)),
+    ([range_notes] | if length > 0 then "", "### Other changed ranges", .[] else empty end);
 def not_looked_up:
+  sort_by(.i) |
   ([.[] | select(.status == "budget")]
    | if length > 0 then "", "Ranges not looked up: budget (\(.[0].reason)): \(listed)" else empty end),
   ([.[] | select(.status == "skipped")]
-   | if length > 0 then "", "Not looked up (more than \($maxr) changed ranges): \(listed)" else empty end);
+   | if length > 0 then "", "Not looked up (more than \($maxr) ranges needed history of their own): \(listed)" else empty end);
 # Control characters other than tab and newline become U+FFFD: a NUL makes
 # line tools treat the text as binary or cut it, and the rest can drive a
 # terminal or hide text.
@@ -276,7 +362,7 @@ review_why_section() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   export TMPDIR="$tmp"
-  _review_why_ranges "$dir" "$mode" "$range_expr" > "$tmp/ranges.jsonl" 2>/dev/null || true
+  _review_why_ranges "$dir" "$mode" "$range_expr" 2>/dev/null | _review_why_order > "$tmp/ranges.jsonl" || true
   [[ -s "$tmp/ranges.jsonl" ]] || exit 0
   if base=$(review_diff_base "$dir" "$mode" "$range_expr") && [[ -n "$base" ]]; then
     mkdir -p "$tmp/cache"; : > "$tmp/requests"

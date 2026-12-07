@@ -10,6 +10,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$SCRIPT_DIR/lib/colors.sh"   # provides log_* helpers
+source "$SCRIPT_DIR/lib/agent-identity.sh"
 source "$SCRIPT_DIR/lib/launch.sh"
 
 errors=0
@@ -108,6 +109,18 @@ grep -q -- '--setting-sources' <<<"$shim_argv" || fail "shim: no --setting-sourc
 grep -q 'user,project' <<<"$shim_argv" || fail "shim: wrong setting-sources value"
 grep -q 'Multi-Repo Orchestrator' <<<"$shim_argv" || fail "shim: orchestrator prompt missing"
 grep -q '正體中文' <<<"$shim_argv" || fail "shim: lang directive missing"
+
+# The orchestrator and the sub-agents it starts commit as mra-dev, author and
+# committer, so `mra why` can tell their commit messages from the person's.
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+cat > "$SHIM_DIR/claude" <<'SHIMSCRIPT'
+#!/usr/bin/env bash
+printf '%s %s %s %s\n' "${GIT_AUTHOR_NAME-unset}" "${GIT_AUTHOR_EMAIL-unset}" "${GIT_COMMITTER_NAME-unset}" "${GIT_COMMITTER_EMAIL-unset}" > "$SHIM_OUT"
+SHIMSCRIPT
+launch_claude "$SHIM_WS" "$SHIM_WS/dep-graph.json" fe >/dev/null 2>&1
+[[ "$(cat "$SHIM_OUT_FILE")" == "mra-dev mra-dev@users.noreply.github.com mra-dev mra-dev@users.noreply.github.com" ]] \
+  || fail "shim: orchestrator identity is [$(cat "$SHIM_OUT_FILE")], not mra-dev"
+[[ -z "${GIT_AUTHOR_NAME-}${GIT_AUTHOR_EMAIL-}${GIT_COMMITTER_NAME-}${GIT_COMMITTER_EMAIL-}" ]] || fail "shim: identity leaked into the caller"
 
 rm -rf "$SHIM_DIR" "$SHIM_WS" "$SHIM_OUT_FILE"
 unset MRA_CLAUDE_BIN SHIM_OUT
