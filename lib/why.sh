@@ -153,18 +153,18 @@ _why_candidates() {
 }
 
 # _why_commit_facts <project-dir> <sha> <slug>: a blamed commit as git holds it.
-# Its message is mra's when mra's agent committer made it (lib/agent-identity.sh),
-# and otherwise the author's.
+# Its origin here is mra when a machine committer made it and otherwise
+# provisional: the assembled answer settles it from the commit's PRs.
 _why_commit_facts() {
   local dir="$1" sha="$2" slug="$3"
   jq -cn --arg a "$(git -C "$dir" log -1 --format=%an "$sha")" \
     --arg d "$(git -C "$dir" log -1 --format=%aI "$sha")" \
     --arg m "$(git -C "$dir" log -1 --format=%B "$sha")" \
     --arg ce "$(git -C "$dir" log -1 --format=%ce "$sha")" \
-    --arg agent "${MRA_AGENT_COMMITTER[1]}" \
+    --argjson machine "$(_why_machine_committers)" \
     --arg url "${slug:+https://github.com/$slug/commit/$sha}" \
     '{author: $a, date: $d, message: $m, committerEmail: $ce,
-      origin: (if ($ce | ascii_downcase) == ($agent | ascii_downcase) then "mra" else "human" end),
+      origin: (if any($machine[]; . == ($ce | ascii_downcase)) then "mra" else "human" end),
       url: (if $url == "" then null else $url end)}'
 }
 
@@ -240,22 +240,32 @@ _why_check_path() {
 }
 
 # Per PR: its relation to each candidate commit, the sources and their status,
-# and the texts quoted verbatim. Review comments are kept only on the files the
-# lines lived in; everything else is quoted whole (the PR body by paragraph).
-# A text is quoted only when it says something: lines that are only a Markdown
-# heading, a rule or a bare list marker do not count, and what is left needs
-# _WHY_MIN_QUOTE_CHARS letters or digits. A heading such as "## Why" names a
-# reason without giving it, and would take the place of the paragraph that does.
+# and the texts quoted verbatim, each paragraph with its own origin
+# (lib/why-evidence.sh). Review comments are kept only on the files the lines
+# lived in. A paragraph is quoted only when it says something: lines that are
+# only a Markdown heading (ATX or Setext), a rule or a bare list marker do not
+# count, and what is left needs _WHY_MIN_QUOTE_CHARS letters or digits. A
+# heading such as "## Why" names a reason without giving it, and would take the
+# place of the paragraph that does.
 #
-# A commit from before mra's agents committed as mra-dev carries no marker. It
-# is mra's when every PR it belongs to is an mra dev PR none of whose commits
-# names mra-dev (a dev PR that has mra-dev commits shows which commits the
-# person pushed). The PRs a blamed commit belongs to are those GitHub links it
-# to; when that lookup did not answer they are unknown and the label stands.
-# Any other commit belongs to the PRs here that list it.
+# A commit's origin is human only when it is known to be:
+# - a machine committer (mra-dev, the gateway's) makes it mra;
+# - GitHub's web-flow committer (a squash or rebase merged in the browser)
+#   wrote the PR's title and body into it, so it takes its PRs' origin, and is
+#   unknown when they are unknown or could not be read;
+# - a commit the person committed whose PRs are all machine-written (an mra
+#   dev PR, the launch orchestrator's, any with a hidden marker) is unknown:
+#   before mra's agents committed as mra-dev their commits carried the
+#   person's committer, so such a commit may be the agent's. It is mra when
+#   every PR it belongs to is an mra dev PR none of whose commits names
+#   mra-dev (a dev PR that has mra-dev commits shows which ones the agent made).
+# The PRs a blamed commit belongs to are those GitHub links it to; when that
+# lookup did not answer they are unknown. Any other commit belongs to the PRs
+# here that list it.
 _WHY_MIN_QUOTE_CHARS=6
 _WHY_ASSEMBLE_JQ='
 def agent_commit: (.committerEmail // "" | ascii_downcase) == ($agentEmail | ascii_downcase);
+def ev_of($n): [$EV[] | select(.number == $n)][0];
 def older_dev_prs:
   [$EV[] | select(((.pr.body // "") | test($devPr)) and (any(.commits[]; agent_commit) | not)) | .number];
 def prs_of($sha):
@@ -269,35 +279,60 @@ def relation($c):
   if any(.commits[]; .sha == $c) then "introduced"
   elif (.pr.mergeCommitSha // "") == $c then "integrated"
   else "unknown" end;
+def pr_origin($n): ev_of($n) | if . == null or .pr == null then "unknown" else .pr.origin end;
+def prs_origin($prs):
+  if $prs == null or ($prs | length) == 0 then "unknown"
+  else [$prs[] | pr_origin(.)]
+    | if any(.[]; . == "mra") then "mra" elif any(.[]; . == "bot") then "bot"
+      elif all(.[]; . == "human") then "human" else "unknown" end end;
+def machine_prs($prs):
+  $prs != null and ($prs | length) > 0 and all($prs[]; pr_origin(.) == "mra");
+def commit_origin:
+  (.sha // .commit) as $s | prs_of($s) as $prs
+  | if .origin == "mra" or .origin == "bot" then .origin
+    elif (.message // "") | test($hidden) then "mra"
+    elif (.committerEmail // "" | ascii_downcase) == $webFlow then prs_origin($prs)
+    elif machine_prs($prs) then (if older_dev_commit($s) then "mra" else "unknown" end)
+    else .origin end;
 def says_something:
-  [splits("\n") | select(test("^\\s*(#{1,6}(\\s.*)?|([-*_]\\s*){3,}|[-*+>]|[0-9]+[.)])?\\s*$") | not)]
+  split("\n") as $ls
+  | def underline: test("^ {0,3}(=+|-+)\\s*$");
+    [range($ls | length) as $i | $ls[$i]
+     | select(test("^\\s*(#{1,6}(\\s.*)?|([-*_]\\s*){3,}|[-*+>]|[0-9]+[.)])?\\s*$") | not)
+     | select(underline | not)
+     | select((($ls[$i + 1] // "") | underline) | not)]
   | join("\n") | [scan("[\\p{L}\\p{N}]")] | length >= $minChars;
+def paras($acct): why_paragraphs($acct; $marker; $finding; $own)[];
 def quotes($paths):
-  (.pr // null) as $pr
+  (.mraAccount // "") as $acct
+  | (.pr // null) as $pr
   | (if $pr then
-      [$pr.body | [splits("\n[ \t]*\n")] | to_entries[]
-       | (.value | sub("^\\s+"; "") | sub("\\s+$"; "")) as $t | select($t != "")
-       | {kind: "pr-body", sourceId: "pr-body", paragraph: .key, text: $t,
-          author: $pr.author, origin: $pr.origin, url: $pr.url, sha256: $pr.sha256}]
+      [$pr | paras($acct)
+       | {kind: "pr-body", sourceId: "pr-body", paragraph, text,
+          author: $pr.author, origin, url: $pr.url, sha256: $pr.sha256}]
      else [] end)
-  + [.commits[] | select(.message != "")
-     | {kind: "commit", sourceId: "commit-\(.sha)", commit: .sha, text: .message,
-        author, authorName, url, sha256,
-        origin: (if (.origin == "human" or .origin == "unknown") and older_dev_commit(.sha) then "mra" else .origin end)}]
-  + [.discussion[] | select(.body != "")
+  + [.commits[] | select(.message != "") | . as $c | .origin = commit_origin
+     | paras($acct)
+     | {kind: "commit", sourceId: "commit-\($c.sha)", commit: $c.sha, paragraph, text,
+        author: $c.author, authorName: $c.authorName, url: $c.url, sha256: $c.sha256, origin}]
+  + [.discussion[] | select(.body != "") | . as $d
      | select(.kind != "review-comment" or (.path as $p | any($paths[]; . == $p)))
-     | {kind, id, sourceId: "\(.kind)-\(.id)", text: .body, author, origin, url, sha256,
-        createdAt, updatedAt}
-       + (if .kind == "review" then {state} else {} end)
-       + (if .kind == "review-comment"
-          then {path, line, side, commitId, originalCommitId, diffHunk, inReplyToId} else {} end)]
-  + [.mentions[] | select(.fetch.status == "complete" and .fetch.body != "")
-     | {kind: "issue", sourceId: "issue-\(.repo)#\(.number)", repo, number, title: .fetch.title,
-        text: .fetch.body, author: .fetch.author, origin: .fetch.origin, url, sha256: .fetch.sha256}]
+     | paras($acct)
+     | {kind: $d.kind, id: $d.id, sourceId: "\($d.kind)-\($d.id)", paragraph, text,
+        author: $d.author, origin, url: $d.url, sha256: $d.sha256,
+        createdAt: $d.createdAt, updatedAt: $d.updatedAt}
+       + (if $d.kind == "review" then {state: $d.state} else {} end)
+       + (if $d.kind == "review-comment"
+          then ($d | {path, line, side, commitId, originalCommitId, diffHunk, inReplyToId}) else {} end)]
+  + [.mentions[] | select(.fetch.status == "complete" and .fetch.body != "") | . as $m
+     | .fetch | paras($acct)
+     | {kind: "issue", sourceId: "issue-\($m.repo)#\($m.number)", repo: $m.repo, number: $m.number,
+        title: $m.fetch.title, paragraph, text, author: $m.fetch.author, origin,
+        url: $m.url, sha256: $m.fetch.sha256}]
   | map(select(.text | says_something));
 
 ($EV | map({key: (.number | tostring), value: .}) | from_entries) as $byN
-| ($C | map(.prLookup = $LOOKUP[.commit])
+| ($C | map(.prLookup = $LOOKUP[.commit] | .origin = commit_origin)
       | map(. as $c | .prs = [($c.prLookup.numbers // [])[] | tostring | $byN[.] // null
             | select(. != null)
             | {number, relation: relation($c.commit), url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)")}]
@@ -399,11 +434,13 @@ why_lookup() {
     --arg sha "$sha" --arg path "$path" --argjson start "$start" --argjson end "$end" \
     --argjson minChars "$_WHY_MIN_QUOTE_CHARS" \
     --arg devPr "$_WHY_MRA_DEV_PR_RE" --arg agentEmail "${MRA_AGENT_COMMITTER[1]}" \
+    --arg hidden "$_WHY_MRA_HIDDEN_RE" --arg marker "$_WHY_MRA_MARKER_RE" --arg own "$_WHY_MRA_OWN_RE" \
+    --arg finding "$_WHY_MRA_FINDING_RE" --arg webFlow "$_WHY_WEB_FLOW_COMMITTER" \
     --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
     --argjson SHALLOW "$([[ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] && echo true || echo false)" \
     --slurpfile Nf "$tmp/normal.json" --slurpfile Wf "$tmp/ws.json" \
     --slurpfile Cf "$tmp/cands.json" --slurpfile Lf "$tmp/lookup.json" \
-    '. as $EV | $Nf[0] as $N | $Wf[0] as $W | $Cf[0] as $C | $Lf[0] as $LOOKUP | '"$_WHY_ASSEMBLE_JQ" "$tmp/evidence.jsonl") \
+    '. as $EV | $Nf[0] as $N | $Wf[0] as $W | $Cf[0] as $C | $Lf[0] as $LOOKUP | '"$_WHY_ORIGIN_JQ$_WHY_ASSEMBLE_JQ" "$tmp/evidence.jsonl") \
     || { rm -rf "$tmp"; log_error "could not assemble the answer for $path at ${sha:0:12} (jq failed; see its error above)" "why"; return 1; }
   rm -rf "$tmp"
   if [[ "$json" == true ]]; then

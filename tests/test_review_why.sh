@@ -357,7 +357,7 @@ contains "a path with a space and a quoted path are looked up, under their one c
   "### commit ${SP:0:7}, no PR. Commit subject: \"Add files with spaces and quotes\""$'\n'"- src/say \"hi\" now.js: 2"$'\n'"- src/with space.js: 2" "$sp"
 # A commit mra's agent made is named, but its subject is not shown as a reason.
 agent=$(review_why_section "$PROJECT" "$P" range origin/agentbase...origin/agentmod)
-contains "a commit by mra-dev with no PR is named as mra's" "### commit ${AG:0:7}, no PR, committed by mra-dev" "$agent"
+contains "a commit by mra-dev with no PR is named as mra's" "### commit ${AG:0:7}, no PR, written by mra" "$agent"
 lacks "a commit by mra-dev with no PR does not show its subject" "because the loop needs one" "$agent"
 odd_header=$(git() {
     if [[ " $* " == *" diff "* ]]; then

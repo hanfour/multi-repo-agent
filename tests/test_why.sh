@@ -365,7 +365,8 @@ contains "text: squash relation" "PR #3 (integrated lines 4-6)" "$text"
 contains "text: commit with no PR" "Commit ${C5:0:7} (lines 7): commit found, no PR." "$text"
 contains "text: partial source said not read" "review comments: partial" "$text"
 contains "text: both blames shown when they differ" "Blame ignoring whitespace" "$text"
-contains "text: mra text labelled" "@mra-bot (mra) wrote in a review (COMMENTED)" "$text"
+lacks "text: mra's review is not quoted" "Status: COMMENT" "$text"
+contains "text: texts not by people are counted instead" "PR #3: unverified text:" "$text"
 contains "text: unmarked text by mra's account is attributed to its login" \
   "the author @mra-bot (human) wrote in the PR body: 'Reformat only.'" "$text"
 contains "text: snapshot hash shown" "sha256 $(file_sha "$STORE/prs/1/evidence.json")" "$text"
@@ -576,7 +577,7 @@ ev3=$(jq -c '.evidence[] | select(.number == 3)' <<<"$out")
 check "an older-schema snapshot is not answered from" no "$(jq -r 'if .freshness.status == "unverified" then "yes" else "no" end' <<<"$ev3")"
 fx_unfail "$API/pulls/3"
 out=$(why_json src/main.js:4-6 --as-account mra-bot)
-check "an older-schema snapshot is captured again" 2 "$(jq -r .schema "$STORE/prs/3/evidence.json")"
+check "an older-schema snapshot is captured again" 3 "$(jq -r .schema "$STORE/prs/3/evidence.json")"
 
 # The account mra posts as cannot be determined: nothing unmarked is human.
 fx_fail user 'gh: Bad credentials (HTTP 401)'
@@ -601,9 +602,12 @@ fx_unfail user
 # REVIEW_INCOMPLETE, a template heading) is mra only from mra's account; a
 # severity prefix from another account is unknown, never human. Text from mra's
 # account with no marker is the account owner's own, so it is human.
+# origin_for prints the origins of the text's quotable paragraphs.
 origin_for() { # account author body
   ( source "$MRA_DIR/lib/agent-identity.sh"; source "$MRA_DIR/lib/why-github.sh"; source "$MRA_DIR/lib/why-evidence.sh"
-    jq -cn --arg a "$2" --arg b "$3" '{author: $a, body: $b}' | _why_relabel "$1" | jq -r .origin )
+    jq -cn --arg a "$2" --arg b "$3" '{author: $a, body: $b}' | _why_relabel "$1" \
+      | jq -r --arg marker "$_WHY_MRA_MARKER_RE" --arg finding "$_WHY_MRA_FINDING_RE" --arg own "$_WHY_MRA_OWN_RE" \
+          "$_WHY_ORIGIN_JQ"'[why_paragraphs(.mraAccount // ""; $marker; $finding; $own)[].origin] | unique | join(",")' )
 }
 for sev in CRITICAL HIGH MEDIUM LOW; do
   for body in "**[$sev]** x is wrong" "[$sev] x is wrong" "[$sev] issue (blocking): x is wrong"; do
@@ -676,7 +680,8 @@ check "a commit with no account keeps its display name" "Alice Author" "$(jq -r 
 check "a commit with no account is unknown, not human" unknown "$(jq -r .origin <<<"$q2")"
 check "a commit with no account is noted" 1 "$(jq '[.notes[] | select(test("no author"))] | length' <<<"$out")"
 text=$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)
-contains "text: a commit with no account shows its display name" "by Alice Author, no GitHub account (unknown)" "$text"
+lacks "text: a commit with no account is not quoted" "by Alice Author, no GitHub account" "$text"
+contains "text: a commit with no account is counted as unverified" "written by unknown" "$text"
 
 # --- blame ignores the user's ignore-revs file ---------------------------------
 # A configured blame.ignoreRevsFile would silently hand the reformat's lines to
@@ -743,7 +748,7 @@ contains "a failed assembly says so" "could not assemble" "$(cat "$TMP/stderr")"
 AGENT_EMAIL=mra-dev@users.noreply.github.com
 committed_by() { jq -c --arg n "$1" --arg e "$2" '.commit.committer = {name: $n, email: $e, date: "2026-01-01T10:00:00Z"}'; }
 commit_origin() { # PR sha output
-  jq -r --argjson n "$1" --arg s "$2" '[.evidence[] | select(.number == $n) | .quotes[] | select(.kind == "commit" and .commit == $s) | .origin] | join(",")' <<<"$3"
+  jq -r --argjson n "$1" --arg s "$2" '[.evidence[] | select(.number == $n) | .quotes[] | select(.kind == "commit" and .commit == $s) | .origin] | unique | join(",")' <<<"$3"
 }
 pr2() { # updated_at body commits-json
   fx "$API/pulls/2" "$(pr_json 2 "$2" "$1" "$MERGE_2" "$C2")"
@@ -774,11 +779,12 @@ out=$(why_json src/main.js:2 --as-account mra-bot)
 check "an mra dev PR from before the hidden marker counts too" mra "$(commit_origin 2 "$C2" "$out")"
 
 # Once an mra dev PR carries commits by mra-dev, a commit in it without that
-# committer is one the person pushed.
+# committer may be one the person pushed, or an agent's from an older run: it is
+# not known, so it is not quoted.
 pr2 2026-05-05T00:00:00Z "$DEV_BODY" "[$AGENT_C2,$(pr_commit "$OTHER" 'Keep tabs in the vendored file because the linter requires them' | committed_by "Alice Author" alice@example.invalid)]"
 out=$(why_json src/main.js:2 --as-account mra-bot)
 check "in a dev PR mra-dev committed to, mra-dev's commit is mra" mra "$(commit_origin 2 "$C2" "$out")"
-check "in a dev PR mra-dev committed to, the person's commit is human" human "$(commit_origin 2 "$OTHER" "$out")"
+check "in a dev PR mra-dev committed to, the person's commit is unknown" unknown "$(commit_origin 2 "$OTHER" "$out")"
 
 # A commit linked to an mra dev PR and to a person's PR, or to a PR that could
 # not be read, keeps the ordinary label.
@@ -808,7 +814,105 @@ out=$(why_json src/main.js:7 --as-account mra-bot)
 check "a blamed commit by the person, read locally, is human" human "$(jq -r '.candidates[0].origin' <<<"$out")"
 text=$("$MRA" why "$PROJECT" src/agent.js:1 --as-account mra-bot 2>/dev/null)
 lacks "text: a commit by mra-dev with no PR is not quoted" "because the loop needs one" "$text"
-contains "text: a commit by mra-dev with no PR says why it is not quoted" "committed by mra-dev" "$text"
+contains "text: a commit by mra-dev with no PR says why it is not quoted" "written by mra (committer $AGENT_EMAIL)" "$text"
+
+# --- origin is decided per paragraph ------------------------------------------
+# A person who pastes machine text keeps their own reasons; the pasted part,
+# blockquoted or under mra's heading, is never theirs. A hidden marker anywhere
+# makes the whole text mra's.
+fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 'x' 2026-06-01T00:00:00Z "$MERGE_2" "$C2")]"
+rm -f "$STORE/commit-prs/$C2.json"
+body_quotes() { jq -c '[.evidence[] | select(.number == 2) | .quotes[] | select(.kind == "pr-body") | {text, origin}]' <<<"$1"; }
+pr2_by() { # updated_at author body
+  fx "$API/pulls/2" "$(pr_json 2 "$3" "$1" "$MERGE_2" "$C2" "$2")"
+  fx "$(list_path "$API/pulls/2/commits")" "[$PERSON_C2]"
+}
+REASON='We reformat because the style guide changed in March.'
+PASTED_SUMMARY="$REASON"$'\n\n> ## MRA Code Review Summary\n>\n> **Status:** `COMMENT`\n> The indentation is inconsistent across files.'
+day=10
+for who in alice mra-bot; do
+  pr2_by "2026-06-${day}T00:00:00Z" "$who" "$PASTED_SUMMARY"; day=$((day + 1))
+  out=$(why_json src/main.js:2 --as-account mra-bot)
+  check "a pasted, blockquoted review summary leaves the reason of @$who quoted, and only it" \
+    "[{\"text\":\"$REASON\",\"origin\":\"human\"}]" "$(body_quotes "$out")"
+done
+pr2_by 2026-06-20T00:00:00Z alice "$REASON"$'\n> [HIGH] issue (blocking): Retries create duplicate writes.'
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a pasted, blockquoted finding is not quoted; the reason above it is" \
+  "[{\"text\":\"$REASON\",\"origin\":\"human\"}]" "$(body_quotes "$out")"
+SECTIONED="## Why"$'\n\n'"$REASON"$'\n\n## MRA Code Review Summary\n\nThe indentation is inconsistent across files.\n\n### Inline Comments\n\nThe second file still uses tabs.\n\n## Rollout\n\nWe ship it behind a flag next week.'
+pr2_by 2026-06-21T00:00:00Z mra-bot "$SECTIONED"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "mra's heading in the middle of a text marks its section, not the text" \
+  "[\"human:$REASON\",\"mra:The indentation is inconsistent across files.\",\"mra:The second file still uses tabs.\",\"human:We ship it behind a flag next week.\"]" \
+  "$(body_quotes "$out" | jq -c 'map("\(.origin):\(.text)")')"
+pr2_by 2026-06-22T00:00:00Z mra-bot "$REASON"$'\n\n<!-- mra:pr -->'
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a hidden marker anywhere makes the whole text mra's" '["mra"]' "$(body_quotes "$out" | jq -c 'map(.origin)')"
+day=25
+for underline in '---' '==='; do
+  pr2_by "2026-06-${day}T00:00:00Z" alice "Why this changed"$'\n'"$underline"$'\n\n'"$REASON"; day=$((day + 1))
+  out=$(why_json src/main.js:2 --as-account mra-bot)
+  check "a Setext heading ($underline) is not quoted as a reason" "[\"$REASON\"]" "$(body_quotes "$out" | jq -c 'map(.text)')"
+done
+# An old gateway summary carries no hidden marker; its footer closes it.
+check "an old gateway summary from mra's account is mra's whole" mra \
+  "$(origin_for mra-bot mra-bot $'The change looks safe and well tested.\n\nIt keeps the retry bound.\n\nMRA artifact: deadbeef')"
+check "a person's reasons before a pasted, quoted gateway summary stay theirs" human \
+  "$(origin_for mra-bot mra-bot "$REASON"$'\n\n> The change looks safe.\n>\n> MRA artifact: deadbeef')"
+
+# --- a commit's origin is human only when it is known ---------------------------
+# Committed by the gateway, or by GitHub's web-flow (a squash merged in the
+# browser, which writes the PR's title and body): the PR decides.
+PMK_EMAIL=pmk-bot@users.noreply.github.com
+pr2 2026-07-01T00:00:00Z 'Reformat only.' "[$(pr_commit "$C2" 'Reformat with four-space indent because the style guide changed' | committed_by pmk-bot "$PMK_EMAIL")]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a commit by the gateway's committer is mra" mra "$(commit_origin 2 "$C2" "$out")"
+WEB_C2=$(pr_commit "$C2" 'Reformat with four-space indent because the style guide changed (#2)' | committed_by GitHub noreply@github.com)
+pr2 2026-07-02T00:00:00Z $'Reformat\n\n<!-- mra:pr -->' "[$WEB_C2]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a web-flow commit of an mra PR is mra" mra "$(commit_origin 2 "$C2" "$out")"
+pr2 2026-07-03T00:00:00Z "$REASON" "[$WEB_C2]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a web-flow commit of a person's PR is human" human "$(commit_origin 2 "$C2" "$out")"
+pr2 2026-07-04T00:00:00Z $'Reformat\n\n<!-- mra:pr -->' "[$PERSON_C2]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a person's commit in an orchestrator PR is unknown, not human" unknown "$(commit_origin 2 "$C2" "$out")"
+
+# Blamed and read locally: a web-flow commit whose PR cannot be read is unknown.
+printf 'export const web = 1;\n' > "$SEED/src/web.js"
+printf 'export const pmk = 1;\n' > "$SEED/src/pmk.js"
+git -C "$SEED" add src/web.js
+CW=$(GIT_COMMITTER_NAME=GitHub GIT_COMMITTER_EMAIL=noreply@github.com commit "2026-01-11T10:00:00Z" -m "Add the web constant because the page needs one (#9)")
+git -C "$SEED" add src/pmk.js
+CP=$(GIT_COMMITTER_NAME=pmk-bot GIT_COMMITTER_EMAIL="$PMK_EMAIL" commit "2026-01-12T10:00:00Z" -m "Add the pmk constant because the bot needs one")
+git -C "$SEED" push -q origin main
+git -C "$PROJECT_DIR" fetch -q "$ORIGIN" main:refs/remotes/origin/main
+fx_fail "$(list_path "$API/commits/$CW/pulls")" 'gh: Server Error (HTTP 502)'
+out=$(why_json src/web.js:1 --as-account mra-bot)
+check "a web-flow commit whose PRs cannot be looked up is unknown" unknown "$(jq -r '.candidates[0].origin' <<<"$out")"
+text=$("$MRA" why "$PROJECT" src/web.js:1 --as-account mra-bot 2>/dev/null)
+lacks "text: a commit of unknown origin is not quoted" "because the page needs one" "$text"
+fx_unfail "$(list_path "$API/commits/$CW/pulls")"
+fx "$(list_path "$API/commits/$CP/pulls")" '[]'
+out=$(why_json src/pmk.js:1 --as-account mra-bot)
+check "a blamed commit by the gateway's committer is mra" mra "$(jq -r '.candidates[0].origin' <<<"$out")"
+
+# `mra why` prints no quote that is not a person's, and no message of a commit
+# that is not.
+pr2 2026-07-05T00:00:00Z $'Reformat\n\n<!-- mra:dev-pr -->' "[$AGENT_C2]"
+text=$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)
+lacks "text: an mra PR body is not quoted" "the author @alice (mra)" "$text"
+lacks "text: an mra commit message is not quoted" "because the style guide changed" "$text"
+lacks "text: the subject of an mra commit is not printed" "Reformat with four-space indent ->" "$text"
+
+# A snapshot from schema 2 has no committerEmail: it is a miss, not an answer.
+jq '.schema = 2 | del(.commits[].committerEmail)' "$STORE/prs/2/evidence.json" > "$TMP/old2.json" && cp "$TMP/old2.json" "$STORE/prs/2/evidence.json"
+fx_fail "$API/pulls/2" 'gh: Server Error (HTTP 502)'
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a schema 2 snapshot is not answered from" no \
+  "$(jq -r '[.evidence[] | select(.number == 2) | .freshness.status == "unverified"] | if any then "yes" else "no" end' <<<"$out")"
+fx_unfail "$API/pulls/2"
 
 # --- every jq on this machine runs the same programs --------------------------
 # Other jq versions (an older system jq, as on CI) parse less: run this whole

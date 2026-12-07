@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Text rendering of `mra why --json`: the same facts, one per line. Quotes are
-# printed whole and verbatim; a source that was not read, or read only in
-# part, says so next to the PR it belongs to.
+# Text rendering of `mra why --json`: the same facts, one per line. Only what
+# people wrote is quoted, whole and verbatim; texts by mra, bots or unknown
+# authors are counted, not printed, as the review's history section does. A
+# source that was not read, or read only in part, says so next to the PR it
+# belongs to.
 
 # shellcheck shell=bash
 
@@ -18,8 +20,10 @@ def who:
   else "no recorded author (\(.origin))" end;
 def q: "\u0027\(.)\u0027";
 def said:
-  if .origin == "mra" then "It was committed by mra-dev, mra\u0027s agent, so its message is not quoted."
-  else "The commit message by \(.author), \(.date), says: \(.message | q)" end;
+  if .origin == "human" then "The commit message by \(.author), \(.date), says: \(.message | q)"
+  elif .origin == "mra" then "It was written by mra (committer \(.committerEmail // "unknown")), so its message is not quoted."
+  else "Who wrote its message is not known (committer \(.committerEmail // "unknown")), so it is not quoted." end;
+def subject_of: if .origin == "human" then (.message | subject) else "(message not quoted: \(.origin))" end;
 def status_text:
   .status + (if .missing then " (\(.missing))" elif .error then " (\(.error))" else "" end);
 def quote_line:
@@ -63,7 +67,7 @@ def blame_lines($b):
            "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. \($c | said)\(if $c.url then " \($c.url)" else "" end)",
            ($c | diff_lines)
          else
-           "Commit \($c.commit | short) (\(linesof($c))): \($c.message | subject) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))
+           "Commit \($c.commit | short) (\(linesof($c))): \($c | subject_of) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))
            + (if $c.prLookup.freshness then
                 " (the PR lookup from \($c.prLookup.freshness.fetchedAt) could not be re-checked: \($c.prLookup.freshness.error))"
               else "" end)
@@ -79,7 +83,11 @@ def blame_lines($b):
         (if .snapshotSha256 then "  snapshot: \(.snapshot) (sha256 \(.snapshotSha256))"
          else "  snapshot: not saved (\(.snapshotStatus.error)); these quotes cannot be checked against a stored file" end),
         (if .freshness then "  this snapshot from \(.capturedAt) could not be re-checked: \(.freshness.error)" else empty end),
-        (.quotes[] | "PR #\($e.number) (\($rel)): \(quote_line)"))
+        (.quotes[] | select(.origin == "human") | "PR #\($e.number) (\($rel)): \(quote_line)"),
+        ([.quotes[] | select(.origin != "human")] as $u
+         | if ($u | length) > 0 then
+             "PR #\($e.number): unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
+           else empty end))
    end)
 '
 
