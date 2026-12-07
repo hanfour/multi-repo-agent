@@ -38,21 +38,26 @@ _WHY_MRA_OWN_MARKERS=(
   'REVIEW_INCOMPLETE'
   '(^|\n)## Cross-Project Impact'                 # pull request body of the launch orchestrator's template
 )
+# An `mra dev` pull request: its hidden marker, or, before that, its footer.
+_WHY_MRA_DEV_PR_RE='<!-- mra:dev-pr -->|review findings addressed by mra dev loop'
 _WHY_MRA_MARKER_RE=$(IFS='|'; printf '%s' "${_WHY_MRA_MARKERS[*]}")
 _WHY_MRA_OWN_RE=$(IFS='|'; printf '%s' "${_WHY_MRA_OWN_MARKERS[*]}")
 
-# Origin of one text, from its author and its body. Text from the account mra
-# posts as is mra's when it carries any marker above and otherwise the account
-# owner's own words, so `human`: that account is a person's as often as a
-# bot's. Unmarked text with that account undetermined, or with no author, is
-# `unknown`. Machine origins never support a reason on their own. GitHub
-# logins are case-insensitive, so both sides are compared in lower case.
+# Origin of one text, from its author and its body. A commit whose committer
+# is mra's agent committer (lib/agent-identity.sh) is mra's, whoever authored
+# it. Text from the account mra posts as is mra's when it carries any marker
+# above and otherwise the account owner's own words, so `human`: that account
+# is a person's as often as a bot's. Unmarked text with that account
+# undetermined, or with no author, is `unknown`. Machine origins never support
+# a reason on their own. GitHub logins and emails are case-insensitive, so both
+# sides are compared in lower case.
 _WHY_ORIGIN_JQ='
-def why_origin($acct; $marker; $finding; $own):
+def why_origin($acct; $marker; $finding; $own; $agent):
   (.body // .message // "") as $b | (.author // "" | ascii_downcase) as $l
   | ($acct | ascii_downcase) as $a
   | ($a != "" and $l == $a) as $mine
-  | if ($b | test($marker)) then "mra"
+  | if (.committerEmail // "" | ascii_downcase) == ($agent | ascii_downcase) then "mra"
+    elif ($b | test($marker)) then "mra"
     elif ($b | test($finding)) then (if $mine then "mra" else "unknown" end)
     elif (.authorType // "") == "Bot" or ($l | endswith("[bot]")) then "bot"
     elif $a == "" or $l == "" then "unknown"
@@ -92,6 +97,7 @@ def srcstat($r): {status: $r.status, capturedAt: $now, pagesRead: $r.pagesRead}
         sha, message: (.commit.message // ""), author: (.author.login // null),
         authorName: (.commit.author.name // null),
         authorType: (.author.type // null), authoredAt: .commit.author.date,
+        committerEmail: (.commit.committer.email // null),
         url: "\($base)/commit/\(.sha)"}],
   discussion: (
       [$IC[0].items[] | {kind: "issue-comment", id, author: .user.login, authorType: .user.type,
@@ -158,10 +164,10 @@ _why_add_hashes() {
 
 _why_relabel() {
   jq --arg acct "$1" --arg marker "$_WHY_MRA_MARKER_RE" --arg finding "$_WHY_MRA_FINDING_RE" --arg own "$_WHY_MRA_OWN_RE" \
-    "$_WHY_ORIGIN_JQ"'
+    --arg agent "${MRA_AGENT_COMMITTER[1]}" "$_WHY_ORIGIN_JQ"'
     .mraAccount = (if $acct == "" then null else $acct end)
     | walk(if type == "object" and has("author") and (has("body") or has("message"))
-           then .origin = why_origin($acct; $marker; $finding; $own) else . end)'
+           then .origin = why_origin($acct; $marker; $finding; $own; $agent) else . end)'
 }
 
 # Same evidence apart from when it was read.

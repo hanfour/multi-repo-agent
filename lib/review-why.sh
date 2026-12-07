@@ -253,9 +253,11 @@ def pr_group:
     ($ev | evidence_lines);
 def commit_group:
   .[0].c as $c
+  | (if $c.origin == "mra" then ", committed by mra-dev, mra\u0027s agent; its subject is not shown"
+     else ". Commit subject: \"\($c.message | subject)\"" end) as $subject
   | (if $c.prLookup.status != "complete" then
-       "### commit \($c.commit | short), its PRs could not be looked up: \($c.prLookup.error // "no answer"). Commit subject: \"\($c.message | subject)\""
-     else "### commit \($c.commit | short), no PR. Commit subject: \"\($c.message | subject)\"" end),
+       "### commit \($c.commit | short), its PRs could not be looked up: \($c.prLookup.error // "no answer")\($subject)"
+     else "### commit \($c.commit | short), no PR\($subject)" end),
     (file_lines | "- \(.)");
 # What a range says apart from its commits, and ranges with no answer.
 def range_notes:

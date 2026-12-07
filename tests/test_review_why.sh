@@ -124,6 +124,14 @@ printf '%s\n' x 2 x 4 x 6 x 8b 9b > "$SEED/src/spread/a.js"
 printf '%s\n' x 2 3 > "$SEED/src/spread/b.js"
 printf '%s\n' 1 x 3 > "$SEED/src/spread/c.js"
 git -C "$SEED" commit -qam "change a, b and c"
+branch agentbase
+printf 'a\nb\n' > "$SEED/src/agent.js"
+git -C "$SEED" add -A
+AG=$(GIT_COMMITTER_NAME=mra-dev GIT_COMMITTER_EMAIL=mra-dev@users.noreply.github.com commit 2026-01-18T10:00:00Z "Add agent because the loop needs one")
+git -C "$SEED" checkout -q -b agentmod
+printf 'a\nB\n' > "$SEED/src/agent.js"
+git -C "$SEED" commit -qam "change agent"
+git -C "$SEED" push -q origin agentbase agentmod
 git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod ws2mod spbase spmod injbase injmod tblbase tblmod \
   nulbase nulmod manybase manymod spreadbase spreadmod
 git clone -q "$ORIGIN" "$P"
@@ -194,6 +202,7 @@ fx "$(list_path "$API/commits/$WA/pulls")" '[]'
 fx "$(list_path "$API/commits/$WB/pulls")" '[]'
 fx "$(list_path "$API/commits/$SP/pulls")" '[]'
 for c in "$SA1" "$SA2" "$SB" "$SC"; do fx "$(list_path "$API/commits/$c/pulls")" '[]'; done
+fx "$(list_path "$API/commits/$AG/pulls")" '[]'
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -346,6 +355,10 @@ lacks "an answer about other lines is not shown" "src/other.js lines 1-3:" "${mi
 sp=$(review_why_section "$PROJECT" "$P" range origin/spbase...origin/spmod)
 contains "a path with a space and a quoted path are looked up, under their one commit" \
   "### commit ${SP:0:7}, no PR. Commit subject: \"Add files with spaces and quotes\""$'\n'"- src/say \"hi\" now.js: 2"$'\n'"- src/with space.js: 2" "$sp"
+# A commit mra's agent made is named, but its subject is not shown as a reason.
+agent=$(review_why_section "$PROJECT" "$P" range origin/agentbase...origin/agentmod)
+contains "a commit by mra-dev with no PR is named as mra's" "### commit ${AG:0:7}, no PR, committed by mra-dev" "$agent"
+lacks "a commit by mra-dev with no PR does not show its subject" "because the loop needs one" "$agent"
 odd_header=$(git() {
     if [[ " $* " == *" diff "* ]]; then
       printf 'diff --git "a/caf\\303\\251.js" "b/caf\\303\\251.js"\n--- "a/caf\\303\\251.js"\n+++ "b/caf\\303\\251.js"\n@@ -2 +2 @@\n-b\n+B\n'

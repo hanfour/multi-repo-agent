@@ -96,7 +96,13 @@ is recognised by its content, not its account: the review summary heading, a
 finding's severity prefix, a hidden `<!-- mra:<kind> -->` comment and the
 other markers listed in `lib/why-evidence.sh`. So when mra posts under the
 same account that opens the pull requests, that account's unmarked text, such
-as its PR bodies and replies, is quoted as the person's. Sources that are not
+as its PR bodies and replies, is quoted as the person's. A commit message is
+mra's when its committer is `mra-dev`: mra starts its agents that can commit
+(the `mra dev` agent, the launch orchestrator and its sub-agents) with that
+committer, and the author stays the person. Such a commit with no PR heads its
+group without its subject. A commit from before that is mra's when every PR it
+belongs to is an `mra dev` PR. A `Co-Authored-By` trailer does not make a
+commit mra's. Sources that are not
 complete are named. The reviewer
 is told to use it to judge whether the change undoes a deliberate earlier
 decision, and not to report a finding only because history exists.

@@ -135,6 +135,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   GitHub links to no account keeps its git display name as `authorName`; the
   name is not taken for a login, so the commit has no author and is
   `unknown`.
+  Commits mra's agents write under the person's name are told apart by their
+  committer: the `mra dev` agent, the launch orchestrator (and so the
+  sub-agents it starts) and the PRD scaffold's own commits run with
+  `GIT_COMMITTER_NAME=mra-dev` and
+  `GIT_COMMITTER_EMAIL=mra-dev@users.noreply.github.com`, the author staying
+  the person, and a commit with that committer is `mra` (from GitHub's commit
+  payload for a PR's commits, from git for a blamed commit with no PR, whose
+  message is then not quoted). A commit from before this is `mra` when every
+  PR it belongs to is an `mra dev` PR with no mra-dev commits; one linked to
+  any other PR, or whose PRs could not all be read, keeps its label. A
+  `Co-Authored-By` trailer is not a marker.
   Output quotes
   sources verbatim with permalinks the program builds (path segments
   percent-encoded): the PR body by paragraph, review comments on the files the

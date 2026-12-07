@@ -152,13 +152,20 @@ _why_candidates() {
         paths: ([$all[] | select(.commit == $c) | .origPath] | unique)})'
 }
 
+# _why_commit_facts <project-dir> <sha> <slug>: a blamed commit as git holds it.
+# Its message is mra's when mra's agent committer made it (lib/agent-identity.sh),
+# and otherwise the author's.
 _why_commit_facts() {
   local dir="$1" sha="$2" slug="$3"
   jq -cn --arg a "$(git -C "$dir" log -1 --format=%an "$sha")" \
     --arg d "$(git -C "$dir" log -1 --format=%aI "$sha")" \
     --arg m "$(git -C "$dir" log -1 --format=%B "$sha")" \
+    --arg ce "$(git -C "$dir" log -1 --format=%ce "$sha")" \
+    --arg agent "${MRA_AGENT_COMMITTER[1]}" \
     --arg url "${slug:+https://github.com/$slug/commit/$sha}" \
-    '{author: $a, date: $d, message: $m, url: (if $url == "" then null else $url end)}'
+    '{author: $a, date: $d, message: $m, committerEmail: $ce,
+      origin: (if ($ce | ascii_downcase) == ($agent | ascii_downcase) then "mra" else "human" end),
+      url: (if $url == "" then null else $url end)}'
 }
 
 # _why_commit_diff <project-dir> <sha> <path>...: what the commit changed in
@@ -239,8 +246,25 @@ _why_check_path() {
 # heading, a rule or a bare list marker do not count, and what is left needs
 # _WHY_MIN_QUOTE_CHARS letters or digits. A heading such as "## Why" names a
 # reason without giving it, and would take the place of the paragraph that does.
+#
+# A commit from before mra's agents committed as mra-dev carries no marker. It
+# is mra's when every PR it belongs to is an mra dev PR none of whose commits
+# names mra-dev (a dev PR that has mra-dev commits shows which commits the
+# person pushed). The PRs a blamed commit belongs to are those GitHub links it
+# to; when that lookup did not answer they are unknown and the label stands.
+# Any other commit belongs to the PRs here that list it.
 _WHY_MIN_QUOTE_CHARS=6
 _WHY_ASSEMBLE_JQ='
+def agent_commit: (.committerEmail // "" | ascii_downcase) == ($agentEmail | ascii_downcase);
+def older_dev_prs:
+  [$EV[] | select(((.pr.body // "") | test($devPr)) and (any(.commits[]; agent_commit) | not)) | .number];
+def prs_of($sha):
+  if $LOOKUP | has($sha) then
+    (if $LOOKUP[$sha].status == "complete" then $LOOKUP[$sha].numbers else null end)
+  else [$EV[] | select(any(.commits[]; .sha == $sha)) | .number] end;
+def older_dev_commit($sha):
+  older_dev_prs as $old | prs_of($sha) as $prs
+  | $prs != null and ($prs | length) > 0 and all($prs[]; . as $n | any($old[]; . == $n));
 def relation($c):
   if any(.commits[]; .sha == $c) then "introduced"
   elif (.pr.mergeCommitSha // "") == $c then "integrated"
@@ -258,7 +282,8 @@ def quotes($paths):
      else [] end)
   + [.commits[] | select(.message != "")
      | {kind: "commit", sourceId: "commit-\(.sha)", commit: .sha, text: .message,
-        author, authorName, origin, url, sha256}]
+        author, authorName, url, sha256,
+        origin: (if (.origin == "human" or .origin == "unknown") and older_dev_commit(.sha) then "mra" else .origin end)}]
   + [.discussion[] | select(.body != "")
      | select(.kind != "review-comment" or (.path as $p | any($paths[]; . == $p)))
      | {kind, id, sourceId: "\(.kind)-\(.id)", text: .body, author, origin, url, sha256,
@@ -373,6 +398,7 @@ why_lookup() {
   out=$(jq -s --arg project "$project" --arg slug "$slug" --arg ref "$ref" --arg refSource "$ref_source" \
     --arg sha "$sha" --arg path "$path" --argjson start "$start" --argjson end "$end" \
     --argjson minChars "$_WHY_MIN_QUOTE_CHARS" \
+    --arg devPr "$_WHY_MRA_DEV_PR_RE" --arg agentEmail "${MRA_AGENT_COMMITTER[1]}" \
     --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
     --argjson SHALLOW "$([[ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] && echo true || echo false)" \
     --slurpfile Nf "$tmp/normal.json" --slurpfile Wf "$tmp/ws.json" \

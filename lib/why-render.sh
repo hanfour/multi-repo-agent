@@ -17,6 +17,9 @@ def who:
   elif .authorName then "\(.authorName), no GitHub account (\(.origin))"
   else "no recorded author (\(.origin))" end;
 def q: "\u0027\(.)\u0027";
+def said:
+  if .origin == "mra" then "It was committed by mra-dev, mra\u0027s agent, so its message is not quoted."
+  else "The commit message by \(.author), \(.date), says: \(.message | q)" end;
 def status_text:
   .status + (if .missing then " (\(.missing))" elif .error then " (\(.error))" else "" end);
 def quote_line:
@@ -55,9 +58,9 @@ def blame_lines($b):
      (.candidates[] | . as $c
       | "",
         (if $c.prLookup.status != "complete" then
-           "Commit \($c.commit | short) (\(linesof($c))): could not look up the PRs for commit \($c.commit | short) (\($c.prLookup.error)). The commit message by \($c.author), \($c.date), says: \($c.message | q)"
+           "Commit \($c.commit | short) (\(linesof($c))): could not look up the PRs for commit \($c.commit | short) (\($c.prLookup.error)). \($c | said)"
          elif ($c.prs | length) == 0 then
-           "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. The commit message by \($c.author), \($c.date), says: \($c.message | q)\(if $c.url then " \($c.url)" else "" end)",
+           "Commit \($c.commit | short) (\(linesof($c))): commit found, no PR. \($c | said)\(if $c.url then " \($c.url)" else "" end)",
            ($c | diff_lines)
          else
            "Commit \($c.commit | short) (\(linesof($c))): \($c.message | subject) -> " + ([$c.prs[] | "PR #\(.number) (\(.relation))"] | join(", "))

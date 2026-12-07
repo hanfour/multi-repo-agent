@@ -602,7 +602,7 @@ fx_unfail user
 # severity prefix from another account is unknown, never human. Text from mra's
 # account with no marker is the account owner's own, so it is human.
 origin_for() { # account author body
-  ( source "$MRA_DIR/lib/why-github.sh"; source "$MRA_DIR/lib/why-evidence.sh"
+  ( source "$MRA_DIR/lib/agent-identity.sh"; source "$MRA_DIR/lib/why-github.sh"; source "$MRA_DIR/lib/why-evidence.sh"
     jq -cn --arg a "$2" --arg b "$3" '{author: $a, body: $b}' | _why_relabel "$1" | jq -r .origin )
 }
 for sev in CRITICAL HIGH MEDIUM LOW; do
@@ -735,6 +735,80 @@ out=$(PATH="$TMP/badjq:$PATH" "$MRA" why "$PROJECT" src/main.js:7 --as-account m
 check "a failed assembly exits non-zero" 1 "$rc"
 check "a failed assembly prints no answer" "" "$out"
 contains "a failed assembly says so" "could not assemble" "$(cat "$TMP/stderr")"
+
+# --- commits mra's agents write under the person's name -------------------------
+# mra runs every agent that can commit with committer mra-dev; the author stays
+# the person. A commit from before that, whose every PR is an mra dev PR, is
+# mra's too. A co-author trailer is not a marker.
+AGENT_EMAIL=mra-dev@users.noreply.github.com
+committed_by() { jq -c --arg n "$1" --arg e "$2" '.commit.committer = {name: $n, email: $e, date: "2026-01-01T10:00:00Z"}'; }
+commit_origin() { # PR sha output
+  jq -r --argjson n "$1" --arg s "$2" '[.evidence[] | select(.number == $n) | .quotes[] | select(.kind == "commit" and .commit == $s) | .origin] | join(",")' <<<"$3"
+}
+pr2() { # updated_at body commits-json
+  fx "$API/pulls/2" "$(pr_json 2 "$2" "$1" "$MERGE_2" "$C2")"
+  fx "$(list_path "$API/pulls/2/commits")" "$3"
+}
+PERSON_C2=$(pr_commit "$C2" 'Reformat with four-space indent because the style guide changed' | committed_by "Alice Author" alice@example.invalid)
+AGENT_C2=$(pr_commit "$C2" 'Reformat with four-space indent because the style guide changed' | committed_by mra-dev "$AGENT_EMAIL")
+OTHER=6666666666666666666666666666666666666666
+DEV_BODY=$'## Summary\n\nReformat\n\n## Test Plan\n- [ ] review findings addressed by mra dev loop\n\n<!-- mra:dev-pr -->'
+
+pr2 2026-05-01T00:00:00Z 'Reformat only.' "[$AGENT_C2]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a commit with committer mra-dev is mra" mra "$(commit_origin 2 "$C2" "$out")"
+check "a commit's committer is kept in the evidence" "$AGENT_EMAIL" \
+  "$(jq -r --arg s "$C2" '.commits[] | select(.sha == $s) | .committerEmail' "$STORE/prs/2/evidence.json")"
+
+TRAILER=$'Reformat with four-space indent because the style guide changed\n\nCo-Authored-By: An Assistant <assistant@example.invalid>'
+pr2 2026-05-02T00:00:00Z 'Reformat only.' "[$(pr_commit "$C2" "$TRAILER" | committed_by "Alice Author" alice@example.invalid)]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a commit the person made, co-author trailer and all, is human" human "$(commit_origin 2 "$C2" "$out")"
+
+pr2 2026-05-03T00:00:00Z "$DEV_BODY" "[$PERSON_C2]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "an older commit whose only PR is an mra dev PR is mra" mra "$(commit_origin 2 "$C2" "$out")"
+
+pr2 2026-05-04T00:00:00Z $'## Summary\n\nReformat\n\n## Test Plan\n- [ ] review findings addressed by mra dev loop' "[$PERSON_C2]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "an mra dev PR from before the hidden marker counts too" mra "$(commit_origin 2 "$C2" "$out")"
+
+# Once an mra dev PR carries commits by mra-dev, a commit in it without that
+# committer is one the person pushed.
+pr2 2026-05-05T00:00:00Z "$DEV_BODY" "[$AGENT_C2,$(pr_commit "$OTHER" 'Keep tabs in the vendored file because the linter requires them' | committed_by "Alice Author" alice@example.invalid)]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "in a dev PR mra-dev committed to, mra-dev's commit is mra" mra "$(commit_origin 2 "$C2" "$out")"
+check "in a dev PR mra-dev committed to, the person's commit is human" human "$(commit_origin 2 "$OTHER" "$out")"
+
+# A commit linked to an mra dev PR and to a person's PR, or to a PR that could
+# not be read, keeps the ordinary label.
+pr2 2026-05-06T00:00:00Z "$DEV_BODY" "[$PERSON_C2]"
+fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 "$DEV_BODY" 2026-05-06T00:00:00Z "$MERGE_2" "$C2"),$(pr_json 8 'Port the reformat.' 2026-05-06T00:00:00Z "$OTHER" "$C2")]"
+rm -f "$STORE/commit-prs/$C2.json"
+fx "$API/pulls/8" "$(pr_json 8 'Port the reformat.' 2026-05-06T00:00:00Z "$OTHER" "$C2")"
+empty_lists 8
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a commit in an mra dev PR and a person's PR is human" human "$(commit_origin 2 "$C2" "$out")"
+fx_fail "$API/pulls/8" 'gh: Server Error (HTTP 502)'
+rm -rf "$STORE/prs/8"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a commit in an mra dev PR and an unreadable PR is human" human "$(commit_origin 2 "$C2" "$out")"
+fx_unfail "$API/pulls/8"
+
+# Read locally: a blamed commit with no PR says who committed it.
+printf 'export const agent = 1;\n' > "$SEED/src/agent.js"
+git -C "$SEED" add -A
+CA=$(GIT_COMMITTER_NAME=mra-dev GIT_COMMITTER_EMAIL="$AGENT_EMAIL" commit "2026-01-10T10:00:00Z" -m "Add the agent constant because the loop needs one")
+git -C "$SEED" push -q origin main
+git -C "$PROJECT_DIR" fetch -q "$ORIGIN" main:refs/remotes/origin/main
+fx "$(list_path "$API/commits/$CA/pulls")" '[]'
+out=$(why_json src/agent.js:1 --as-account mra-bot)
+check "a blamed commit by mra-dev, read locally, is mra" mra "$(jq -r '.candidates[0].origin' <<<"$out")"
+out=$(why_json src/main.js:7 --as-account mra-bot)
+check "a blamed commit by the person, read locally, is human" human "$(jq -r '.candidates[0].origin' <<<"$out")"
+text=$("$MRA" why "$PROJECT" src/agent.js:1 --as-account mra-bot 2>/dev/null)
+lacks "text: a commit by mra-dev with no PR is not quoted" "because the loop needs one" "$text"
+contains "text: a commit by mra-dev with no PR says why it is not quoted" "committed by mra-dev" "$text"
 
 # --- every jq on this machine runs the same programs --------------------------
 # Other jq versions (an older system jq, as on CI) parse less: run this whole
