@@ -973,6 +973,44 @@ check "a web-flow commit whose PRs cannot be looked up is unknown" unknown "$(jq
 text=$("$MRA" why "$PROJECT" src/web.js:1 --as-account mra-bot 2>/dev/null)
 lacks "text: a commit of unknown origin is not quoted" "because the page needs one" "$text"
 fx_unfail "$(list_path "$API/commits/$CW/pulls")"
+
+# A web-flow squash writes the squashed PR's commit messages into its own: it is
+# human only when every commit of every PR it belongs to is a person's, and
+# every one of those commit lists was read whole. Here it was squashed from PR
+# 10 and later carried by a person's release PR 2.
+SQUASH_MSG=$'Reformat with four-space indent (#10)\n\n* '"$MACHINE"
+WEB_S=$(pr_commit "$C2" "$SQUASH_MSG" | committed_by GitHub noreply@github.com)
+AGENT_10=$(pr_commit "$OTHER" "$MACHINE" | committed_by mra-dev "$AGENT_EMAIL")
+PERSON_10=$(pr_commit "$OTHER" 'Keep tabs in the vendored file because the linter requires them' | committed_by "Alice Author" alice@example.invalid)
+web_squash() { # updated_at pr10-commits-json [pr10-commit-count]
+  local pr10
+  pr10=$(pr_json 10 "$REASON" "$1" "$C2" "$OTHER" | jq -c --argjson k "${3:-1}" '.commits = $k')
+  fx "$API/pulls/10" "$pr10"
+  empty_lists 10
+  fx "$(list_path "$API/pulls/10/commits")" "$2"
+  fx "$(list_path "$API/commits/$C2/pulls")" "[$pr10,$(pr_json 2 'Release the reformat.' "$1" "$MERGE_2" "$C2")]"
+  fx "$(list_path "$API/commits/$CW/pulls")" "[$pr10]"
+  rm -f "$STORE/commit-prs/$C2.json" "$STORE/commit-prs/$CW.json"
+  pr2 "$1" 'Release the reformat.' "[$WEB_S]"
+}
+web_squash 2026-09-01T00:00:00Z "[$AGENT_10]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a web-flow squash of a PR with an mra commit is unknown, though a person's PR carries it" unknown "$(commit_origin 2 "$C2" "$out")"
+lacks "text: a web-flow squash of a PR with an mra commit is not quoted" "$MACHINE" \
+  "$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)"
+out=$(why_json src/web.js:1 --as-account mra-bot)
+check "a blamed web-flow commit of a PR with an mra commit is unknown" unknown "$(jq -r '.candidates[0].origin' <<<"$out")"
+web_squash 2026-09-02T00:00:00Z "[$PERSON_10]" 2
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a web-flow squash of a PR whose commits were not all read is unknown" unknown "$(commit_origin 2 "$C2" "$out")"
+web_squash 2026-09-03T00:00:00Z "[$PERSON_10]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a web-flow squash whose every PR and commit is a person's is human" human "$(commit_origin 2 "$C2" "$out")"
+out=$(why_json src/web.js:1 --as-account mra-bot)
+check "a blamed web-flow commit whose every PR and commit is a person's is human" human "$(jq -r '.candidates[0].origin' <<<"$out")"
+fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 'x' 2026-06-01T00:00:00Z "$MERGE_2" "$C2")]"
+fx "$(list_path "$API/commits/$CW/pulls")" '[]'
+rm -f "$STORE/commit-prs/$C2.json" "$STORE/commit-prs/$CW.json"
 fx "$(list_path "$API/commits/$CP/pulls")" '[]'
 out=$(why_json src/pmk.js:1 --as-account mra-bot)
 check "a blamed commit by the gateway's committer is mra" mra "$(jq -r '.candidates[0].origin' <<<"$out")"
@@ -1049,7 +1087,7 @@ check "a plain line after a blockquote continues it" "[\"$REASON\"]" "$(body_quo
 # As in CommonMark, a plain line continues a blockquote only while a paragraph
 # in it is open: after a blank quoted line, or a fence closed inside the quote,
 # it is the person's own paragraph.
-for inside in $'>\n' $'> ```\n> config line\n> ```\n'; do
+for inside in $'>\n' $'> ```\n> config line\n> ```\n' $'> ===\n' $'> ---\n'; do
   day=$((day + 1))
   pr2_by "2026-08-$(printf %02d "$day")T00:00:00Z" alice $'> The earlier author preferred retries.\n'"$inside$REASON_B"
   out=$(why_json src/main.js:2 --as-account mra-bot)

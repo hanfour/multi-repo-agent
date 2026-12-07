@@ -254,8 +254,10 @@ _why_check_path() {
 # - its message goes by the rule every text does: one carrying a machine marker
 #   is never human, whoever committed it;
 # - GitHub's web-flow committer (a squash or rebase merged in the browser)
-#   wrote the PR's title and body into it, so it takes its PRs' origin, and is
-#   unknown when they are unknown or could not be read;
+#   wrote the PR's title and body, or the squashed PR's commit messages, into
+#   it: it is mra or bot when its PRs are, and human only when every PR it
+#   belongs to is human, was read with its whole commit list, and lists no
+#   other commit that is not human; otherwise unknown;
 # - a commit the person committed that belongs to any machine-written PR (an
 #   mra dev PR, the launch orchestrator's, any with a marker in its body) is
 #   unknown, whatever other PRs it also belongs to: before mra's agents
@@ -291,14 +293,30 @@ def prs_origin($prs):
       elif all(.[]; . == "human") then "human" else "unknown" end end;
 def machine_prs($prs):
   $prs != null and any($prs[]; pr_origin(.) | . == "mra" or . == "mixed");
-def commit_origin($acct):
+def web_flow: (.committerEmail // "" | ascii_downcase) == $webFlow;
+# $wf holds the verdict for each web-flow commit (web_flow_origins).
+def commit_origin($acct; $wf):
   (.sha // .commit) as $s | prs_of($s) as $prs
   | why_marked($acct; $M) as $m
   | (if .origin == "mra" or .origin == "bot" then .origin
-     elif (.committerEmail // "" | ascii_downcase) == $webFlow then prs_origin($prs)
+     elif web_flow then ($wf[$s] // "unknown")
      elif machine_prs($prs) then (if older_dev_commit($s) then "mra" else "unknown" end)
      else .origin end)
   | if $m == "mra" then "mra" elif . == "human" and $m != null then $m else . end;
+def web_flow_verdict($s; $wf):
+  prs_of($s) as $prs | prs_origin($prs)
+  | if . != "human" then .
+    elif any($prs[]; ev_of(.) | . == null or .sources.commits.status != "complete") then "unknown"
+    elif all($prs[] | ev_of(.) | (.mraAccount // "") as $a
+             | .commits[] | select(.sha != $s) | commit_origin($a; $wf); . == "human") then "human"
+    else "unknown" end;
+# Every web-flow commit starts human and is lowered until nothing changes: a
+# commit whose PRs list another web-flow commit depends on that one verdict.
+def web_flow_origins:
+  ([$EV[].commits[], $C[] | select(web_flow) | (.sha // .commit)] | unique) as $ws
+  | def settle: . as $wf | (reduce $ws[] as $s ({}; .[$s] = web_flow_verdict($s; $wf)))
+                | if . == $wf then . else settle end;
+  reduce $ws[] as $s ({}; .[$s] = "human") | settle;
 def says_something:
   split("\n") as $ls
   | def underline: test("^ {0,3}(=+|-+)\\s*$");
@@ -310,7 +328,7 @@ def says_something:
 # A human text is quoted by paragraph; any other is one entry, whole, so it is
 # counted or listed even when none of its paragraphs would be shown.
 def pieces($o): if $o == "human" then why_quotable[] else {paragraph: 0, text: (.body // .message // "")} end;
-def quotes($paths):
+def quotes($paths; $wf):
   (.mraAccount // "") as $acct
   | (.pr // null) as $pr
   | (if $pr then
@@ -318,7 +336,7 @@ def quotes($paths):
        | {kind: "pr-body", sourceId: "pr-body", paragraph, text,
           author: $pr.author, origin: $pr.origin, url: $pr.url, sha256: $pr.sha256}]
      else [] end)
-  + [.commits[] | select(.message != "") | (.origin = commit_origin($acct)) as $c
+  + [.commits[] | select(.message != "") | (.origin = commit_origin($acct; $wf)) as $c
      | $c | pieces($c.origin)
      | {kind: "commit", sourceId: "commit-\($c.sha)", commit: $c.sha, paragraph, text,
         author: $c.author, authorName: $c.authorName, url: $c.url, sha256: $c.sha256, origin: $c.origin}]
@@ -339,7 +357,8 @@ def quotes($paths):
   | map(select(.text | says_something));
 
 ($EV | map({key: (.number | tostring), value: .}) | from_entries) as $byN
-| ($C | map(.prLookup = $LOOKUP[.commit] | .origin = commit_origin($ACCT.login // "")
+| web_flow_origins as $WF
+| ($C | map(.prLookup = $LOOKUP[.commit] | .origin = commit_origin($ACCT.login // ""; $WF)
             | .quotable = (if .origin == "human" then why_quotable else [] end))
       | map(. as $c | .prs = [($c.prLookup.numbers // [])[] | tostring | $byN[.] // null
             | select(. != null)
@@ -372,7 +391,7 @@ def quotes($paths):
        freshness: (.freshness // null), sources, mentionSearch,
        mentions: [.mentions[] | {repo, number, url, status, foundIn,
                   fetch: ({status: .fetch.status} + (if .fetch.error then {error: .fetch.error} else {} end))}],
-       quotes: quotes($paths)}]
+       quotes: quotes($paths; $WF)}]
 }'
 
 # why_run <project> <project-dir> <target> <ref> <as-account> <json:true|false>:

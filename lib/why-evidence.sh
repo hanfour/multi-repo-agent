@@ -102,16 +102,17 @@ _why_machine_committers() {
 # picks what to show and decides nothing about origin. A blockquoted paragraph,
 # with the plain lines that continue it, is someone else's words and is not
 # shown. As in CommonMark, a plain line continues a blockquote only while a
-# paragraph in it is open (`para`): a blank quoted line, a heading, a rule or a
-# fence in the quote closes it, and so does a heading, fence, list item or rule
-# after it.
+# paragraph in it is open (`para`): a blank quoted line, a heading (ATX, or a
+# Setext underline under an open paragraph), a rule or a fence in the quote
+# closes it, and so does a heading, fence, list item or rule after it.
 _WHY_ORIGIN_JQ='
 def why_fence: test("^ {0,3}(```|~~~)");
 def why_lazy: (why_fence or test("^ {0,3}(#{1,6}(\\s|$)|([-*+]|[0-9]{1,9}[.)])(\\s|$)|([-*_]\\s*){3,}$)")) | not;
-def why_quoted_line($fence):
+def why_quoted_line($fence; $para):
   sub("^( {0,3}> ?)+"; "")
   | if $fence then {para: false, fence: (why_fence | not)}
     elif why_fence then {para: false, fence: true}
+    elif $para and test("^ {0,3}=+\\s*$") then {para: false, fence: false}
     else {para: (test("^\\s*$|^ {0,3}(#{1,6}(\\s|$)|([-*_]\\s*){3,}$)") | not), fence: false} end;
 def why_blocks:
   split("\n")
@@ -120,7 +121,7 @@ def why_blocks:
         (if .cur then .out += [{quoted: .q, lines: .cur}] else . end) | .cur = null | .para = false | .fence = false
       else ($l | test("^ {0,3}>")) as $marked
         | ($marked or (.cur != null and .q and .para and ($l | why_lazy))) as $isq
-        | (if $marked then .fence as $f | . + ($l | why_quoted_line($f)) elif $isq then . else .para = false | .fence = false end)
+        | (if $marked then .fence as $f | .para as $p | . + ($l | why_quoted_line($f; $p)) elif $isq then . else .para = false | .fence = false end)
         | if .cur != null and .q == $isq then .cur += [$l]
           else (if .cur then .out += [{quoted: .q, lines: .cur}] else . end) | .cur = [$l] | .q = $isq end
       end)

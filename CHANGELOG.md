@@ -148,7 +148,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   with the plain lines that continue it, is someone else's words and is not
   shown; a heading, fence, list item or rule after it ends it, and a plain
   line continues it only while a paragraph in it is open (not after a blank
-  `>` line or a fence closed inside the quote), as in CommonMark. Full-width letters and other hand edits that hide a marker are
+  `>` line, a fence closed inside the quote, or a Setext underline `> ===`
+  or `> ---` under a quoted line), as in CommonMark. Full-width letters and other hand edits that hide a marker are
   not recognised (the spec lists these limits). `bot` is for bot
   accounts and for commits a `...[bot]` name or bot noreply email authored or
   committed; `unknown` for unmarked text with no author or from anyone when
@@ -177,8 +178,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   committer, or the gateway's `pmk-bot@users.noreply.github.com`, is `mra`
   (from GitHub's commit payload for a PR's commits, from git for a blamed
   commit). A commit by GitHub's web-flow committer (a squash or rebase merged
-  in the browser) takes its PRs' origin and is `unknown` when they could not
-  be read. A commit the person committed that belongs to any PR of mra's is
+  in the browser) carries text GitHub assembled, its squashed PR's commit
+  messages included: it is `mra` or `bot` when its PRs are, `human` only
+  when every PR it belongs to is `human`, was read with its whole commit
+  list, and lists no commit but itself that is not `human`, and `unknown`
+  otherwise, a person's release PR carrying it or not. A commit the person committed that belongs to any PR of mra's is
   `unknown`, whatever other PRs it also belongs to, the conservative
   treatment of agent commits from before mra-dev that a person's PR later
   carried (a PR body that is `mixed` counts as mra's here);
