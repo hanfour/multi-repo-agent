@@ -196,6 +196,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is read again. Text a person copies from a rendered mra page into their own
   PR body or comment, unquoted and with no visible marker left, is that
   person's statement and is quoted as theirs; text mra posts is never quoted.
+  So is a commit the person makes that keeps an agent's message (their own
+  interactive squash or fixup) and a comment an agent posts under their
+  account in a session they drive (`mra ask --interactive`, `mra launch`).
+  `mra plan --dual` now runs codex as mra's agent too: it runs with its own
+  sandbox off inside mra's and could commit in the temporary directory.
   A commit message, a blamed commit's with no PR included, goes by the same
   whole-text rule. A blamed commit's git author name is `authorName` in
   `mra why --json` and is never compared with mra's account. A commit message
