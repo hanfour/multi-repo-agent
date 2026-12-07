@@ -13,7 +13,7 @@ _PKB_DOCUMENT_OUTPUT_INSTRUCTION="Return the complete document as your final rep
 # ---------------------------------------------------------------------------
 
 # PKB agents read the target repo with project settings (CLAUDE.md, rules), but
-# must not run its hooks. super-dsp-2.0 ships a Stop hook that fails outside its
+# must not run its hooks. A large monorepo ships a Stop hook that fails outside its
 # dev shell; the agent's final message became a reply to that failure, and that
 # reply was saved as all four core documents (2026-10-03, 2026-11-20).
 # Verified with claude 2.1.333: a project Stop hook runs by default and does not
