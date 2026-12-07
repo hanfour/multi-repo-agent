@@ -29,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   change undoes a deliberate earlier decision, and not to report a finding
   only because history exists. A failed lookup is named in the section and
   never fails the review. The section is cut at `MRA_REVIEW_WHY_MAX_BYTES`
-  (6000) and says so. Ranges are looked up in rounds, each changed file's
+  (12000) and says so. Ranges are looked up in rounds, each changed file's
   first range in diff order, then each file's second, so a cap reached early
   still leaves every file some history. `MRA_REVIEW_WHY_MAX_RANGES` (20)
   counts the ranges that needed history of their own (a failed lookup, or an

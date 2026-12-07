@@ -143,7 +143,7 @@ was not available. A CLI review reads GitHub as `mra why` does.
 | Variable | Default | Effect |
 |---|---|---|
 | `MRA_REVIEW_WHY` | unset | `1` adds the section. Unset, the prompt is unchanged. |
-| `MRA_REVIEW_WHY_MAX_BYTES` | `6000` | Size limit of the history inside the section's data block. |
+| `MRA_REVIEW_WHY_MAX_BYTES` | `12000` | Size limit of the history inside the section's data block. |
 | `MRA_REVIEW_WHY_MAX_RANGES` | `20` | Ranges that need history of their own (a commit no earlier range named, or a failed lookup). Past it, a range whose commits were all read already is still looked up; the rest are listed as not looked up. |
 | `MRA_REVIEW_WHY_MAX_QUOTES` | `3` | Quotes by people shown per PR. |
 | `MRA_REVIEW_WHY_MAX_REQUESTS` | `100` | GitHub requests the lookups may send per review; ranges left when they are used up are listed as not looked up. |
