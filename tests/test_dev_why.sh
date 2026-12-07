@@ -87,5 +87,54 @@ who=$(git -C "$TMP/repo" log -1 --format='%an <%ae> / %cn <%ce>')
   && ok "an agent's commit keeps the person as author and names mra-dev as committer" \
   || fail "agent commit identity: [$who]"
 
+# Every PR body mra_pr_create posts (the dev loop's, the orchestrator's, any an
+# agent passes) carries a hidden marker, once.
+pr_body_posted() { # body
+  ( source "$MRA_DIR/lib/workflow.sh"
+    git() { :; }
+    gh() { while [[ $# -gt 0 ]]; do [[ "$1" == --body ]] && printf '%s' "$2"; shift; done; }
+    mra_pr_create "$TMP" "title" "$1" )
+}
+posted=$(pr_body_posted 'An agent wrote this summary.')
+[[ "$posted" == *'<!-- mra:pr -->'* ]] && ok "a PR body mra_pr_create posts carries mra's hidden marker" \
+  || fail "mra_pr_create body: [$posted]"
+posted=$(pr_body_posted $'Already marked.\n\n<!-- mra:pr -->')
+[[ "$(grep -c 'mra:pr' <<<"$posted")" == 1 ]] && ok "a body that has the marker is not marked twice" \
+  || fail "marked twice: [$posted]"
+posted=$(pr_body_posted $'Dev body.\n\n<!-- mra:dev-pr -->')
+[[ "$posted" != *'<!-- mra:pr -->'* ]] && ok "a body with another mra marker keeps only its own" \
+  || fail "dev body re-marked: [$posted]"
+
+# `mra ask` can start a full agent session that commits: it commits as mra-dev.
+ask_committer() { # [--interactive]
+  rm -f "$TMP/ask-committer"
+  ( source "$MRA_DIR/lib/ask.sh"
+    claude() { printf '%s %s' "${GIT_COMMITTER_NAME-unset}" "${GIT_COMMITTER_EMAIL-unset}" > "$TMP/ask-committer"; printf 'answer'; }
+    resolve_project_dir() { printf '%s' "$TMP/widget"; }
+    get_dep_graph_path() { printf '%s' "$TMP/none.json"; }
+    pkb_exists() { return 1; }
+    pkb_build_context() { :; }
+    log_progress() { :; }; log_info() { :; }; log_error() { :; }
+    ask_project "$TMP" widget "$@" "change and commit it" >/dev/null 2>&1 )
+  cat "$TMP/ask-committer" 2>/dev/null
+}
+for mode in --interactive ""; do
+  got=$(ask_committer ${mode:+"$mode"})
+  [[ "$got" == "$AGENT_COMMITTER" ]] && ok "mra ask ${mode:-(non-interactive)} runs its agent with committer mra-dev" \
+    || fail "mra ask ${mode:-(non-interactive)} agent committer: [$got]"
+done
+
+# claude_invoke is how most of mra's claude runs start; whatever its caller's
+# tool limits, Bash can be allowed by settings, so it runs as mra's agent too.
+cat > "$TMP/committer-claude" <<'STUB'
+#!/usr/bin/env bash
+printf '%s %s' "${GIT_COMMITTER_NAME-unset}" "${GIT_COMMITTER_EMAIL-unset}"
+STUB
+chmod +x "$TMP/committer-claude"
+got=$( source "$MRA_DIR/lib/claude-invoke.sh"; MRA_CLAUDE_BIN="$TMP/committer-claude" claude_invoke test -p x 2>/dev/null )
+[[ "$got" == "$AGENT_COMMITTER" ]] && ok "claude_invoke runs claude with committer mra-dev" || fail "claude_invoke committer: [$got]"
+leak=$( source "$MRA_DIR/lib/claude-invoke.sh"; MRA_CLAUDE_BIN="$TMP/committer-claude" claude_invoke test -p x >/dev/null 2>&1; printf '%s' "${GIT_COMMITTER_NAME-unset}" )
+[[ "$leak" == unset ]] && ok "claude_invoke leaves the caller's committer as it was" || fail "claude_invoke leaked: [$leak]"
+
 echo "---"; echo "Passed: $passes"; echo "Failed: $errors"
 exit $((errors > 0 ? 1 : 0))

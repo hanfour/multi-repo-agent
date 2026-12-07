@@ -160,11 +160,30 @@ pr_repo() {
   if [[ -n "$existing" ]]; then
     log_success "$repo_name: PR already exists: $existing" "branch"; _branch_outcome "$repo_name" exists; return
   fi
-  local url
-  if url=$(cd "$repo_dir" && gh pr create --base "$base_ref" --head "$branch" --fill 2>/dev/null); then
+  local url title body
+  title=$(_pr_fill_title "$repo_dir" "$base_ref" "$branch" "$count")
+  body=$(_pr_fill_body "$repo_dir" "$base_ref" "$branch" "$count")
+  if url=$(cd "$repo_dir" && gh pr create --base "$base_ref" --head "$branch" --title "$title" --body "$body" 2>/dev/null); then
     log_success "$repo_name: opened PR: $url" "branch"; _branch_outcome "$repo_name" opened; return
   fi
   log_error "$repo_name: gh pr create failed" "branch"; _branch_outcome "$repo_name" create_failed
+}
+
+# The title and body that --fill would give, built here so the body can say it was
+# assembled by mra: one commit gives its subject and body; several give the
+# branch name and a list of their subjects. The hidden marker tells `mra why`
+# not to quote the body as a person's reason; the commits keep their own origin.
+_pr_fill_title() {
+  if [[ "$4" -eq 1 ]]; then git -C "$1" log -1 --format=%s "$3"; else printf '%s' "$3"; fi
+}
+_pr_fill_body() {
+  local text
+  if [[ "$4" -eq 1 ]]; then
+    text=$(git -C "$1" log -1 --format=%b "$3")
+  else
+    text=$(git -C "$1" log --reverse --format='- %s' "$2..$3")
+  fi
+  printf '%s<!-- mra:pr-fill -->\n' "${text:+$text$'\n\n'}"
 }
 
 # Log why the CI gate stopped a merge and record it. state: pending | timeout |

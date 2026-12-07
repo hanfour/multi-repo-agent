@@ -27,7 +27,9 @@ mra_commit() {
   git -C "$project_dir" commit -m "$type: $message"
 }
 
-# Push branch and create PR
+# Push branch and create PR. The body is posted with mra's hidden marker
+# appended unless it already carries one, so `mra why` never quotes a body an
+# agent wrote as a person's reason (lib/why-evidence.sh).
 # Usage: mra_pr_create <project-dir> <title> <body>
 mra_pr_create() {
   local project_dir="$1" title="$2" body="$3"
@@ -38,7 +40,9 @@ mra_pr_create() {
   local branch
   branch=$(git -C "$project_dir" rev-parse --abbrev-ref HEAD)
   git -C "$project_dir" push -u origin "$branch"
-  cd "$project_dir" && gh pr create --title "$title" --body "${body:-}"
+  body="${body:-}"
+  [[ "$body" == *'<!-- mra'[:-]* ]] || body="${body:+$body$'\n\n'}<!-- mra:pr -->"
+  cd "$project_dir" && gh pr create --title "$title" --body "$body"
 }
 
 # Get diff for review (current branch vs default branch)

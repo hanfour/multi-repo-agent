@@ -105,6 +105,13 @@ run pr_repo "$P/feat" "" false;                 expect "push failed" feat "push_
 reset_state; run pr_repo "$P/feat" "" false;    expect "not published" feat "not_published false" 1 "$rc"
 published "$P/feat"
 reset_state; run pr_repo "$P/feat" "" false;    expect "opened" feat "opened true" 0 "$rc"
+# The body mra assembles from the commits is machine-written, and says so with a
+# hidden marker `mra why` reads; gh's --fill would post it unmarked.
+create=$(sed -n '/^feat pr create/,$p' "$STATE/calls")
+[[ "$create" == *"<!-- mra:pr-fill -->"* ]] && ok "an opened PR's body carries mra's hidden marker" \
+  || fail "an opened PR's body has no mra marker: $create"
+[[ "$create" != *"--fill"* ]] && ok "the PR body is not left to gh --fill" || fail "gh --fill is used: $create"
+[[ "$create" == *"--title work"* ]] && ok "a one-commit PR is titled by its commit" || fail "title: $create"
 reset_state; echo "https://github.com/acme/feat/pull/3" > "$STATE/feat.url"
 run pr_repo "$P/feat" "" false;                 expect "exists" feat "exists true" 0 "$rc"
 reset_state; touch "$STATE/feat.createfail"

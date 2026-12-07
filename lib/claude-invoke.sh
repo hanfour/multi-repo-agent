@@ -137,6 +137,11 @@ claude_invoke() {
   local delay="${MRA_CLAUDE_RETRY_DELAY:-3}"
   local attempt=0 out ec err errf
   local bin="${MRA_CLAUDE_BIN:-claude}"   # override/mock seam, consistent with the rest of the codebase
+  # Callers block Write and Edit, but settings can still allow Bash, and so a
+  # commit: claude runs with mra's agent committer (lib/agent-identity.sh), set
+  # for this call only.
+  local -x GIT_COMMITTER_NAME="${MRA_AGENT_COMMITTER[0]:-mra-dev}"
+  local -x GIT_COMMITTER_EMAIL="${MRA_AGENT_COMMITTER[1]:-mra-dev@users.noreply.github.com}"
   errf=$(mktemp)
 
   # Bound each attempt, including in --stream (which does not retry, but must

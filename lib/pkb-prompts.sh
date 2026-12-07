@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # PKB prompt builders: generate/update sitemap, architecture, conventions, API surface, modules, identity, tunnels.
 
+# Its agents are denied Write and Edit, but settings can allow Bash, and so a
+# commit: they run with mra's agent committer.
+# shellcheck source=lib/agent-identity.sh
+source "$(dirname "${BASH_SOURCE[0]}")/agent-identity.sh"
+
 _PKB_DOCUMENT_OUTPUT_INSTRUCTION="Return the complete document as your final reply, starting with its first heading. Do not create, write or edit any files, and do not describe what you are doing — the reply itself is saved as the document."
 
 # ---------------------------------------------------------------------------
@@ -19,7 +24,7 @@ _pkb_generate_sitemap() {
   local project="$1" project_dir="$2" project_type="$3"
   local lang_directive="$4" model="$5"
 
-  claude -p "$(cat <<PROMPT
+  mra_as_agent_committer claude -p "$(cat <<PROMPT
 You are a project analyzer. Generate a SITEMAP document for the project "$project" (type: $project_type).
 
 ## Your Task
@@ -58,7 +63,7 @@ _pkb_generate_architecture() {
   local project="$1" project_dir="$2" project_type="$3"
   local lang_directive="$4" model="$5"
 
-  claude -p "$(cat <<PROMPT
+  mra_as_agent_committer claude -p "$(cat <<PROMPT
 You are a software architect. Generate an ARCHITECTURE document for "$project" (type: $project_type).
 
 ## Your Task
@@ -99,7 +104,7 @@ _pkb_generate_conventions() {
   local project="$1" project_dir="$2" project_type="$3"
   local lang_directive="$4" model="$5"
 
-  claude -p "$(cat <<PROMPT
+  mra_as_agent_committer claude -p "$(cat <<PROMPT
 You are a code quality analyst. Generate a CONVENTIONS document for "$project" (type: $project_type).
 
 ## Your Task
@@ -151,7 +156,7 @@ _pkb_generate_api_surface() {
   local project="$1" project_dir="$2" project_type="$3"
   local lang_directive="$4" model="$5"
 
-  claude -p "$(cat <<PROMPT
+  mra_as_agent_committer claude -p "$(cat <<PROMPT
 You are an API analyst. Generate an API SURFACE document for "$project" (type: $project_type).
 
 ## Your Task
@@ -289,7 +294,7 @@ _pkb_generate_one_module() {
   local project="$1" mod_name="$2" mod_dir="$3"
   local project_type="$4" lang_directive="$5" model="$6"
 
-  claude -p "$(cat <<PROMPT
+  mra_as_agent_committer claude -p "$(cat <<PROMPT
 Analyze the module "$mod_name" in project "$project" and produce a concise summary.
 
 ## Your Task
@@ -335,7 +340,7 @@ _pkb_update_one_module() {
   local relevant_changes
   relevant_changes=$(echo "$changed_files" | grep "$module_name" || true)
 
-  claude -p "$(cat <<PROMPT
+  mra_as_agent_committer claude -p "$(cat <<PROMPT
 Update the module summary for "$module_name" based on recent changes.
 
 ## Current Summary
@@ -546,7 +551,7 @@ _pkb_update_sitemap() {
   current_sitemap=$(cat "$sitemap_file")
 
   local updated
-  updated=$(claude -p "$(cat <<PROMPT
+  updated=$(mra_as_agent_committer claude -p "$(cat <<PROMPT
 Update the project sitemap based on recent file changes.
 
 ## Current Sitemap
