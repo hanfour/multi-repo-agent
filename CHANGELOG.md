@@ -139,12 +139,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `- **[HIGH]** \`src/a.js:12\` — ...`; the gateway's fixed phrase
   `[HIGH] issue (blocking):` anywhere in a line, as in its list of findings
   it could not post inline, ``- `src/a.js:12` [HIGH] issue (blocking): ...``,
-  with or without the backticks; `REVIEW_INCOMPLETE`;
-  `## Cross-Project Impact`) makes it `mra` from a bot or the account mra
-  posts as (`--as-account`, else `ghAccounts[<owner>]` in the
-  config, else the account gh is logged in as); a severity prefix from any
-  other account makes it `unknown`, and all three make a commit whose GitHub
-  account is not known `unknown`. In a quoted text a blockquoted paragraph,
+  with or without the backticks; `REVIEW_INCOMPLETE`) makes it `mra` from a
+  bot or the account mra posts as (`--as-account`, else `ghAccounts[<owner>]`
+  in the config, else the account gh is logged in as); a severity prefix from
+  any other account makes it `unknown`, and both make a commit whose GitHub
+  account is not known `unknown`. The orchestrator's `Cross-Project Impact`
+  heading is a fixed heading, matched as rendered and copied too, so it marks
+  a text from any account. Of a pull request, only the messages of the commits
+  that wrote the lines asked about are quoted; another commit it lists may
+  belong to pull requests never looked up. In a quoted text a blockquoted paragraph,
   with the plain lines that continue it, is someone else's words and is not
   shown; a heading, fence, list item or rule after it ends it, and a plain
   line continues it only while a paragraph in it is open (not after a blank

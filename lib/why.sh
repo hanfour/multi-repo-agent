@@ -325,7 +325,10 @@ def quotes($paths):
        | {kind: "pr-body", sourceId: "pr-body", paragraph, text,
           author: $pr.author, origin: $pr.origin, url: $pr.url, sha256: $pr.sha256}]
      else [] end)
-  + [.commits[] | select(.message != "") | (.origin = commit_origin($acct)) as $c
+  # Only a commit that wrote the lines asked about: another commit the PR lists
+  # may belong to PRs that were never looked up, so its origin is not known.
+  + [.commits[] | select(.message != "") | select(.sha as $s | any($C[]; .commit == $s))
+     | (.origin = commit_origin($acct)) as $c
      | $c | pieces($c.origin)
      | {kind: "commit", sourceId: "commit-\($c.sha)", commit: $c.sha, paragraph, text,
         author: $c.author, authorName: $c.authorName, url: $c.url, sha256: $c.sha256, origin: $c.origin}]

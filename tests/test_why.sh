@@ -654,10 +654,14 @@ for body in "${HIDDEN[@]}"; do
   check "'${body%%$'\n'*}' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
   check "'${body%%$'\n'*}' from another account is mra" mra "$(origin_for mra-bot erin "$body")"
 done
-for body in $'**Status:** `REVIEW_INCOMPLETE`' $'Add a cache.\n\n## Cross-Project Impact\ndepends on: api#4'; do
-  check "'${body%%$'\n'*}' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
-  check "'${body%%$'\n'*}' from another account is human" human "$(origin_for mra-bot erin "$body")"
-done
+body=$'**Status:** `REVIEW_INCOMPLETE`'
+check "'$body' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
+check "'$body' from another account is human" human "$(origin_for mra-bot erin "$body")"
+# The orchestrator's heading is structural: from another account the text is
+# mixed, so it is not quoted, a person's own such heading included.
+body=$'Add a cache.\n\n## Cross-Project Impact\ndepends on: api#4'
+check "'Add a cache.' with the orchestrator's heading from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
+check "'Add a cache.' with the orchestrator's heading from another account is mixed" mixed "$(origin_for mra-bot erin "$body")"
 check "unmarked text from mra's account is human" human "$(origin_for mra-bot mra-bot 'We keep the cache because the API is rate limited.')"
 check "unmarked text from another account is human" human "$(origin_for mra-bot erin 'Why a loop here?')"
 check "unmarked text with mra's account undetermined is unknown" unknown "$(origin_for "" erin 'Why a loop here?')"
@@ -804,7 +808,7 @@ check "an mra dev PR from before the hidden marker counts too" mra "$(commit_ori
 pr2 2026-05-05T00:00:00Z "$DEV_BODY" "[$AGENT_C2,$(pr_commit "$OTHER" 'Keep tabs in the vendored file because the linter requires them' | committed_by "Alice Author" alice@example.invalid)]"
 out=$(why_json src/main.js:2 --as-account mra-bot)
 check "in a dev PR mra-dev committed to, mra-dev's commit is mra" mra "$(commit_origin 2 "$C2" "$out")"
-check "in a dev PR mra-dev committed to, the person's commit is unknown" unknown "$(commit_origin 2 "$OTHER" "$out")"
+check "in a dev PR mra-dev committed to, another commit is not quoted" "" "$(commit_origin 2 "$OTHER" "$out")"
 
 # A commit linked to an mra dev PR and also to a person's PR, or to a PR that
 # could not be read, is unknown: the agent's commit, from before mra-dev, may
@@ -1016,6 +1020,26 @@ fx "$(list_path "$API/commits/$CP/pulls")" '[]'
 out=$(why_json src/pmk.js:1 --as-account mra-bot)
 check "a blamed commit by the gateway's committer is mra" mra "$(jq -r '.candidates[0].origin' <<<"$out")"
 
+# Only the message of the commit that wrote the lines is quoted. Another commit
+# a PR lists may belong to PRs that were never looked up (an older agent commit
+# merged into a person's release PR from its own mra dev PR), so its origin is
+# not known, and its message is not quoted.
+NEIGHBOUR=$(pr_commit "$OTHER" "$MACHINE" | committed_by "Alice Author" alice@example.invalid)
+pr2 2026-07-06T00:00:00Z 'Release the reformat.' "[$PERSON_C2,$NEIGHBOUR]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "the commit that wrote the lines is still quoted" human "$(commit_origin 2 "$C2" "$out")"
+check "another commit the PR lists is not quoted" "" "$(commit_origin 2 "$OTHER" "$out")"
+lacks "text: another commit the PR lists is not quoted" "$MACHINE" \
+  "$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)"
+
+# The orchestrator's pull request, rendered and copied whole into another
+# person's body: no `##`, no hidden marker, only the heading text is left.
+fx "$API/pulls/2" "$(pr_json 2 $'Summary\n\n'"$MACHINE"$'\n\nCross-Project Impact\n\ndepended on by: billing-ui\n\nTest Plan\n\n- [ ] tests pass' 2026-07-07T00:00:00Z "$MERGE_2" "$C2" bob)"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a copied orchestrator body from another account is mixed" mixed "$(jq -r '.evidence[] | select(.number == 2) | .quotes[] | select(.kind == "pr-body") | .origin' <<<"$out")"
+lacks "text: a copied orchestrator body is not quoted" "$MACHINE" \
+  "$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)"
+
 # `mra why` prints no quote that is not a person's, and no message of a commit
 # that is not.
 pr2 2026-07-05T00:00:00Z $'Reformat\n\n<!-- mra:dev-pr -->' "[$AGENT_C2]"
@@ -1149,7 +1173,8 @@ for msg in "$IMPACT" "$INCOMPLETE" "$FINDING" "$PMK_FINDING"; do
   for name in mra-bot 'Alice Author'; do
     i=$((i + 1))
     nopr_commit "own$i.js" "$msg" GIT_AUTHOR_NAME="$name" >/dev/null
-    check "a commit with no PR by '$name' carrying '${msg%%$'\n'*}' is unknown" unknown "$(cand_origin "own$i.js")"
+    want=unknown; [[ "$msg" == "$IMPACT" ]] && want=mixed
+    check "a commit with no PR by '$name' carrying '${msg%%$'\n'*}' is $want" "$want" "$(cand_origin "own$i.js")"
     lacks "text: it is not printed" "v1 will be retired" "$(why_text "own$i.js")"
   done
 done
