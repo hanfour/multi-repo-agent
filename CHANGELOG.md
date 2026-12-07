@@ -179,10 +179,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (from GitHub's commit payload for a PR's commits, from git for a blamed
   commit). A commit by GitHub's web-flow committer (a squash or rebase merged
   in the browser) carries text GitHub assembled, its squashed PR's commit
-  messages included: it is `mra` or `bot` when its PRs are, `human` only
-  when every PR it belongs to is `human`, was read with its whole commit
-  list, and lists no commit but itself that is not `human`, and `unknown`
-  otherwise, a person's release PR carrying it or not. A commit the person committed that belongs to any PR of mra's is
+  messages included: it is `mra` or `bot` when its PRs are and `unknown`
+  otherwise, never `human`, because the PR it was squashed from need not be
+  among those looked up; the PR's own body is quoted instead. A commit the person committed that belongs to any PR of mra's is
   `unknown`, whatever other PRs it also belongs to, the conservative
   treatment of agent commits from before mra-dev that a person's PR later
   carried (a PR body that is `mixed` counts as mra's here);

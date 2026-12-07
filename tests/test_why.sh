@@ -953,7 +953,7 @@ out=$(why_json src/main.js:2 --as-account mra-bot)
 check "a web-flow commit of an mra PR is mra" mra "$(commit_origin 2 "$C2" "$out")"
 pr2 2026-07-03T00:00:00Z "$REASON" "[$WEB_C2]"
 out=$(why_json src/main.js:2 --as-account mra-bot)
-check "a web-flow commit of a person's PR is human" human "$(commit_origin 2 "$C2" "$out")"
+check "a web-flow commit of a person's PR is unknown: GitHub assembled its message" unknown "$(commit_origin 2 "$C2" "$out")"
 pr2 2026-07-04T00:00:00Z $'Reformat\n\n<!-- mra:pr -->' "[$PERSON_C2]"
 out=$(why_json src/main.js:2 --as-account mra-bot)
 check "a person's commit in an orchestrator PR is unknown, not human" unknown "$(commit_origin 2 "$C2" "$out")"
@@ -974,9 +974,10 @@ text=$("$MRA" why "$PROJECT" src/web.js:1 --as-account mra-bot 2>/dev/null)
 lacks "text: a commit of unknown origin is not quoted" "because the page needs one" "$text"
 fx_unfail "$(list_path "$API/commits/$CW/pulls")"
 
-# A web-flow squash writes the squashed PR's commit messages into its own: it is
-# human only when every commit of every PR it belongs to is a person's, and
-# every one of those commit lists was read whole. Here it was squashed from PR
+# A web-flow squash writes the squashed PR's commit messages into its own, and
+# the PR it came from need not be among the PRs looked up (a release PR can
+# carry it next to the commit asked about). So a web-flow commit is never a
+# person's: its PR's own body is quoted instead. Here it was squashed from PR
 # 10 and later carried by a person's release PR 2.
 SQUASH_MSG=$'Reformat with four-space indent (#10)\n\n* '"$MACHINE"
 WEB_S=$(pr_commit "$C2" "$SQUASH_MSG" | committed_by GitHub noreply@github.com)
@@ -1005,9 +1006,9 @@ out=$(why_json src/main.js:2 --as-account mra-bot)
 check "a web-flow squash of a PR whose commits were not all read is unknown" unknown "$(commit_origin 2 "$C2" "$out")"
 web_squash 2026-09-03T00:00:00Z "[$PERSON_10]"
 out=$(why_json src/main.js:2 --as-account mra-bot)
-check "a web-flow squash whose every PR and commit is a person's is human" human "$(commit_origin 2 "$C2" "$out")"
+check "a web-flow squash is unknown even when every PR and commit is a person's" unknown "$(commit_origin 2 "$C2" "$out")"
 out=$(why_json src/web.js:1 --as-account mra-bot)
-check "a blamed web-flow commit whose every PR and commit is a person's is human" human "$(jq -r '.candidates[0].origin' <<<"$out")"
+check "a blamed web-flow commit is unknown even when every PR and commit is a person's" unknown "$(jq -r '.candidates[0].origin' <<<"$out")"
 fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 'x' 2026-06-01T00:00:00Z "$MERGE_2" "$C2")]"
 fx "$(list_path "$API/commits/$CW/pulls")" '[]'
 rm -f "$STORE/commit-prs/$C2.json" "$STORE/commit-prs/$CW.json"
