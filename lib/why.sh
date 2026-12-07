@@ -153,19 +153,20 @@ _why_candidates() {
 }
 
 # _why_commit_facts <project-dir> <sha> <slug>: a blamed commit as git holds it.
-# Its origin here is mra when a machine committer made it and otherwise
-# provisional: the assembled answer settles it from the commit's PRs.
+# Git names no GitHub account, so its author is a display name (authorName),
+# never a login. Its origin here is mra when a machine committer made it, bot
+# when a bot authored or committed it, and otherwise provisional: the
+# assembled answer settles it from its message and its PRs.
 _why_commit_facts() {
-  local dir="$1" sha="$2" slug="$3"
-  jq -cn --arg a "$(git -C "$dir" log -1 --format=%an "$sha")" \
-    --arg d "$(git -C "$dir" log -1 --format=%aI "$sha")" \
-    --arg m "$(git -C "$dir" log -1 --format=%B "$sha")" \
-    --arg ce "$(git -C "$dir" log -1 --format=%ce "$sha")" \
+  local dir="$1" sha="$2" slug="$3" f
+  f=$(git -C "$dir" log -1 --format='%an%x1f%ae%x1f%cn%x1f%ce%x1f%aI' "$sha")
+  jq -cn --arg f "$f" --arg m "$(git -C "$dir" log -1 --format=%B "$sha")" \
     --argjson machine "$(_why_machine_committers)" \
-    --arg url "${slug:+https://github.com/$slug/commit/$sha}" \
-    '{author: $a, date: $d, message: $m, committerEmail: $ce,
-      origin: (if any($machine[]; . == ($ce | ascii_downcase)) then "mra" else "human" end),
-      url: (if $url == "" then null else $url end)}'
+    --arg url "${slug:+https://github.com/$slug/commit/$sha}" "$_WHY_ORIGIN_JQ"'
+    ($f | split("\u001f")) as $g
+    | {authorName: $g[0], authorEmail: $g[1], committerName: $g[2], committerEmail: $g[3],
+       date: $g[4], message: $m, url: (if $url == "" then null else $url end)}
+    | .origin = (if any($machine[]; . == ($g[3] | ascii_downcase)) then "mra" elif why_bot then "bot" else "human" end)'
 }
 
 # _why_commit_diff <project-dir> <sha> <path>...: what the commit changed in
@@ -291,7 +292,7 @@ def machine_prs($prs):
   $prs != null and ($prs | length) > 0 and all($prs[]; pr_origin(.) | . == "mra" or . == "mixed");
 def commit_origin($acct):
   (.sha // .commit) as $s | prs_of($s) as $prs
-  | why_marked($acct; $hidden; $marker; $finding; $own) as $m
+  | why_marked($acct; $M) as $m
   | (if .origin == "mra" or .origin == "bot" then .origin
      elif (.committerEmail // "" | ascii_downcase) == $webFlow then prs_origin($prs)
      elif machine_prs($prs) then (if older_dev_commit($s) then "mra" else "unknown" end)
@@ -337,7 +338,8 @@ def quotes($paths):
   | map(select(.text | says_something));
 
 ($EV | map({key: (.number | tostring), value: .}) | from_entries) as $byN
-| ($C | map(.prLookup = $LOOKUP[.commit] | .origin = commit_origin($ACCT.login // ""))
+| ($C | map(.prLookup = $LOOKUP[.commit] | .origin = commit_origin($ACCT.login // "")
+            | .quotable = (if .origin == "human" then why_quotable else [] end))
       | map(. as $c | .prs = [($c.prLookup.numbers // [])[] | tostring | $byN[.] // null
             | select(. != null)
             | {number, relation: relation($c.commit), url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)")}]
@@ -439,8 +441,7 @@ why_lookup() {
     --arg sha "$sha" --arg path "$path" --argjson start "$start" --argjson end "$end" \
     --argjson minChars "$_WHY_MIN_QUOTE_CHARS" \
     --arg devPr "$_WHY_MRA_DEV_PR_RE" --arg agentEmail "${MRA_AGENT_COMMITTER[1]}" \
-    --arg hidden "$_WHY_MRA_HIDDEN_RE" --arg marker "$_WHY_MRA_MARKER_RE" --arg own "$_WHY_MRA_OWN_RE" \
-    --arg finding "$_WHY_MRA_FINDING_RE" --arg webFlow "$_WHY_WEB_FLOW_COMMITTER" \
+    --argjson M "$(_why_markers)" --arg webFlow "$_WHY_WEB_FLOW_COMMITTER" \
     --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
     --argjson SHALLOW "$([[ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] && echo true || echo false)" \
     --slurpfile Nf "$tmp/normal.json" --slurpfile Wf "$tmp/ws.json" \

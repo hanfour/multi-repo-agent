@@ -142,9 +142,19 @@ PF=$(commit 2026-01-19T10:00:00Z $'Retain bounded retries\n\nHuman rationale.\n\
 printf 'a\nb\n' > "$SEED/src/summary.js"
 git -C "$SEED" add -A
 PS=$(commit 2026-01-20T10:00:00Z $'Keep the summary\n\n## MRA Code Review Summary\n\n'"$MACHINE")
+# A person's commit whose first paragraph quotes machine text, and one that is
+# a finding as mra lists it.
+printf 'a\nb\n' > "$SEED/src/quote.js"
+git -C "$SEED" add -A
+PQ=$(commit 2026-01-21T10:00:00Z $'> '"$MACHINE"$'\n\nKeep retries bounded because writes repeat.')
+printf 'a\nb\n' > "$SEED/src/listed.js"
+git -C "$SEED" add -A
+PL=$(commit 2026-01-22T10:00:00Z "- **[HIGH]** \`src/a.js:12\` — $MACHINE")
 git -C "$SEED" checkout -q -b pastemod
 printf 'a\nB\n' > "$SEED/src/paste.js"
 printf 'a\nB\n' > "$SEED/src/summary.js"
+printf 'a\nB\n' > "$SEED/src/quote.js"
+printf 'a\nB\n' > "$SEED/src/listed.js"
 git -C "$SEED" commit -qam "change paste and summary"
 git -C "$SEED" push -q origin pastebase pastemod
 git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod ws2mod spbase spmod injbase injmod tblbase tblmod \
@@ -220,6 +230,8 @@ for c in "$SA1" "$SA2" "$SB" "$SC"; do fx "$(list_path "$API/commits/$c/pulls")"
 fx "$(list_path "$API/commits/$AG/pulls")" '[]'
 fx "$(list_path "$API/commits/$PF/pulls")" '[]'
 fx "$(list_path "$API/commits/$PS/pulls")" '[]'
+fx "$(list_path "$API/commits/$PQ/pulls")" '[]'
+fx "$(list_path "$API/commits/$PL/pulls")" '[]'
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -710,6 +722,14 @@ lacks "nor its subject" "Retain bounded retries" "$paste"
 lacks "nor the subject of one carrying mra's summary" "Keep the summary" "$paste"
 contains "a commit carrying a finding is of unknown author" "### commit ${PF:0:7}, no PR, its author is not known; its subject is not shown" "$paste"
 contains "a person's commit carrying mra's summary says so" "### commit ${PS:0:7}, no PR, its message contains machine-written text; its subject is not shown" "$paste"
+contains "a commit whose subject is a blockquote does not show it" "### commit ${PQ:0:7}, no PR, its subject is quoted from someone else and is not shown" "$paste"
+contains "a commit that is a listed finding is of unknown author" "### commit ${PL:0:7}, no PR, its author is not known; its subject is not shown" "$paste"
+
+# A heading after a blockquote ends it: the person's reason under it is quoted.
+pr1_by 25 dave $'> The earlier author preferred retries.\n## Decision\nWe keep retries bounded because repeated writes corrupt balances.'
+s=$(MRA_REVIEW_WHY_MAX_QUOTES=10 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+contains "a reason after a blockquote is quoted" "We keep retries bounded because repeated writes corrupt balances." "$s"
+lacks "the blockquote is not" "preferred retries" "$s"
 
 if [[ -n "${MRA_TEST_SHOW_SECTION:-}" ]]; then
   printf '%s\n' "$section"; printf '%s\n' "$notes"; printf '%s\n' "$small"; printf "%s\n" "$odd_header" "$bad" "$sp"

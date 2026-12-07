@@ -20,12 +20,21 @@ def who:
   elif .authorName then "\(.authorName), no GitHub account (\(.origin))"
   else "no recorded author (\(.origin))" end;
 def q: "\u0027\(.)\u0027";
+# A commit message is printed only by its quotable paragraphs (why_quotable in
+# lib/why-evidence.sh), and its subject only when its first paragraph is one.
+def first_line: if (.quotable[0].paragraph // -1) == 0 then (.quotable[0].text | subject) else null end;
 def said:
-  if .origin == "human" then "The commit message by \(.author), \(.date), says: \(.message | q)"
+  if .origin == "human" then
+    (if (.quotable // [] | length) > 0
+     then "The commit message by \(.authorName), \(.date), says: \(.quotable | map(.text) | join("\n\n") | q)"
+     else "Its message by \(.authorName) quotes someone else, so it is not quoted." end)
   elif .origin == "mra" then "It was written by mra (committer \(.committerEmail // "unknown")), so its message is not quoted."
+  elif .origin == "bot" then "It was written by a bot (committer \(.committerEmail // "unknown")), so its message is not quoted."
   elif .origin == "mixed" then "Its message contains machine-written text, so it is not quoted (committer \(.committerEmail // "unknown"))."
   else "Who wrote its message is not known (committer \(.committerEmail // "unknown")), so it is not quoted." end;
-def subject_of: if .origin == "human" then (.message | subject) else "(message not quoted: \(.origin))" end;
+def subject_of:
+  if .origin != "human" then "(message not quoted: \(.origin))"
+  else (first_line // "(subject not quoted: it quotes someone else)") end;
 def status_text:
   .status + (if .missing then " (\(.missing))" elif .error then " (\(.error))" else "" end);
 def quote_line:

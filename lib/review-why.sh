@@ -258,8 +258,11 @@ def pr_group:
     ($ev | evidence_lines);
 def commit_group:
   .[0].c as $c
-  | (if $c.origin == "human" then ". Commit subject: \"\($c.message | subject)\""
+  | (if $c.origin == "human" then
+       (if ($c.quotable[0].paragraph // -1) == 0 then ". Commit subject: \"\($c.quotable[0].text | subject)\""
+        else ", its subject is quoted from someone else and is not shown" end)
      elif $c.origin == "mra" then ", written by mra; its subject is not shown"
+     elif $c.origin == "bot" then ", written by a bot; its subject is not shown"
      elif $c.origin == "mixed" then ", its message contains machine-written text; its subject is not shown"
      else ", its author is not known; its subject is not shown" end) as $subject
   | (if $c.prLookup.status != "complete" then
