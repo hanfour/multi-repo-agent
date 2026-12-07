@@ -855,6 +855,13 @@ for underline in '---' '==='; do
   out=$(why_json src/main.js:2 --as-account mra-bot)
   check "a Setext heading ($underline) is not quoted as a reason" "[\"$REASON\"]" "$(body_quotes "$out" | jq -c 'map(.text)')"
 done
+# The hidden marker review-post.sh ends every body with outlives an edit that
+# removes the visible heading.
+review_marker=$(source "$MRA_DIR/lib/review-post.sh"; printf '%s' "${MRA_REVIEW_MARKER:-}")
+EDITED_SUMMARY=$'The change looks safe.\n\n## Rollout\n\nShip it behind a flag.\n\n'"$review_marker"
+for who in mra-bot erin; do
+  check "a posted review body with its heading edited out is still mra's (@$who)" mra "$(origin_for mra-bot "$who" "$EDITED_SUMMARY")"
+done
 # An old gateway summary carries no hidden marker; its footer closes it.
 check "an old gateway summary from mra's account is mra's whole" mra \
   "$(origin_for mra-bot mra-bot $'The change looks safe and well tested.\n\nIt keeps the retry bound.\n\nMRA artifact: deadbeef')"

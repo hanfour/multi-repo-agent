@@ -132,7 +132,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mra's account could not be determined (the output then says so once);
   `human` otherwise, including unmarked text from mra's account, which is
   that account owner's own. mra marks what it posts that had no hidden
-  marker: an inline finding ends with `<!-- mra:finding -->`, a `mra dev` PR
+  marker: an inline finding ends with `<!-- mra:finding -->`, a review
+  summary, the follow-up comment listing findings that could not go inline
+  and the fallback PR comment with `<!-- mra:review -->` (so one stays mra's
+  after an edit removes its visible heading), a `mra dev` PR
   body with `<!-- mra:dev-pr -->`, every body `mra_pr_create` posts (the
   launch orchestrator's template included) with `<!-- mra:pr -->`, and the
   body `mra branch pr` builds from the commits, as gh's `--fill` would, with
