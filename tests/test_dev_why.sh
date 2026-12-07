@@ -6,6 +6,7 @@ set -uo pipefail
 
 MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$MRA_DIR/lib/colors.sh"
+source "$MRA_DIR/lib/agent-identity.sh"
 source "$MRA_DIR/lib/dev-agent.sh"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/mra-dev-why.XXXXXX")
@@ -15,6 +16,8 @@ ok()   { echo "PASS: $1"; passes=$((passes + 1)); }
 fail() { echo "FAIL: $1"; errors=$((errors + 1)); }
 
 config_get() { printf 'null'; }
+unset GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$TMP/widget"
 cat > "$TMP/claude" <<STUB
 #!/usr/bin/env bash
@@ -25,6 +28,7 @@ while [[ \$# -gt 0 ]]; do
   esac
   shift
 done
+printf '%s %s' "\${GIT_COMMITTER_NAME-unset}" "\${GIT_COMMITTER_EMAIL-unset}" > "$TMP/committer"
 STUB
 chmod +x "$TMP/claude"
 export MRA_DEV_CLAUDE_BIN="$TMP/claude"
@@ -58,6 +62,30 @@ _dev_run_agent "$TMP/widget" fix "- [HIGH] a.js:1 — x" widget >/dev/null
 MRA_DEV_ALLOWED_TOOLS="Read,Edit" _dev_run_agent "$TMP/widget" implement "x" widget >/dev/null
 [[ "$(arg_after --allowedTools)" == "Read,Edit" ]] \
   && ok "MRA_DEV_ALLOWED_TOOLS still overrides the default" || fail "override lost: [$(arg_after --allowedTools)]"
+
+# The agent commits as the person, with mra-dev as committer, so `mra why`
+# can tell its commit messages from the person's. The caller's shell is left
+# as it was.
+AGENT_COMMITTER="mra-dev mra-dev@users.noreply.github.com"
+_dev_run_agent "$TMP/widget" implement "x" widget >/dev/null
+[[ "$(cat "$TMP/committer")" == "$AGENT_COMMITTER" ]] \
+  && ok "the agent runs with committer mra-dev" || fail "agent committer: [$(cat "$TMP/committer")]"
+[[ -z "${GIT_COMMITTER_NAME-}${GIT_COMMITTER_EMAIL-}" ]] \
+  && ok "the caller's environment keeps no committer" || fail "committer leaked into the caller"
+
+git init -q "$TMP/repo"
+git -C "$TMP/repo" config user.name "Pat Person"
+git -C "$TMP/repo" config user.email pat@example.invalid
+cat > "$TMP/committing-claude" <<'STUB'
+#!/usr/bin/env bash
+printf 'x\n' > agent.txt && git add agent.txt && git commit -qm "feat: add agent.txt"
+STUB
+chmod +x "$TMP/committing-claude"
+MRA_DEV_CLAUDE_BIN="$TMP/committing-claude" _dev_run_agent "$TMP/repo" implement "x" repo >/dev/null
+who=$(git -C "$TMP/repo" log -1 --format='%an <%ae> / %cn <%ce>')
+[[ "$who" == "Pat Person <pat@example.invalid> / mra-dev <mra-dev@users.noreply.github.com>" ]] \
+  && ok "an agent's commit keeps the person as author and names mra-dev as committer" \
+  || fail "agent commit identity: [$who]"
 
 echo "---"; echo "Passed: $passes"; echo "Failed: $errors"
 exit $((errors > 0 ? 1 : 0))
