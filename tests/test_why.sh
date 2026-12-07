@@ -577,7 +577,7 @@ ev3=$(jq -c '.evidence[] | select(.number == 3)' <<<"$out")
 check "an older-schema snapshot is not answered from" no "$(jq -r 'if .freshness.status == "unverified" then "yes" else "no" end' <<<"$ev3")"
 fx_unfail "$API/pulls/3"
 out=$(why_json src/main.js:4-6 --as-account mra-bot)
-check "an older-schema snapshot is captured again" 3 "$(jq -r .schema "$STORE/prs/3/evidence.json")"
+check "an older-schema snapshot is captured again" 4 "$(jq -r .schema "$STORE/prs/3/evidence.json")"
 
 # The account mra posts as cannot be determined: nothing unmarked is human.
 fx_fail user 'gh: Bad credentials (HTTP 401)'
@@ -846,7 +846,20 @@ out=$(why_json src/main.js:7 --as-account mra-bot)
 check "a blamed commit by the person, read locally, is human" human "$(jq -r '.candidates[0].origin' <<<"$out")"
 text=$("$MRA" why "$PROJECT" src/agent.js:1 --as-account mra-bot 2>/dev/null)
 lacks "text: a commit by mra-dev with no PR is not quoted" "because the loop needs one" "$text"
-contains "text: a commit by mra-dev with no PR says why it is not quoted" "written by mra (committer $AGENT_EMAIL)" "$text"
+contains "text: a commit by mra-dev with no PR says why it is not quoted" "written by mra (author alice@example.invalid, committer $AGENT_EMAIL)" "$text"
+# An agent's commit the person rebased locally: git keeps mra-dev as author and
+# puts the person in as committer. Read locally, it is still mra's.
+printf 'export const rebased = 1;\n' > "$SEED/src/rebased.js"
+git -C "$SEED" add -A
+CR=$(GIT_AUTHOR_NAME=mra-dev GIT_AUTHOR_EMAIL="$AGENT_EMAIL" commit "2026-01-11T10:00:00Z" -m "Add the rebased constant because the agent chose it")
+git -C "$SEED" push -q origin main
+git -C "$PROJECT_DIR" fetch -q "$ORIGIN" main:refs/remotes/origin/main
+fx "$(list_path "$API/commits/$CR/pulls")" '[]'
+out=$(why_json src/rebased.js:1 --as-account mra-bot)
+check "a blamed commit authored by mra-dev and committed by the person, read locally, is mra" mra "$(jq -r '.candidates[0].origin' <<<"$out")"
+text=$("$MRA" why "$PROJECT" src/rebased.js:1 --as-account mra-bot 2>/dev/null)
+lacks "text: a rebased agent commit with no PR is not quoted" "because the agent chose it" "$text"
+contains "text: a rebased agent commit names both identities" "written by mra (author $AGENT_EMAIL, committer alice@example.invalid)" "$text"
 
 # --- origin is decided for the whole text ---------------------------------------
 # A text with a machine marker anywhere in it, blockquoted, fenced or under any
@@ -1047,6 +1060,26 @@ text=$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)
 lacks "text: an mra PR body is not quoted" "the author @alice (mra)" "$text"
 lacks "text: an mra commit message is not quoted" "because the style guide changed" "$text"
 lacks "text: the subject of an mra commit is not printed" "Reformat with four-space indent ->" "$text"
+
+# An agent's commit the person rebased locally, linked only to the person's
+# release PR: GitHub lists mra-dev as its author and the person as committer.
+REBASED_C2=$(pr_commit "$C2" 'Reformat with four-space indent because the style guide changed' \
+  | jq -c --arg e "$AGENT_EMAIL" '.commit.author += {name: "mra-dev", email: $e} | .author = {login: "mra-dev", type: "User"}' | committed_by "Alice Author" alice@example.invalid)
+pr2 2026-07-08T00:00:00Z 'Release the reformat.' "[$REBASED_C2]"
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a rebased agent commit in a person's PR is mra" mra "$(commit_origin 2 "$C2" "$out")"
+check "a commit's author email is kept in the evidence" "$AGENT_EMAIL" \
+  "$(jq -r --arg s "$C2" '.commits[] | select(.sha == $s) | .authorEmail' "$STORE/prs/2/evidence.json")"
+lacks "text: a rebased agent commit in a person's PR is not quoted" "because the style guide changed" \
+  "$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)"
+
+# A snapshot from schema 3 has no authorEmail: it is a miss, not an answer.
+jq '.schema = 3 | del(.commits[].authorEmail)' "$STORE/prs/2/evidence.json" > "$TMP/old3.json" && cp "$TMP/old3.json" "$STORE/prs/2/evidence.json"
+fx_fail "$API/pulls/2" 'gh: Server Error (HTTP 502)'
+out=$(why_json src/main.js:2 --as-account mra-bot)
+check "a schema 3 snapshot is not answered from" no \
+  "$(jq -r '[.evidence[] | select(.number == 2) | .freshness.status == "unverified"] | if any then "yes" else "no" end' <<<"$out")"
+fx_unfail "$API/pulls/2"
 
 # A snapshot from schema 2 has no committerEmail: it is a miss, not an answer.
 jq '.schema = 2 | del(.commits[].committerEmail)' "$STORE/prs/2/evidence.json" > "$TMP/old2.json" && cp "$TMP/old2.json" "$STORE/prs/2/evidence.json"

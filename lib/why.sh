@@ -154,19 +154,19 @@ _why_candidates() {
 
 # _why_commit_facts <project-dir> <sha> <slug>: a blamed commit as git holds it.
 # Git names no GitHub account, so its author is a display name (authorName),
-# never a login. Its origin here is mra when a machine committer made it, bot
-# when a bot authored or committed it, and otherwise provisional: the
+# never a login. Its origin here is mra when a machine identity authored or
+# committed it, bot when a bot did, and otherwise provisional: the
 # assembled answer settles it from its message and its PRs.
 _why_commit_facts() {
   local dir="$1" sha="$2" slug="$3" f
   f=$(git -C "$dir" log -1 --format='%an%x1f%ae%x1f%cn%x1f%ce%x1f%aI' "$sha")
   jq -cn --arg f "$f" --arg m "$(git -C "$dir" log -1 --format=%B "$sha")" \
-    --argjson machine "$(_why_machine_committers)" \
+    --argjson machine "$(_why_machine_emails)" \
     --arg url "${slug:+https://github.com/$slug/commit/$sha}" "$_WHY_ORIGIN_JQ"'
     ($f | split("\u001f")) as $g
     | {authorName: $g[0], authorEmail: $g[1], committerName: $g[2], committerEmail: $g[3],
        date: $g[4], message: $m, url: (if $url == "" then null else $url end)}
-    | .origin = (if any($machine[]; . == ($g[3] | ascii_downcase)) then "mra" elif why_bot then "bot" else "human" end)'
+    | .origin = (if why_machine_commit($machine) then "mra" elif why_bot then "bot" else "human" end)'
 }
 
 # _why_commit_diff <project-dir> <sha> <path>...: what the commit changed in
@@ -250,7 +250,7 @@ _why_check_path() {
 # place of the paragraph that does.
 #
 # A commit's origin is human only when it is known to be:
-# - a machine committer (mra-dev, the gateway's) makes it mra;
+# - a machine author or committer (mra-dev, the gateway's) makes it mra;
 # - its message goes by the rule every text does: one carrying a machine marker
 #   is never human, whoever committed it;
 # - GitHub's web-flow committer (a squash or rebase merged in the browser)
@@ -270,7 +270,7 @@ _why_check_path() {
 # here that list it.
 _WHY_MIN_QUOTE_CHARS=6
 _WHY_ASSEMBLE_JQ='
-def agent_commit: (.committerEmail // "" | ascii_downcase) == ($agentEmail | ascii_downcase);
+def agent_commit: why_machine_commit([$agentEmail | ascii_downcase]);
 def ev_of($n): [$EV[] | select(.number == $n)][0];
 def older_dev_prs:
   [$EV[] | select(((.pr.body // "") | test($devPr)) and (any(.commits[]; agent_commit) | not)) | .number];
@@ -451,7 +451,7 @@ why_lookup() {
   out=$(jq -s --arg project "$project" --arg slug "$slug" --arg ref "$ref" --arg refSource "$ref_source" \
     --arg sha "$sha" --arg path "$path" --argjson start "$start" --argjson end "$end" \
     --argjson minChars "$_WHY_MIN_QUOTE_CHARS" \
-    --arg devPr "$_WHY_MRA_DEV_PR_RE" --arg agentEmail "${MRA_AGENT_COMMITTER[1]}" \
+    --arg devPr "$_WHY_MRA_DEV_PR_RE" --arg agentEmail "${MRA_AGENT_IDENTITY[1]}" \
     --argjson M "$(_why_markers)" --arg webFlow "$_WHY_WEB_FLOW_COMMITTER" \
     --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
     --argjson SHALLOW "$([[ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] && echo true || echo false)" \

@@ -113,8 +113,10 @@ could type makes its message unknown, and a commit a bot authored or committed
 is a bot's. So when mra posts under the same account that opens
 the pull requests, that account's unmarked text, such as its PR bodies and
 replies, is quoted as the person's. A commit message is a person's only when
-that is known: a commit by `mra-dev` (mra's agents, including `mra ask` and
-every agent run that could reach `git`) or by the gateway's committer is mra's;
+that is known: mra's agents (including `mra ask` and every agent run that
+could reach `git`) commit as `mra-dev`, author and committer, so a commit
+authored or committed by `mra-dev` is mra's, even after a person rebased it
+and became its committer, and so is one by the gateway's committer;
 a commit message with machine-written text in it is never a person's; a commit squashed in GitHub's web interface takes its PR's origin and is
 unknown when the PR cannot be read; a commit the person committed into PRs
 that are all mra's is unknown, since older agent commits carried the person's

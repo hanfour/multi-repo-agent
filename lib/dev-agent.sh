@@ -61,8 +61,8 @@ PROMPT
   # TASK 0 FINDING: `claude -p` writes relative to its CWD, NOT --add-dir
   # (--add-dir only grants access). cd into the repo so the agent's Write/Edit/git
   # ops land in the target. --setting-sources project bypasses user plugins that break -p.
-  # Its commits name mra-dev as committer (lib/agent-identity.sh).
-  ( cd "$dir" && mra_as_agent_committer "$bin" -p "$prompt" \
+  # Its commits name mra-dev as author and committer (lib/agent-identity.sh).
+  ( cd "$dir" && mra_as_agent "$bin" -p "$prompt" \
       --append-system-prompt-file "$mra_dir/agents/sub-agent.md" \
       --allowedTools "$tools" \
       --setting-sources project \

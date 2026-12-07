@@ -172,15 +172,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   name is not taken for a login, so the commit has no author and is
   `unknown`.
   A commit message is `human` only when that is known. mra's agents commit
-  under the person's name with committer
-  `GIT_COMMITTER_NAME=mra-dev`,
-  `GIT_COMMITTER_EMAIL=mra-dev@users.noreply.github.com`: the `mra dev`
-  agent, the launch orchestrator (and so its sub-agents), `mra ask`, every run
-  through `claude_invoke`, the PKB builders, the test audit, the review
-  Action's claude and the PRD scaffold's own commits. A commit with that
-  committer, or the gateway's `pmk-bot@users.noreply.github.com`, is `mra`
-  (from GitHub's commit payload for a PR's commits, from git for a blamed
-  commit). A commit by GitHub's web-flow committer (a squash or rebase merged
+  as mra-dev, author and committer (`GIT_AUTHOR_*` and `GIT_COMMITTER_*` set
+  to `mra-dev` and `mra-dev@users.noreply.github.com` by `mra_as_agent`): the
+  `mra dev` agent, the launch orchestrator (and so its sub-agents), `mra ask`,
+  every run through `claude_invoke`, the PKB builders, the test audit, the
+  review Action's claude and the PRD scaffold's own commits. The author is set
+  too because a person who rebases an agent's commit locally becomes its
+  committer while git keeps the author; on GitHub these commits now show
+  mra-dev as their author. A commit whose author or committer is mra-dev, or
+  whose committer is the gateway's `pmk-bot@users.noreply.github.com`, is
+  `mra` (from GitHub's commit payload for a PR's commits, from git for a
+  blamed commit), whichever PRs carry it. A commit by GitHub's web-flow committer (a squash or rebase merged
   in the browser) carries text GitHub assembled, its squashed PR's commit
   messages included: it is `mra` or `bot` when its PRs are and `unknown`
   otherwise, never `human`, because the PR it was squashed from need not be
@@ -189,8 +191,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   treatment of agent commits from before mra-dev that a person's PR later
   carried (a PR body that is `mixed` counts as mra's here);
   it is `mra` when every PR is an `mra dev` PR with no mra-dev commits. A
-  `Co-Authored-By` trailer is not a marker. Snapshots are schema 3, which
-  keeps each commit's `committerEmail`; an earlier snapshot is read again.
+  `Co-Authored-By` trailer is not a marker. Snapshots are schema 4, which
+  keeps each commit's `authorEmail` and `committerEmail`; an earlier snapshot
+  is read again.
   A commit message, a blamed commit's with no PR included, goes by the same
   whole-text rule. A blamed commit's git author name is `authorName` in
   `mra why --json` and is never compared with mra's account. A commit message

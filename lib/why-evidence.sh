@@ -81,19 +81,20 @@ _WHY_PMK_COMMITTER=pmk-bot@users.noreply.github.com
 # GitHub's committer for a squash or rebase merged in its web interface.
 _WHY_WEB_FLOW_COMMITTER=noreply@github.com
 
-# Committer emails whose commits are machine-written: mra's agent committer
-# (lib/agent-identity.sh) and the gateway's. Read when called, since
+# Emails whose commits are machine-written: mra's agent identity
+# (lib/agent-identity.sh) and the gateway's committer. Read when called, since
 # lib/agent-identity.sh may be sourced after this file.
-_why_machine_committers() {
-  jq -cn '$ARGS.positional | map(ascii_downcase)' --args "${MRA_AGENT_COMMITTER[1]}" "$_WHY_PMK_COMMITTER"
+_why_machine_emails() {
+  jq -cn '$ARGS.positional | map(ascii_downcase)' --args "${MRA_AGENT_IDENTITY[1]}" "$_WHY_PMK_COMMITTER"
 }
 
 # why_origin labels a whole text, from its author and its body. A commit whose
-# committer is a machine committer is mra's, whoever authored it. Otherwise a
-# marker decides (why_marked), then the author: a bot is `bot`; unmarked text
-# from the account mra posts as is the account owner's own words, so `human`,
-# since that account is a person's as often as a bot's; with that account
-# undetermined, or with no author, `unknown`. Only `human` texts are quoted.
+# author or committer email is a machine one (why_machine_commit) is mra's.
+# Otherwise a marker decides (why_marked), then the author: a bot is `bot`;
+# unmarked text from the account mra posts as is the account owner's own
+# words, so `human`, since that account is a person's as often as a bot's;
+# with that account undetermined, or with no author, `unknown`. Only `human`
+# texts are quoted.
 # GitHub logins and emails are case-insensitive, so both sides are compared in
 # lower case. A bot is an account GitHub marks as one, or a commit whose author
 # or committer is named `...[bot]` or has a bot's noreply email.
@@ -133,6 +134,11 @@ def why_bot:
   (.authorType // "") == "Bot"
   or any(.author, .authorName, .committerName; (. // "") | ascii_downcase | endswith("[bot]"))
   or any(.authorEmail, .committerEmail; (. // "") | ascii_downcase | test("\\[bot\\]@users\\.noreply\\.github\\.com$"));
+# A commit mra or the gateway made: its author or its committer is one of
+# $machine. A person who rebases a commit an agent made becomes its committer;
+# git keeps the author.
+def why_machine_commit($machine):
+  any(.authorEmail, .committerEmail; (. // "" | ascii_downcase) as $e | any($machine[]; . == $e));
 # Who wrote a text, as far as markers are concerned: "machine" (a bot), "mine"
 # (the account mra posts as), "other" (another account), "person" (a commit no
 # GitHub account is known for: someone committed it, which account is not
@@ -167,9 +173,8 @@ def why_marked($acct; $M):
       (if $ours then "mra" elif $rel == "other" then null else "unknown" end)
     else null end;
 def why_origin($acct; $M; $machine):
-  (.committerEmail // "" | ascii_downcase) as $ce
-  | why_marked($acct; $M) as $m
-  | if any($machine[]; . == $ce) then "mra"
+  why_marked($acct; $M) as $m
+  | if why_machine_commit($machine) then "mra"
     elif $m != null then $m
     elif why_bot then "bot"
     elif $acct == "" or (.author // "") == "" then "unknown"
@@ -196,7 +201,7 @@ def srcstat($r): {status: $r.status, capturedAt: $now, pagesRead: $r.pagesRead}
 | "\($base)/pull/\($n)" as $purl
 | $P[0] as $Pr | ($Pr.value // null) as $pr
 | {
-  schema: 3, repo: $slug, number: $n, capturedAt: $now,
+  schema: 4, repo: $slug, number: $n, capturedAt: $now,
   pr: (if $pr then {
         title: $pr.title, body: ($pr.body // ""), author: $pr.user.login, authorType: $pr.user.type,
         state: (if $pr.merged_at then "merged" else $pr.state end), draft: $pr.draft,
@@ -208,7 +213,7 @@ def srcstat($r): {status: $r.status, capturedAt: $now, pagesRead: $r.pagesRead}
         sha, message: (.commit.message // ""), author: (.author.login // null),
         authorName: (.commit.author.name // null),
         authorType: (.author.type // null), authoredAt: .commit.author.date,
-        committerEmail: (.commit.committer.email // null),
+        authorEmail: (.commit.author.email // null), committerEmail: (.commit.committer.email // null),
         url: "\($base)/commit/\(.sha)"}],
   discussion: (
       [$IC[0].items[] | {kind: "issue-comment", id, author: .user.login, authorType: .user.type,
@@ -274,7 +279,7 @@ _why_add_hashes() {
 }
 
 _why_relabel() {
-  jq --arg acct "$1" --argjson M "$(_why_markers)" --argjson machine "$(_why_machine_committers)" "$_WHY_ORIGIN_JQ"'
+  jq --arg acct "$1" --argjson M "$(_why_markers)" --argjson machine "$(_why_machine_emails)" "$_WHY_ORIGIN_JQ"'
     .mraAccount = (if $acct == "" then null else $acct end)
     | walk(if type == "object" and has("author") and (has("body") or has("message"))
            then .origin = why_origin($acct; $M; $machine) else . end)'
@@ -356,10 +361,10 @@ why_pr_evidence() {
   tmp=$(_why_mktemp -d)
   # A snapshot of another repository (a same-named project on a fork) is a
   # miss, and so is one from an earlier schema: schema 1 could hold a display
-  # name where the login belongs, and schema 2 has no committerEmail, without
-  # which a machine commit reads as a person's.
+  # name where the login belongs, schema 2 has no committerEmail and schema 3
+  # no authorEmail, and without either a machine commit reads as a person's.
   if [[ -f "$snap" ]] && cp "$snap" "$tmp/stored.json" \
-     && jq -e --arg s "$slug" '.schema == 3 and (.repo // "" | ascii_downcase) == ($s | ascii_downcase)' "$tmp/stored.json" >/dev/null 2>&1; then
+     && jq -e --arg s "$slug" '.schema == 4 and (.repo // "" | ascii_downcase) == ($s | ascii_downcase)' "$tmp/stored.json" >/dev/null 2>&1; then
     stored="$tmp/stored.json"
   fi
   pr_res=$(_why_gh_object "repos/$slug/pulls/$n")

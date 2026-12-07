@@ -151,7 +151,7 @@ _scaffold_create_all() {
             "$ledger" > "$tmp" && mv "$tmp" "$ledger"
           # seed ONLY if the adopted repo is empty/unborn — never clobber existing content
           if ! git -C "$ws/$name" rev-parse HEAD >/dev/null 2>&1; then
-            GH_TOKEN="$tok" mra_as_agent_committer git -C "$ws/$name" commit --allow-empty -q -m "chore: scaffold $name ($req)" || true
+            GH_TOKEN="$tok" mra_as_agent git -C "$ws/$name" commit --allow-empty -q -m "chore: scaffold $name ($req)" || true
             GH_TOKEN="$tok" git -C "$ws/$name" push -u origin HEAD >/dev/null 2>&1 || log_warn "push failed for $name (re-run to resume)" "prd"
           fi
           created+=("$name")
@@ -169,7 +169,7 @@ _scaffold_create_all() {
         # verify clone landed at $ws/name; fallback for unborn/no-clone
         [[ -d "$ws/$name/.git" ]] || { mkdir -p "$ws/$name"; git -C "$ws/$name" init -q; \
           git -C "$ws/$name" remote add origin "https://github.com/$bare_org/$name.git" 2>/dev/null || true; }
-        GH_TOKEN="$tok" mra_as_agent_committer git -C "$ws/$name" commit --allow-empty -q -m "chore: scaffold $name ($req)" || true
+        GH_TOKEN="$tok" mra_as_agent git -C "$ws/$name" commit --allow-empty -q -m "chore: scaffold $name ($req)" || true
         GH_TOKEN="$tok" git -C "$ws/$name" push -u origin HEAD >/dev/null 2>&1 || log_warn "push failed for $name (re-run to resume)" "prd"
         created+=("$name")
       fi

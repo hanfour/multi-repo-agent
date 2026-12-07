@@ -3,7 +3,7 @@
 # via the test-architect persona.
 
 # Its agents are denied Write and Edit, but settings can allow Bash, and so a
-# commit: they run with mra's agent committer.
+# commit: they run as mra's agent (lib/agent-identity.sh).
 # shellcheck source=lib/agent-identity.sh
 source "$(dirname "${BASH_SOURCE[0]}")/agent-identity.sh"
 
@@ -110,7 +110,7 @@ run_test_audit() {
       prompt=$(build_audit_prompt "$f" "${body}${trunc_note}" "$lang_directive")
       local _ad_arr=()
       expand_add_dir_string _ad_arr "$claude_add_dirs"
-      mra_as_agent_committer claude -p "$prompt" \
+      mra_as_agent claude -p "$prompt" \
         "${_ad_arr[@]}" \
         --model "$model" \
         --max-turns 3 \

@@ -138,10 +138,11 @@ claude_invoke() {
   local attempt=0 out ec err errf
   local bin="${MRA_CLAUDE_BIN:-claude}"   # override/mock seam, consistent with the rest of the codebase
   # Callers block Write and Edit, but settings can still allow Bash, and so a
-  # commit: claude runs with mra's agent committer (lib/agent-identity.sh), set
-  # for this call only.
-  local -x GIT_COMMITTER_NAME="${MRA_AGENT_COMMITTER[0]:-mra-dev}"
-  local -x GIT_COMMITTER_EMAIL="${MRA_AGENT_COMMITTER[1]:-mra-dev@users.noreply.github.com}"
+  # commit: claude runs as mra's agent, author and committer
+  # (lib/agent-identity.sh), set for this call only.
+  local -x GIT_AUTHOR_NAME="${MRA_AGENT_IDENTITY[0]:-mra-dev}"
+  local -x GIT_AUTHOR_EMAIL="${MRA_AGENT_IDENTITY[1]:-mra-dev@users.noreply.github.com}"
+  local -x GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
   errf=$(mktemp)
 
   # Bound each attempt, including in --stream (which does not retry, but must

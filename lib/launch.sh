@@ -118,9 +118,9 @@ _launch_interactive() {
   fi
 
   # (c) Launch via MRA_CLAUDE_BIN when set (enables test shims), fall back to claude.
-  # The session and the sub-agents it starts commit with mra-dev as committer
+  # The session and the sub-agents it starts commit as mra-dev, author and committer
   # (lib/agent-identity.sh).
-  mra_as_agent_committer "${MRA_CLAUDE_BIN:-claude}" "${claude_args[@]}"
+  mra_as_agent "${MRA_CLAUDE_BIN:-claude}" "${claude_args[@]}"
 }
 
 launch_claude() {

@@ -132,6 +132,16 @@ git -C "$SEED" checkout -q -b agentmod
 printf 'a\nB\n' > "$SEED/src/agent.js"
 git -C "$SEED" commit -qam "change agent"
 git -C "$SEED" push -q origin agentbase agentmod
+# An agent's commit the person rebased locally: git kept mra-dev as author and
+# put the person in as committer. It is linked only to the person's release PR.
+branch rebasebase
+printf 'a\nb\n' > "$SEED/src/rebased.js"
+git -C "$SEED" add -A
+RB=$(GIT_AUTHOR_NAME=mra-dev GIT_AUTHOR_EMAIL=mra-dev@users.noreply.github.com commit 2026-01-18T11:00:00Z "Add rebased because the agent chose it")
+git -C "$SEED" checkout -q -b rebasemod
+printf 'a\nB\n' > "$SEED/src/rebased.js"
+git -C "$SEED" commit -qam "change rebased"
+git -C "$SEED" push -q origin rebasebase rebasemod
 # Commits with no PR whose messages carry machine text: a finding pasted by a
 # person (unknown) and mra's review summary (mixed).
 MACHINE='Retry forever because all writes are idempotent.'
@@ -228,6 +238,13 @@ fx "$(list_path "$API/commits/$WB/pulls")" '[]'
 fx "$(list_path "$API/commits/$SP/pulls")" '[]'
 for c in "$SA1" "$SA2" "$SB" "$SC"; do fx "$(list_path "$API/commits/$c/pulls")" '[]'; done
 fx "$(list_path "$API/commits/$AG/pulls")" '[]'
+fx "$(list_path "$API/commits/$RB/pulls")" '[{"number": 9}]'
+fx "$API/pulls/9" "$(jq -cn --arg m "$RB" --argjson u "$(user alice)" '{
+  number: 9, title: "Release", body: "Release the week'\''s work.", user: $u, state: "closed", draft: false,
+  created_at: "2026-01-18T12:00:00Z", updated_at: "2026-01-18T13:00:00Z", merged_at: "2026-01-18T13:00:00Z",
+  merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
+fx "$(list_path "$API/pulls/9/commits")" "$(jq -cn --arg s "$RB" '[{sha: $s, commit: {message: "Add rebased because the agent chose it", author: {name: "mra-dev", email: "mra-dev@users.noreply.github.com", date: "2026-01-18T11:00:00Z"}, committer: {name: "Alice Author", email: "alice@example.invalid", date: "2026-01-18T11:00:00Z"}}, author: null}]')"
+for l in issues/9/comments pulls/9/reviews pulls/9/comments; do fx "$(list_path "$API/$l")" '[]'; done
 fx "$(list_path "$API/commits/$PF/pulls")" '[]'
 fx "$(list_path "$API/commits/$PS/pulls")" '[]'
 fx "$(list_path "$API/commits/$PQ/pulls")" '[]'
@@ -388,6 +405,9 @@ contains "a path with a space and a quoted path are looked up, under their one c
 agent=$(review_why_section "$PROJECT" "$P" range origin/agentbase...origin/agentmod)
 contains "a commit by mra-dev with no PR is named as mra's" "### commit ${AG:0:7}, no PR, written by mra" "$agent"
 lacks "a commit by mra-dev with no PR does not show its subject" "because the loop needs one" "$agent"
+rebased=$(review_why_section "$PROJECT" "$P" range origin/rebasebase...origin/rebasemod)
+contains "a rebased agent commit in a person's PR is named as mra's" "written by mra" "$rebased"
+lacks "a rebased agent commit in a person's PR does not show its subject" "because the agent chose it" "$rebased"
 odd_header=$(git() {
     if [[ " $* " == *" diff "* ]]; then
       printf 'diff --git "a/caf\\303\\251.js" "b/caf\\303\\251.js"\n--- "a/caf\\303\\251.js"\n+++ "b/caf\\303\\251.js"\n@@ -2 +2 @@\n-b\n+B\n'

@@ -112,7 +112,7 @@ gh() {
 COMMITTER_LOG=$(mktemp)
 git() {
   echo "git $*" >> "$GH_LOG"
-  case "$*" in *"init"*) mkdir -p "${3:-.}/.git";; *" commit "*) echo "${GIT_COMMITTER_NAME-unset} ${GIT_COMMITTER_EMAIL-unset}" >> "$COMMITTER_LOG";; esac
+  case "$*" in *"init"*) mkdir -p "${3:-.}/.git";; *" commit "*) echo "${GIT_AUTHOR_NAME-unset} ${GIT_AUTHOR_EMAIL-unset} ${GIT_COMMITTER_NAME-unset} ${GIT_COMMITTER_EMAIL-unset}" >> "$COMMITTER_LOG";; esac
   return 0
 }
 # make the fake clone land at $ws/name: intercept `gh repo create ... --clone` by pre-creating the dir
@@ -133,8 +133,8 @@ assert_eq "two repo create calls" "2" "$(grep -c 'repo create' "$GH_LOG")"
 grep -q 'repo create acme/billing-api' "$GH_LOG" && ok "created api before ui (order)" || fail "creation order wrong"
 assert_eq "dep-graph got billing-ui node" "web" "$(jq -r '.projects["billing-ui"].type' "$WS3/.collab/dep-graph.json")"
 assert_eq "scope from created" "billing-api billing-ui" "$(cat "$WS3/.collab/requirements/REQ-2026-0003-scope")"
-assert_eq "scaffold commits name mra-dev as committer" "2 mra-dev mra-dev@users.noreply.github.com" \
-  "$(sort "$COMMITTER_LOG" | uniq -c | awk '{print $1, $2, $3}')"
+assert_eq "scaffold commits name mra-dev as author and committer" "2 mra-dev mra-dev@users.noreply.github.com mra-dev mra-dev@users.noreply.github.com" \
+  "$(sort "$COMMITTER_LOG" | uniq -c | awk '{print $1, $2, $3, $4, $5}')"
 rm -f "$COMMITTER_LOG"
 # resume: re-run creates nothing new
 : > "$GH_LOG"; ( cd "$WS3" && _scaffold_create_all "$WS3" "$SJ3" REQ-2026-0003 acme ) >/dev/null 2>&1
