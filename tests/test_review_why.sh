@@ -690,8 +690,10 @@ PASTES=(
   $'## MRA Code Review Summary\n\n'"$MACHINE"$'\n\n## Human decision\n\n'"$CLOSE"
   $'**[HIGH]** duplicate writes are possible\n\n'"$MACHINE"
   $'> ## MRA Code Review Summary\n>\n> '"$MACHINE"
+  "$REASON"$'\n\n- `src/a.js:12` [HIGH] issue (blocking): '"$MACHINE"
+  "$REASON"$'\n\nsrc/a.js:12 [HIGH] issue (blocking): '"$MACHINE"
 )
-FROM_DAVE=(mixed mixed mixed unknown mixed mixed mixed unknown mixed)
+FROM_DAVE=(mixed mixed mixed unknown mixed mixed mixed unknown mixed unknown unknown)
 pr1_by() { # day author body
   fx "$API/pulls/1" "$(jq -cn --arg b "$3" --arg m "$C1" --arg up "2026-02-$(printf %02d "$1")T00:00:00Z" --argjson u "$(user "$2")" '{
     number: 1, title: "Round amounts to cents", body: $b, user: $u, state: "closed", draft: false,

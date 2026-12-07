@@ -256,11 +256,12 @@ _why_check_path() {
 # - GitHub's web-flow committer (a squash or rebase merged in the browser)
 #   wrote the PR's title and body into it, so it takes its PRs' origin, and is
 #   unknown when they are unknown or could not be read;
-# - a commit the person committed whose PRs are all machine-written (an mra
-#   dev PR, the launch orchestrator's, any with a marker in its body) is unknown:
-#   before mra's agents committed as mra-dev their commits carried the
-#   person's committer, so such a commit may be the agent's. It is mra when
-#   every PR it belongs to is an mra dev PR none of whose commits names
+# - a commit the person committed that belongs to any machine-written PR (an
+#   mra dev PR, the launch orchestrator's, any with a marker in its body) is
+#   unknown, whatever other PRs it also belongs to: before mra's agents
+#   committed as mra-dev their commits carried the person's committer, so such
+#   a commit may be the agent's, carried into a person's PR later. It is mra
+#   when every PR it belongs to is an mra dev PR none of whose commits names
 #   mra-dev (a dev PR that has mra-dev commits shows which ones the agent made).
 # The PRs a blamed commit belongs to are those GitHub links it to; when that
 # lookup did not answer they are unknown. Any other commit belongs to the PRs
@@ -289,7 +290,7 @@ def prs_origin($prs):
     | if any(.[]; . == "mra") then "mra" elif any(.[]; . == "bot") then "bot"
       elif all(.[]; . == "human") then "human" else "unknown" end end;
 def machine_prs($prs):
-  $prs != null and ($prs | length) > 0 and all($prs[]; pr_origin(.) | . == "mra" or . == "mixed");
+  $prs != null and any($prs[]; pr_origin(.) | . == "mra" or . == "mixed");
 def commit_origin($acct):
   (.sha // .commit) as $s | prs_of($s) as $prs
   | why_marked($acct; $M) as $m

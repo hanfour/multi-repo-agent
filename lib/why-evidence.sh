@@ -54,8 +54,10 @@ _WHY_MRA_MARKERS=(
 # lib/review-post.sh posts it inline and lists it, bare as older reviews and the
 # gateway write it, on any line, after indentation, list markers and blockquote
 # markers, is kept apart because from another account it is `unknown`, not
-# `human`.
-_WHY_MRA_FINDING_RE='^(\s|>|[-*+]\s|[0-9]+[.)]\s)*(\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*|\[(CRITICAL|HIGH|MEDIUM|LOW)\])'
+# `human`. So is the gateway's fixed phrase anywhere in a line
+# (`[HIGH] issue (blocking):`, formatFindingBody), which its list of findings
+# it could not post inline puts after each finding's location.
+_WHY_MRA_FINDING_RE='^(\s|>|[-*+]\s|[0-9]+[.)]\s)*(\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*|\[(CRITICAL|HIGH|MEDIUM|LOW)\])|\[(CRITICAL|HIGH|MEDIUM|LOW)\] [a-z]+ \((blocking|non-blocking)\):'
 _WHY_MRA_OWN_MARKERS=(
   'REVIEW_INCOMPLETE'
   '(^|\n)[ >]*## Cross-Project Impact'           # pull request body of the launch orchestrator's template
@@ -99,15 +101,26 @@ _why_machine_committers() {
 # why_quotable splits a text that is quoted into the paragraphs to show. It
 # picks what to show and decides nothing about origin. A blockquoted paragraph,
 # with the plain lines that continue it, is someone else's words and is not
-# shown. As in CommonMark, a heading, fence, list item or rule ends it.
+# shown. As in CommonMark, a plain line continues a blockquote only while a
+# paragraph in it is open (`para`): a blank quoted line, a heading, a rule or a
+# fence in the quote closes it, and so does a heading, fence, list item or rule
+# after it.
 _WHY_ORIGIN_JQ='
-def why_lazy: test("^ {0,3}(#{1,6}(\\s|$)|```|~~~|([-*+]|[0-9]{1,9}[.)])(\\s|$)|([-*_]\\s*){3,}$)") | not;
+def why_fence: test("^ {0,3}(```|~~~)");
+def why_lazy: (why_fence or test("^ {0,3}(#{1,6}(\\s|$)|([-*+]|[0-9]{1,9}[.)])(\\s|$)|([-*_]\\s*){3,}$)")) | not;
+def why_quoted_line($fence):
+  sub("^( {0,3}> ?)+"; "")
+  | if $fence then {para: false, fence: (why_fence | not)}
+    elif why_fence then {para: false, fence: true}
+    else {para: (test("^\\s*$|^ {0,3}(#{1,6}(\\s|$)|([-*_]\\s*){3,}$)") | not), fence: false} end;
 def why_blocks:
   split("\n")
-  | reduce .[] as $l ({out: [], cur: null, q: false};
+  | reduce .[] as $l ({out: [], cur: null, q: false, para: false, fence: false};
       if ($l | test("^\\s*$")) then
-        (if .cur then .out += [{quoted: .q, lines: .cur}] else . end) | .cur = null
-      else (($l | test("^ {0,3}>")) or (.cur != null and .q and ($l | why_lazy))) as $isq
+        (if .cur then .out += [{quoted: .q, lines: .cur}] else . end) | .cur = null | .para = false | .fence = false
+      else ($l | test("^ {0,3}>")) as $marked
+        | ($marked or (.cur != null and .q and .para and ($l | why_lazy))) as $isq
+        | (if $marked then .fence as $f | . + ($l | why_quoted_line($f)) elif $isq then . else .para = false | .fence = false end)
         | if .cur != null and .q == $isq then .cur += [$l]
           else (if .cur then .out += [{quoted: .q, lines: .cur}] else . end) | .cur = [$l] | .q = $isq end
       end)

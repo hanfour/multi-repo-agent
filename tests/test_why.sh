@@ -614,6 +614,18 @@ for sev in CRITICAL HIGH MEDIUM LOW; do
     check "'$body' with mra's account undetermined is unknown" unknown "$(origin_for "" erin "$body")"
   done
 done
+# The gateway lists a finding it could not post inline with its location
+# first, then its fixed phrase; copied from the rendered page the backticks go.
+PMK_FINDINGS=(
+  '- `src/a.js:12` [HIGH] issue (blocking): x is wrong'
+  '- src/a.js:12 [HIGH] issue (blocking): x is wrong'
+  'src/a.js:12 [MEDIUM] suggestion (non-blocking): x is wrong'
+  $'We keep it.\n\nFindings on lines outside the diff (GitHub cannot attach these to the code):\n- `src/a.js:12` [CRITICAL] issue (blocking): x is wrong\n- `src/b.js:3` [LOW] nitpick (non-blocking): y could be simpler\n- …and 2 more'
+)
+for body in "${PMK_FINDINGS[@]}"; do
+  check "a gateway finding '${body%%$'\n'*}' from mra's account is mra" mra "$(origin_for mra-bot mra-bot "$body")"
+  check "a gateway finding '${body%%$'\n'*}' from another account is unknown" unknown "$(origin_for mra-bot erin "$body")"
+done
 # A visible structural marker is mra's from mra's account or a bot; from a
 # person's account it is pasted machine text: `mixed`, never quoted.
 VISIBLE=(
@@ -794,19 +806,27 @@ out=$(why_json src/main.js:2 --as-account mra-bot)
 check "in a dev PR mra-dev committed to, mra-dev's commit is mra" mra "$(commit_origin 2 "$C2" "$out")"
 check "in a dev PR mra-dev committed to, the person's commit is unknown" unknown "$(commit_origin 2 "$OTHER" "$out")"
 
-# A commit linked to an mra dev PR and to a person's PR, or to a PR that could
-# not be read, keeps the ordinary label.
-pr2 2026-05-06T00:00:00Z "$DEV_BODY" "[$PERSON_C2]"
-fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 "$DEV_BODY" 2026-05-06T00:00:00Z "$MERGE_2" "$C2"),$(pr_json 8 'Port the reformat.' 2026-05-06T00:00:00Z "$OTHER" "$C2")]"
+# A commit linked to an mra dev PR and also to a person's PR, or to a PR that
+# could not be read, is unknown: the agent's commit, from before mra-dev, may
+# have been carried into a person's integration PR, and another link does not
+# show a person wrote its message. (Such a commit used to keep the ordinary
+# label, human.)
+DEV_FOOTER=$'## Summary\n\nReformat\n\n## Test Plan\n- [ ] review findings addressed by mra dev loop'
+pr2 2026-05-06T00:00:00Z "$DEV_FOOTER" "[$PERSON_C2]"
+fx "$(list_path "$API/commits/$C2/pulls")" "[$(pr_json 2 "$DEV_FOOTER" 2026-05-06T00:00:00Z "$MERGE_2" "$C2"),$(pr_json 8 'Port the reformat.' 2026-05-06T00:00:00Z "$OTHER" "$C2")]"
 rm -f "$STORE/commit-prs/$C2.json"
 fx "$API/pulls/8" "$(pr_json 8 'Port the reformat.' 2026-05-06T00:00:00Z "$OTHER" "$C2")"
 empty_lists 8
+fx "$(list_path "$API/pulls/8/commits")" "[$PERSON_C2]"
 out=$(why_json src/main.js:2 --as-account mra-bot)
-check "a commit in an mra dev PR and a person's PR is human" human "$(commit_origin 2 "$C2" "$out")"
+check "a commit in an mra dev PR and a person's PR is unknown" unknown "$(commit_origin 2 "$C2" "$out")"
+check "a commit in an mra dev PR and a person's PR is unknown, from the person's PR too" unknown "$(commit_origin 8 "$C2" "$out")"
+lacks "text: a commit in an mra dev PR and a person's PR is not quoted" "because the style guide changed" \
+  "$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)"
 fx_fail "$API/pulls/8" 'gh: Server Error (HTTP 502)'
 rm -rf "$STORE/prs/8"
 out=$(why_json src/main.js:2 --as-account mra-bot)
-check "a commit in an mra dev PR and an unreadable PR is human" human "$(commit_origin 2 "$C2" "$out")"
+check "a commit in an mra dev PR and an unreadable PR is unknown" unknown "$(commit_origin 2 "$C2" "$out")"
 fx_unfail "$API/pulls/8"
 
 # Read locally: a blamed commit with no PR says who committed it.
@@ -1026,6 +1046,29 @@ done
 pr2_by "2026-08-$(printf %02d "$day")T00:00:00Z" alice "$REASON"$'\n\n> The earlier author preferred retries\nbecause they read the old docs.'
 out=$(why_json src/main.js:2 --as-account mra-bot)
 check "a plain line after a blockquote continues it" "[\"$REASON\"]" "$(body_quotes "$out" | jq -c 'map(.text)')"
+# As in CommonMark, a plain line continues a blockquote only while a paragraph
+# in it is open: after a blank quoted line, or a fence closed inside the quote,
+# it is the person's own paragraph.
+for inside in $'>\n' $'> ```\n> config line\n> ```\n'; do
+  day=$((day + 1))
+  pr2_by "2026-08-$(printf %02d "$day")T00:00:00Z" alice $'> The earlier author preferred retries.\n'"$inside$REASON_B"
+  out=$(why_json src/main.js:2 --as-account mra-bot)
+  contains "after '${inside%%$'\n'*}' in a blockquote, a plain line is the person's: the reason is quoted" "$REASON_B" "$(body_quotes "$out")"
+  lacks "after '${inside%%$'\n'*}' in a blockquote, the quote is not" "preferred retries" "$(body_quotes "$out")"
+done
+
+# The gateway's finding list, pasted into a PR body, is not quoted from either
+# account.
+PMK_LIST=$'Findings on lines outside the diff (GitHub cannot attach these to the code):\n- `src/a.js:12` [HIGH] issue (blocking): '"$MACHINE"
+for author in alice mra-bot; do
+  for body in "$REASON"$'\n\n'"$PMK_LIST" "$REASON"$'\n\nsrc/a.js:12 [HIGH] issue (blocking): '"$MACHINE"; do
+    day=$((day + 1))
+    pr2_by "2026-08-$(printf %02d "$day")T00:00:00Z" "$author" "$body"
+    out=$(why_json src/main.js:2 --as-account mra-bot)
+    check "a gateway finding pasted by $author is not human" "$([[ $author == alice ]] && echo unknown || echo mra)" "$(body_origins "$out")"
+    lacks "text: a gateway finding pasted by $author is not quoted" "$MACHINE" "$("$MRA" why "$PROJECT" src/main.js:2 --as-account mra-bot 2>/dev/null)"
+  done
+done
 
 # Blamed commits with no PR. Which GitHub account wrote a commit is not known
 # from git: a display name is not a login.
@@ -1061,8 +1104,9 @@ lacks "text: a blockquote in it is not" "$MACHINE" "$text"
 IMPACT=$'fix: adopt v2 endpoint\n\n## Summary\nUse v2 because v1 will be retired.\n\n## Cross-Project Impact\ndepended on by: billing-ui'
 INCOMPLETE=$'**Status:** `REVIEW_INCOMPLETE`\n\nUse v2 because v1 will be retired.'
 FINDING=$'**[HIGH]** Use v2 because v1 will be retired.'
+PMK_FINDING=$'Port the fix\n\n- `src/a.js:12` [HIGH] issue (blocking): Use v2 because v1 will be retired.'
 i=0
-for msg in "$IMPACT" "$INCOMPLETE" "$FINDING"; do
+for msg in "$IMPACT" "$INCOMPLETE" "$FINDING" "$PMK_FINDING"; do
   for name in mra-bot 'Alice Author'; do
     i=$((i + 1))
     nopr_commit "own$i.js" "$msg" GIT_AUTHOR_NAME="$name" >/dev/null

@@ -136,15 +136,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and is not quoted: <link>"). A marker a person could type (a severity
   prefix `**[HIGH]**` or `[HIGH]`, CRITICAL to LOW, on any line, after
   indentation, list and blockquote markers, as in mra's own finding list
-  `- **[HIGH]** \`src/a.js:12\` — ...`; `REVIEW_INCOMPLETE`;
+  `- **[HIGH]** \`src/a.js:12\` — ...`; the gateway's fixed phrase
+  `[HIGH] issue (blocking):` anywhere in a line, as in its list of findings
+  it could not post inline, ``- `src/a.js:12` [HIGH] issue (blocking): ...``,
+  with or without the backticks; `REVIEW_INCOMPLETE`;
   `## Cross-Project Impact`) makes it `mra` from a bot or the account mra
   posts as (`--as-account`, else `ghAccounts[<owner>]` in the
   config, else the account gh is logged in as); a severity prefix from any
   other account makes it `unknown`, and all three make a commit whose GitHub
   account is not known `unknown`. In a quoted text a blockquoted paragraph,
   with the plain lines that continue it, is someone else's words and is not
-  shown; a heading, fence, list item or rule after it ends it, as in
-  CommonMark. Full-width letters and other hand edits that hide a marker are
+  shown; a heading, fence, list item or rule after it ends it, and a plain
+  line continues it only while a paragraph in it is open (not after a blank
+  `>` line or a fence closed inside the quote), as in CommonMark. Full-width letters and other hand edits that hide a marker are
   not recognised (the spec lists these limits). `bot` is for bot
   accounts and for commits a `...[bot]` name or bot noreply email authored or
   committed; `unknown` for unmarked text with no author or from anyone when
@@ -174,9 +178,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (from GitHub's commit payload for a PR's commits, from git for a blamed
   commit). A commit by GitHub's web-flow committer (a squash or rebase merged
   in the browser) takes its PRs' origin and is `unknown` when they could not
-  be read. A commit the person committed whose PRs are all mra's is
-  `unknown`, the conservative treatment of agent commits from before mra-dev
-  (a PR body that is `mixed` counts as mra's here);
+  be read. A commit the person committed that belongs to any PR of mra's is
+  `unknown`, whatever other PRs it also belongs to, the conservative
+  treatment of agent commits from before mra-dev that a person's PR later
+  carried (a PR body that is `mixed` counts as mra's here);
   it is `mra` when every PR is an `mra dev` PR with no mra-dev commits. A
   `Co-Authored-By` trailer is not a marker. Snapshots are schema 3, which
   keeps each commit's `committerEmail`; an earlier snapshot is read again.
