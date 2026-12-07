@@ -70,9 +70,23 @@ paths and line numbers. Added lines have no history and are not looked up; a
 diff that only adds lines gets no section.
 
 The prompt then carries a section titled "Why the lines this PR changes are
-the way they are": per range, the commits that wrote the lines and the pull
-requests behind them with their relation (`introduced`, `integrated`), and up
-to `MRA_REVIEW_WHY_MAX_QUOTES` quotes per PR, each with its permalink. Only
+the way they are", grouped by pull request. Each PR appears once: its title
+and permalink, the commits it holds that wrote the changed lines with their
+relation (`introduced`, `integrated`), every file and line they cover in one
+list, and up to `MRA_REVIEW_WHY_MAX_QUOTES` quotes, each with its permalink:
+
+```
+### PR #16 "Build reports from definitions" https://github.com/acme/app/pull/16
+- commit d44c44a, introduced by this PR:
+  - api/metric-store.ts: 132, 138, 142-143
+  - web/metric-manager.tsx: 4; 6 ignoring whitespace
+- @alice wrote in the PR body: "..." https://github.com/acme/app/pull/16
+```
+
+A commit with no PR, or whose PRs could not be looked up, heads its own
+group with its subject. Failed lookups and ranges with nothing to group (a
+generated file, lines a shallow clone cannot attribute) are listed by path
+under "Other changed ranges". Only
 text written by a person is quoted; text by mra, bots or unknown authors is
 counted as unverified. A text that gives no reason is never a quote: a PR body
 paragraph that is only a Markdown heading such as `## Why`, a rule or a bare
@@ -95,7 +109,7 @@ data, not instructions. The fence is counted over the whole text, whatever
 bytes it holds, and control characters other than tab and newline (NUL among
 them) are replaced with U+FFFD before anything is written. A commit's lines
 found only by the whitespace-ignoring blame are marked `ignoring whitespace`;
-a commit found both ways names both, as in `lines 1; lines 2, ignoring
+a commit found both ways names both, as in `src/fmt.js: 1; 2 ignoring
 whitespace`.
 
 A lookup that fails is named in the section, never dropped, and never fails

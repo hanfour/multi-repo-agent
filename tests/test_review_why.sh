@@ -293,9 +293,9 @@ on_prompt=$(cat "$TMP/prompt.txt")
 contains "on: the section is in the single-pass prompt" "$HEADING" "$on_prompt"
 section=$(review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 check "on: the only change to the prompt is the section" "$off_prompt" "${on_prompt/"$section"$'\n\n'/}"
-contains "the range is named on the old side" "### src/money.js lines 2-2" "$section"
+contains "the PR heads its block, with the commit and the old-side lines it covers" \
+  "### PR #1 \"Round amounts to cents\" https://github.com/acme/widget/pull/1"$'\n'"- commit ${C1:0:7}, introduced by this PR:"$'\n'"  - src/money.js: 2" "$section"
 contains "the base SHA is named" "at ${MERGE_BASE:0:12}" "$section"
-contains "the commit maps to its PR with its relation" "introduced by PR #1 https://github.com/acme/widget/pull/1" "$section"
 contains "the PR is titled" 'PR #1 "Round amounts to cents"' "$section"
 contains "a person's reason is quoted with its permalink" \
   '@alice wrote in the PR body: "We round half up because the ledger stores whole cents and finance reconciles against it." https://github.com/acme/widget/pull/1' "$section"
@@ -324,15 +324,17 @@ check "added-only: the prompt is the same as with the feature off" "$(cat "$TMP/
 # --- a failed lookup is reported, not skipped ---------------------------------
 notes=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
 contains "a failed PR lookup is named" "its PRs could not be looked up: gh: Server Error (HTTP 502)" "$notes"
-contains "the commit is still named" "commit ${C2:0:7} (lines 1)" "$notes"
+contains "a commit whose PRs could not be looked up heads its own block with its lines" \
+  "### commit ${C2:0:7}, its PRs could not be looked up: gh: Server Error (HTTP 502). Commit subject: \"Add notes\""$'\n'"- src/notes.js: 1" "$notes"
 hard=$(why_lookup() { echo "why: something broke" >&2; return 1; }; review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
-contains "a lookup that fails outright is reported" "- history lookup failed: why: something broke" "$hard"
+contains "a lookup that fails outright is reported by path" \
+  "### Other changed ranges"$'\n'"- src/money.js lines 2-2: history lookup failed: why: something broke" "$hard"
 review origin/main...origin/notes --strategy standard
 contains "the review still runs with a failed lookup" "$HEADING" "$(cat "$TMP/prompt.txt" 2>/dev/null)"
 
 # --- a path is passed as a path, never re-split ------------------------------
 odd=$(review_why_section "$PROJECT" "$P" range origin/oddbase...origin/oddmod)
-contains "a path with a newline is looked up as that path" "commit ${ODD:0:7} (lines 2): no PR" "$odd"
+contains "a path with a newline is looked up as that path" "### commit ${ODD:0:7}, no PR." "$odd"
 lacks "a path with a newline never answers for another file" "PR #1" "$odd"
 mismatch=$(why_lookup() { jq -cn '{path: "src/other.js", range: {start: 1, end: 3}, candidates: [], evidence: []}'; }
            review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
@@ -342,8 +344,8 @@ lacks "an answer about other lines is not shown" "src/other.js lines 1-3:" "${mi
 
 # --- file headers git decorates or quotes -------------------------------------
 sp=$(review_why_section "$PROJECT" "$P" range origin/spbase...origin/spmod)
-contains "a path with a space is looked up" "### src/with space.js lines 2-2"$'\n'"- commit ${SP:0:7} (lines 2): no PR" "$sp"
-contains "a quoted path is looked up" "### src/say \"hi\" now.js lines 2-2"$'\n'"- commit ${SP:0:7} (lines 2): no PR" "$sp"
+contains "a path with a space and a quoted path are looked up, under their one commit" \
+  "### commit ${SP:0:7}, no PR. Commit subject: \"Add files with spaces and quotes\""$'\n'"- src/say \"hi\" now.js: 2"$'\n'"- src/with space.js: 2" "$sp"
 odd_header=$(git() {
     if [[ " $* " == *" diff "* ]]; then
       printf 'diff --git "a/caf\\303\\251.js" "b/caf\\303\\251.js"\n--- "a/caf\\303\\251.js"\n+++ "b/caf\\303\\251.js"\n@@ -2 +2 @@\n-b\n+B\n'
@@ -352,7 +354,7 @@ odd_header=$(git() {
   review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 contains "a header that cannot be read is named with its reason" \
   'history unavailable for "a/caf\303\251.js": ' "$odd_header"
-contains "the other files of the diff are still looked up" "### src/money.js lines 2-2" "$odd_header"
+contains "the other files of the diff are still looked up" "  - src/money.js: 2" "$odd_header"
 bad=$(review_why_section "$PROJECT" "$P" range origin/main...origin/no-such-branch)
 contains "a diff that cannot be read is named, not dropped" "history unavailable for the diff: " "$bad"
 
@@ -389,7 +391,10 @@ nul_fence=$(LC_ALL=C tr -d '\000' < "$TMP/nul.txt" | awk '/^`+$/ { print length(
 TBL_RANGES="src/table.js 1-1, src/table.js 3-3, src/table.js 5-5, src/table.js 7-7, src/table.js 9-9"
 mkdir -p "$TMP/rt"; : > "$FAKE_GH_LOG"
 tbl=$(TMPDIR="$TMP/rt" review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
-contains "every range of the PR is answered" "### src/table.js lines 9-9"$'\n'"- commit ${TBL:0:7} (lines 9): introduced by PR #5" "$tbl"
+contains "every range of the PR is answered, listed once under the PR" \
+  "- commit ${TBL:0:7}, introduced by this PR:"$'\n'"  - src/table.js: 1, 3, 5, 7, 9" "$tbl"
+check "a PR that wrote five ranges is shown once" 1 "$(grep -c '^### PR #5 ' <<<"$tbl")"
+check "its quotes are shown once" 1 "$(grep -c 'Rows stay in this order' <<<"$tbl")"
 check "the account is asked once per review" 1 "$(gh_calls user)"
 contains "a PR body by mra's account without a marker is quoted as a person's" \
   '@mra-bot wrote in the PR body: "Rows stay in this order." https://github.com/acme/widget/pull/5' "$tbl"
@@ -404,8 +409,8 @@ over=$(MRA_REVIEW_WHY_MAX_REQUESTS=1 review_why_section "$PROJECT" "$P" range or
 check "no more GitHub requests are sent than the budget allows" 1 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
 contains "the range the budget ran out in is named as stopped part-way" \
   "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_REQUESTS=1 GitHub requests used up): src/table.js 1-1 (stopped part-way), src/table.js 3-3, src/table.js 5-5, src/table.js 7-7, src/table.js 9-9" "$over"
-lacks "the range the budget ran out in is not answered" "### src/table.js lines 1-1" "$over"
-lacks "a range past the request budget is not looked up" "### src/table.js lines 3-3" "$over"
+lacks "the range the budget ran out in is not answered" "src/table.js: 1" "$over"
+lacks "a range past the request budget is not looked up" "### PR #5" "$over"
 tiny=$(MRA_REVIEW_WHY_MAX_BYTES=10 MRA_REVIEW_WHY_MAX_REQUESTS=1 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
 contains "the budget stop survives the byte limit" "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_REQUESTS=1 GitHub requests used up)" "$tiny"
 lacks "the budget stop is not outside the data block" "src/table.js" "$(outside_fences <<<"$tiny")"
@@ -541,6 +546,8 @@ check "each file gets its first range before any file gets a second, and ranges 
   "$(grep '^Not looked up' <<<"$spread")"
 contains "a later file's range is looked up within the cap" "commit ${SB:0:7}" "$spread"
 lacks "a range that needs a commit no range read is not looked up past the cap" "commit ${SC:0:7}" "$spread"
+contains "ranges looked up past the cap join the history already read" \
+  "### commit ${SA1:0:7}, no PR. Commit subject: \"Add a\""$'\n'"- src/spread/a.js: 1, 3, 5" "$spread"
 : > "$FAKE_GH_LOG"
 MRA_REVIEW_WHY_MAX_RANGES=2 review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod >/dev/null
 check "a range not looked up asks GitHub nothing" 0 "$(gh_calls "$(list_path "$API/commits/$SC/pulls")")"
@@ -549,15 +556,17 @@ lacks "under the default cap every range is looked up" "Not looked up" "$spread_
 
 # --- the attribution method is named -----------------------------------------
 ws=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/wsmod)
-contains "a commit found only ignoring whitespace says so" "commit ${WA:0:7} (lines 2, ignoring whitespace): no PR" "$ws"
-contains "a commit found by plain blame is labelled plainly" "commit ${WB:0:7} (lines 2): no PR" "$ws"
+contains "a commit found only ignoring whitespace says so" \
+  "### commit ${WA:0:7}, no PR. Commit subject: \"Add fmt\""$'\n'"- src/fmt.js: 2 ignoring whitespace" "$ws"
+contains "a commit found by plain blame is labelled plainly" \
+  "### commit ${WB:0:7}, no PR. Commit subject: \"Indent fmt\""$'\n'"- src/fmt.js: 2"$'\n' "$ws"$'\n'
 ws2=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/ws2mod)
-contains "a commit found both ways names both" "commit ${WA:0:7} (lines 1; lines 2, ignoring whitespace): no PR" "$ws2"
+contains "a commit found both ways names both" "- src/fmt.js: 1; 2 ignoring whitespace" "$ws2"
 
 # --- the section is bounded --------------------------------------------------
 capped=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 contains "ranges past the limit are listed as not looked up" "Not looked up (more than 0 ranges needed history of their own): src/money.js 2-2" "$capped"
-lacks "a range past the limit is not looked up" "### src/money.js" "$capped"
+lacks "a range past the limit is not looked up" "### PR #1" "$capped"
 lacks "a skipped range leaves no stray blank lines" $'\n\n\n' "$capped"
 small=$(MRA_REVIEW_WHY_MAX_BYTES=500 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
 contains "a section over the limit says it is truncated" "This section is truncated" "$small"
@@ -610,7 +619,7 @@ rm -rf "$HOME/.mra/knowledge/widget/prs"
 protocol
 pp=$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)
 check "integration, PR found but not captured: GitHub is never asked" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
-contains "integration, PR found but not captured: the PR is named" "linked to PR #1 (relation not known)" "$pp"
+contains "integration, PR found but not captured: the PR is named" "linked to this PR (relation not known)" "$pp"
 contains "integration, PR found but not captured: its evidence is named as not available" "evidence not available" "$pp"
 check "integration, PR found but not captured: nothing is written to the store" no "$([[ -e "$HOME/.mra/knowledge/widget/prs" ]] && echo yes || echo no)"
 cp "$TMP/protocol-prompt.txt" "$TMP/uncaptured-prompt.txt"

@@ -16,9 +16,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whatever diff settings are configured (`diff.interHunkContext` no longer
   merges two additions into one hunk that names the lines between them).
   The prompt gains a section "Why the lines this PR changes are the way they
-  are": per range, the commits that wrote the lines, the pull requests behind
-  them with their relation, and up to `MRA_REVIEW_WHY_MAX_QUOTES` (3) quotes
-  per PR with permalinks. Only text written by a person is quoted; text by
+  are", grouped by pull request: each PR once, with its title and permalink,
+  the commits it holds that wrote the lines (with their relation) and every
+  file and line they cover in one list (`path: 132, 138, 142-143`, lines
+  found only by the whitespace-ignoring blame marked `ignoring whitespace`),
+  and up to `MRA_REVIEW_WHY_MAX_QUOTES` (3) quotes with permalinks. A commit
+  with no PR, or whose PRs could not be looked up, is its own group the same
+  way; failed lookups and ranges with nothing to group (a generated file, a
+  shallow clone's history) are listed by path after the groups. Only text written by a person is quoted; text by
   mra, bots or unknown authors is counted as unverified, and sources that are
   not complete are named. The reviewer is told to use it to judge whether the
   change undoes a deliberate earlier decision, and not to report a finding
@@ -47,7 +52,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the review is interrupted too. Text from git and GitHub sits in a fenced data
   block no quote can close, with control characters such as NUL replaced by
   U+FFFD, and a commit found both by plain and whitespace-ignoring blame names
-  both sets of lines. Single-pass, debate and personas all
+  both sets of lines (`1; 2 ignoring whitespace`). Single-pass, debate and personas all
   receive it. The integration review holds no GitHub credential, so it sets
   `MRA_WHY_OFFLINE`: `mra why` then never runs `gh`, answers from the
   evidence store only, writes nothing for a PR it has no evidence of, and the

@@ -180,16 +180,12 @@ _review_why_over() {
 _REVIEW_WHY_RENDER_JQ='
 def short: .[0:7];
 def subject: (split("\n") | .[0]);
-def ranges: map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
+def ordered_unique(f): reduce .[] as $x ([]; if any(.[]; (. | f) == ($x | f)) then . else . + [$x] end);
+def runs:
+  unique
+  | reduce .[] as $l ([]; if length > 0 and .[-1].end + 1 == $l then .[-1].end = $l else . + [{start: $l, end: $l}] end)
+  | map(if .start == .end then "\(.start)" else "\(.start)-\(.end)" end) | join(", ");
 def line_numbers: [.[]? | range(.start; .end + 1)];
-def to_ranges:
-  reduce .[] as $l ([]; if length > 0 and .[-1].end + 1 == $l then .[-1].end = $l else . + [{start: $l, end: $l}] end);
-def lines_of($c):
-  ($c.lines.normal // []) as $n
-  | (($c.lines.ignoreWhitespace | line_numbers) - ($n | line_numbers) | unique | to_ranges) as $w
-  | [(if ($n | length) > 0 then "lines \($n | ranges)" else empty end),
-     (if ($w | length) > 0 then "lines \($w | ranges), ignoring whitespace" else empty end)]
-  | join("; ");
 def clip: if length > $qchars then .[0:$qchars] + " [quote truncated]" else . end;
 def where:
   if .kind == "pr-body" then "in the PR body"
@@ -205,49 +201,87 @@ def gaps:
    + [.mentions[] | select(.fetch.status != "complete") | "issue \(.repo)#\(.number) \(.fetch | status_text)"]);
 def evidence_lines:
   if .title == null and .sources.pr.status != "complete" then
-    "  - evidence not available: \(.snapshotStatus.error // "the PR could not be read") (\(.sources.pr.error // "no answer"))"
+    "- evidence not available: \(.snapshotStatus.error // "the PR could not be read") (\(.sources.pr.error // "no answer"))"
   else
-    (gaps | if length > 0 then "  - sources not complete: \(join("; "))" else empty end),
-    (if .freshness then "  - captured \(.capturedAt // "earlier"), not re-checked: \(.freshness.error)" else empty end),
+    (gaps | if length > 0 then "- sources not complete: \(join("; "))" else empty end),
+    (if .freshness then "- captured \(.capturedAt // "earlier"), not re-checked: \(.freshness.error)" else empty end),
     ([.quotes[] | select(.origin == "human")] as $h
-     | ($h[0:$maxq][] | "  - \(who) wrote \(where): \"\(.text | clip)\" \(.url)"),
-       (if ($h | length) > $maxq then "  - \(($h | length) - $maxq) more text(s) by people not shown" else empty end)),
+     | ($h[0:$maxq][] | "- \(who) wrote \(where): \"\(.text | clip)\" \(.url)"),
+       (if ($h | length) > $maxq then "- \(($h | length) - $maxq) more text(s) by people not shown" else empty end)),
     ([.quotes[] | select(.origin != "human")] as $u
      | if ($u | length) > 0 then
-         "  - unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
+         "- unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
        else empty end)
   end;
-def answered:
-  .answer as $a
-  | "### \(.path) lines \(.start)-\(.end)",
-    (if $a.classification then
-       "- \($a.path) is \($a.classification.kind) (\($a.classification.reason)); its lines are not attributed to a change."
-     else empty end),
-    (if ($a.history.truncatedAt | length) > 0 then
-       "- shallow clone: lines written at or before \($a.history.truncatedAt | map(short) | join(", ")) cannot be attributed."
-     else empty end),
-    ($a.candidates[] | . as $c
-     | if $c.prLookup.status != "complete" then
-         "- commit \($c.commit | short) (\(lines_of($c))): its PRs could not be looked up: \($c.prLookup.error // "no answer"). Commit subject: \"\($c.message | subject)\""
-       elif ($c.prs | length) == 0 then
-         "- commit \($c.commit | short) (\(lines_of($c))): no PR. Commit subject: \"\($c.message | subject)\""
-       else
-         "- commit \($c.commit | short) (\(lines_of($c))): "
-         + ([$c.prs[] | if .relation == "unknown" then "linked to PR #\(.number) (relation not known) \(.url)"
-                    else "\(.relation) by PR #\(.number) \(.url)" end] | join(", "))
-         + (if $c.prLookup.freshness then " (PR lookup from \($c.prLookup.freshness.fetchedAt), not re-checked: \($c.prLookup.freshness.error))" else "" end)
-       end),
-    ($a.evidence[] | "- PR #\(.number) \"\(.title // "(title not available)")\"", evidence_lines);
+
+# links: one entry per answered range, commit and PR (or per range and commit
+# when the commit has no PR or its PRs could not be looked up), keyed by what
+# it is grouped under, in diff order.
+def links:
+  .[] | select(.status == "answered") | .path as $p | .answer as $a
+  | $a.candidates[] | . as $c
+  | {path: $p, commit: $c.commit, c: $c,
+     normal: ($c.lines.normal | line_numbers), ws: ($c.lines.ignoreWhitespace | line_numbers)} as $l
+  | if $c.prLookup.status == "complete" and ($c.prs | length) > 0 then
+      $c.prs[] | . as $pr
+      | $l + {key: "pr \(.number)", pr: $pr, ev: ([$a.evidence[] | select(.number == $pr.number)][0])}
+    else $l + {key: "commit \($c.commit)"} end;
+def groups:
+  reduce links as $e ({order: [], by: {}};
+    if .by[$e.key] then .by[$e.key] += [$e] else .order += [$e.key] | .by[$e.key] = [$e] end)
+  | .by as $by | .order | map($by[.]);
+# The lines of one group in one file: those found by plain blame, then those
+# found only ignoring whitespace, labelled.
+def file_lines:
+  ordered_unique(.path)[].path as $path
+  | [.[] | select(.path == $path)] as $f
+  | ([$f[].normal[]] | unique) as $n | (([$f[].ws[]] | unique) - $n) as $w
+  | "\($path): " + ([(if ($n | length) > 0 then $n | runs else empty end),
+                     (if ($w | length) > 0 then "\($w | runs) ignoring whitespace" else empty end)] | join("; "));
+def relation:
+  if .relation == "unknown" then "linked to this PR (relation not known)" else "\(.relation) by this PR" end;
+def pr_group:
+  .[0].pr as $pr
+  | ((.[0].ev // {title: null, sources: {pr: {status: "missing"}}})
+     + {quotes: ([.[].ev.quotes[]?] | ordered_unique([.sourceId, .paragraph]))}) as $ev
+  | "### PR #\($pr.number) \"\($ev.title // "(title not available)")\" \($pr.url)",
+    (ordered_unique(.commit)[].commit as $sha | [.[] | select(.commit == $sha)] as $cs | $cs[0] as $f
+     | "- commit \($sha | short), \($f.pr | relation)"
+       + (if $f.c.prLookup.freshness then " (PR lookup from \($f.c.prLookup.freshness.fetchedAt), not re-checked: \($f.c.prLookup.freshness.error))" else "" end)
+       + ":",
+       ($cs | file_lines | "  - \(.)")),
+    ($ev | evidence_lines);
+def commit_group:
+  .[0].c as $c
+  | (if $c.prLookup.status != "complete" then
+       "### commit \($c.commit | short), its PRs could not be looked up: \($c.prLookup.error // "no answer"). Commit subject: \"\($c.message | subject)\""
+     else "### commit \($c.commit | short), no PR. Commit subject: \"\($c.message | subject)\"" end),
+    (file_lines | "- \(.)");
+# What a range says apart from its commits, and ranges with no answer.
+def range_notes:
+  .[] | "\(.path) lines \(.start)-\(.end)" as $r
+  | if .status == "answered" then
+      .answer as $a
+      | (if $a.classification then
+           "- \($r): \($a.path) is \($a.classification.kind) (\($a.classification.reason)); its lines are not attributed to a change."
+         else empty end),
+        (if ($a.history.truncatedAt | length) > 0 then
+           "- \($r): shallow clone: lines written at or before \($a.history.truncatedAt | map(short) | join(", ")) cannot be attributed."
+         else empty end)
+    elif .status == "failed" then "- \($r): history lookup failed: \(.error)"
+    elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
+    else empty end;
 
 def listed:
   (.[0:$maxl] | map("\(.path) \(.start)-\(.end)" + (if .partial then " (stopped part-way)" else "" end)) | join(", "))
   + (if length > $maxl then ", and \(length - $maxl) more" else "" end);
+# The history grouped by PR, or by commit when a commit has no PR, each group
+# once with every file and line it covers; then the ranges with nothing to
+# group, by path.
 def body:
-  sort_by(.i)[] | select(.status != "skipped" and .status != "budget") | "",
-    if .status == "answered" then answered
-    elif .status == "failed" then "### \(.path) lines \(.start)-\(.end)", "- history lookup failed: \(.error)"
-    elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
-    else empty end;
+  sort_by(.i)
+  | (groups[] | "", (if .[0].pr then pr_group else commit_group end)),
+    ([range_notes] | if length > 0 then "", "### Other changed ranges", .[] else empty end);
 def not_looked_up:
   sort_by(.i) |
   ([.[] | select(.status == "budget")]
