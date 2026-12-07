@@ -151,6 +151,8 @@ depended on by: <consumer-project> (if this changes an API surface)
 - [ ] Unit tests pass
 - [ ] Integration tests pass (if applicable)
 - [ ] Cross-project consumer tests verified (if API change)
+
+<!-- mra:pr -->
 EOF
 )"
 ```
@@ -159,6 +161,7 @@ Rules for PR creation:
 - Title under 70 characters.
 - Include "Cross-Project Impact" section if `consumedBy` is non-empty AND the diff touches API surface files.
 - Include "depends on" if this change requires a change in another project to work.
+- Keep the last line `<!-- mra:pr -->` as it is: it marks the body as written by mra, so `mra why` never quotes it as a person's reason.
 
 ## PR Review Loop Protocol
 

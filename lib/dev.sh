@@ -124,7 +124,7 @@ dev_project() {
 
 _dev_push() { git -C "$1" push -u origin "mra/$2" >/dev/null 2>&1; }
 
-_dev_pr_body() { printf '## Summary\n\n%s\n\n## Test Plan\n- [ ] review findings addressed by mra dev loop\n' "$1"; }
+_dev_pr_body() { printf '## Summary\n\n%s\n\n## Test Plan\n- [ ] review findings addressed by mra dev loop\n\n<!-- mra:dev-pr -->\n' "$1"; }
 
 _dev_pr_open() { # dir slug title body -> echo PR number
   local dir="$1" slug="$2" title="$3" body="$4" n

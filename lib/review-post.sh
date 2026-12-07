@@ -342,7 +342,7 @@ ${filtered_comments}"
     body: (
       (if .severity == "CRITICAL" then "**[CRITICAL]** "
        elif .severity == "HIGH" then "**[HIGH]** "
-       else "**[MEDIUM]** " end) + .body
+       else "**[MEDIUM]** " end) + .body + "\n\n<!-- mra:finding -->"
     )
   }]')
 
