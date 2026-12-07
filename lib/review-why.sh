@@ -121,12 +121,12 @@ _review_why_lookups() {
       printf '%s\n' "$r"; continue
     fi
     path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
-    if (( n >= max )) && { [[ -s "$stop" ]] || ! _review_why_read_already "$dir" "$base" "$path" "$start" "$end" "$seen"; }; then
-      jq -c '. + {status: "skipped"}' <<<"$r"; continue
-    fi
     [[ -s "$stop" ]] || (( $(date +%s) < deadline )) || echo seconds > "$stop"
     if [[ -s "$stop" ]]; then
       _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" false; continue
+    fi
+    if (( n >= max )) && ! _review_why_read_already "$dir" "$base" "$path" "$start" "$end" "$seen"; then
+      jq -c '. + {status: "skipped"}' <<<"$r"; continue
     fi
     MRA_WHY_MAX_REQUESTS="$max_requests" MRA_WHY_DEADLINE="$deadline" MRA_WHY_BUDGET_STOP="$stop" \
       why_lookup "$project" "$dir" "$path" "$start" "$end" "$base" "" true > "$out" 2> "$err" \

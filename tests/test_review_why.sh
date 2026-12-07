@@ -547,6 +547,10 @@ late=$(MRA_REVIEW_WHY_MAX_SECONDS=0 review_why_section "$PROJECT" "$P" range ori
 contains "ranges past the time budget are named" \
   "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_SECONDS=0 seconds used up): $TBL_RANGES" "$late"
 check "nothing is asked past the time budget" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
+both=$(MRA_REVIEW_WHY_MAX_RANGES=0 MRA_REVIEW_WHY_MAX_SECONDS=0 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
+contains "past the range cap with the time used up, a range is not looked up for the budget" \
+  "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_SECONDS=0 seconds used up): $TBL_RANGES" "$both"
+lacks "past the range cap with the time used up, no range is said to need history of its own" "needed history of their own" "$both"
 
 # --- the range cap spreads over files and counts history, not ranges ------------
 # Looked up in rounds: a.js 1, b.js 1, c.js 2, then a.js 3, 5, 7. With a cap of
