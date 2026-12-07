@@ -121,7 +121,10 @@ a commit message with machine-written text in it is never a person's; a commit s
 unknown when the PR cannot be read; a commit the person committed into PRs
 that are all mra's is unknown, since older agent commits carried the person's
 committer. Such commits head their group without their subject. A
-`Co-Authored-By` trailer does not make a commit mra's. Sources that are not
+`Co-Authored-By` trailer does not make a commit mra's. Text a person copies
+from a rendered mra page into their own PR body or comment, unquoted and with
+no visible marker left, is their statement and is quoted as theirs; text mra
+posts itself is never quoted. Sources that are not
 complete are named. The reviewer
 is told to use it to judge whether the change undoes a deliberate earlier
 decision, and not to report a finding only because history exists.

@@ -193,7 +193,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it is `mra` when every PR is an `mra dev` PR with no mra-dev commits. A
   `Co-Authored-By` trailer is not a marker. Snapshots are schema 4, which
   keeps each commit's `authorEmail` and `committerEmail`; an earlier snapshot
-  is read again.
+  is read again. Text a person copies from a rendered mra page into their own
+  PR body or comment, unquoted and with no visible marker left, is that
+  person's statement and is quoted as theirs; text mra posts is never quoted.
   A commit message, a blamed commit's with no PR included, goes by the same
   whole-text rule. A blamed commit's git author name is `authorName` in
   `mra why --json` and is never compared with mra's account. A commit message
