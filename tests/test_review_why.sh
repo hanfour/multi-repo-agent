@@ -116,7 +116,9 @@ git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
 # --- recorded GitHub responses ------------------------------------------------
 API=repos/acme/widget
 user() { jq -cn --arg l "$1" --arg t "${2:-User}" '{login: $l, type: $t}'; }
-PR1_BODY='Round amounts to cents.
+PR1_BODY='## Why
+
+Round amounts to cents.
 
 We round half up because the ledger stores whole cents and finance reconciles against it.'
 fx "$(list_path "$API/commits/$C1/pulls")" "$(jq -cn --arg b "$PR1_BODY" --arg m "$C1" '[{number: 1}]')"
@@ -280,6 +282,7 @@ contains "the PR is titled" 'PR #1 "Round amounts to cents"' "$section"
 contains "a person's reason is quoted with its permalink" \
   '@alice wrote in the PR body: "We round half up because the ledger stores whole cents and finance reconciles against it." https://github.com/acme/widget/pull/1' "$section"
 contains "quotes stop at the limit and say how many more" "2 more text(s) by people not shown" "$section"
+lacks "a bare heading is not quoted as a reason" '"## Why"' "$section"
 lacks "mra's own text is not quoted as a reason" "rounding loses precision" "$section"
 lacks "mra's summary is not quoted as a reason" "MRA Code Review Summary" "$section"
 lacks "a bot's text is not quoted as a reason" "Coverage 90%" "$section"

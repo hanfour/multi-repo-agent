@@ -74,7 +74,10 @@ the way they are": per range, the commits that wrote the lines and the pull
 requests behind them with their relation (`introduced`, `integrated`), and up
 to `MRA_REVIEW_WHY_MAX_QUOTES` quotes per PR, each with its permalink. Only
 text written by a person is quoted; text by mra, bots or unknown authors is
-counted as unverified. What mra and a gateway posting for it write to GitHub
+counted as unverified. A text that gives no reason is never a quote: a PR body
+paragraph that is only a Markdown heading such as `## Why`, a rule or a bare
+list marker, or any text with fewer than 6 letters or digits (`LGTM`). Quotes
+are verbatim; nothing is paraphrased. What mra and a gateway posting for it write to GitHub
 is recognised by its content, not its account: the review summary heading, a
 finding's severity prefix, a hidden `<!-- mra:<kind> -->` comment and the
 other markers listed in `lib/why-evidence.sh`. So when mra posts under the

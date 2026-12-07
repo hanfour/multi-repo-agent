@@ -133,9 +133,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   read from: the stored file is read once and the quotes and the hash come
   from that copy, or from the bytes written. A snapshot that could not be
   saved has no hash and `snapshotStatus: unavailable` with the reason. Origins are labelled for the account of the current run, also
-  when an unverifiable snapshot answers.
-  sources verbatim with permalinks the program builds: the PR body by paragraph,
-  review comments on the files the lines lived in, everything else whole.
+  when an unverifiable snapshot answers. A text that gives no reason is not
+  quoted: a paragraph made only of Markdown headings (such as `## Why`),
+  rules or bare list markers, and any text with fewer than 6 letters or
+  digits besides those (`LGTM`). A kept paragraph keeps its index in the body.
 - **`scripts/rules-selection-replay.sh` replays which review rules a set of
   changes picks, before and after a change to the selection code, with no
   model.** Each input row names a repository and a base and head commit (or a

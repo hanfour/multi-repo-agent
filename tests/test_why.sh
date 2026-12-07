@@ -151,7 +151,15 @@ empty_lists() {
   done
 }
 
-PR1_BODY='Adds the adder.
+PR1_BODY='## Why
+
+Adds the adder.
+
+---
+
+-
+
+Ok.
 
 We need addition because the billing page sums totals. Fixes #9.'
 fx "$(list_path "$API/commits/$C1/pulls")" "[$(pr_json 1 "$PR1_BODY" 2026-01-06T00:00:00Z "$MERGE_1" "$C1")]"
@@ -177,12 +185,12 @@ empty_lists 3
 fx "$(list_path "$API/pulls/3/commits")" "[$(pr_commit "$SQUASHED_1" 'first try'),$(pr_commit "$SQUASHED_2" 'use a loop instead')]"
 fx "$(list_path "$API/pulls/3/reviews")" "[$(review 301 mra-bot COMMENTED '## MRA Code Review Summary
 
-Status: COMMENT'),$(review 302 erin APPROVED 'Looks right to me.')]"
+Status: COMMENT'),$(review 302 erin APPROVED 'Looks right to me.'),$(review 303 grace APPROVED 'LGTM')]"
 # 311 is a finding as lib/review-post.sh posts it inline. 316 is from a deleted
 # account, which GitHub returns with no user.
 MRA_FINDING='**[HIGH]** mul overflows for large inputs'
 GHOST=$(comment 316 x User 'Is this tested?' src/main.js | jq -c '.user = null')
-fx "$(list_path "$API/pulls/3/comments")" "[$(comment 311 mra-bot User "$MRA_FINDING" src/main.js),$(comment 312 frank User 'Unrelated file.' other.js),$(comment 313 mra-bot User 'Fixed in the next push.' src/main.js),$(comment 314 'dependabot[bot]' Bot 'Bump.' src/main.js),$(comment 315 erin User 'Why a loop here?' src/main.js),$GHOST]"
+fx "$(list_path "$API/pulls/3/comments")" "[$(comment 311 mra-bot User "$MRA_FINDING" src/main.js),$(comment 312 frank User 'Unrelated file.' other.js),$(comment 313 mra-bot User 'Fixed in the next push.' src/main.js),$(comment 314 'dependabot[bot]' Bot 'Bump the parser to 2.1.' src/main.js),$(comment 315 erin User 'Why a loop here?' src/main.js),$GHOST]"
 fx_next "$(list_path "$API/pulls/3/comments")"
 fx_fail "$(list_path "$API/pulls/3/comments" 2)" 'gh: Server Error (HTTP 502)'
 fx user "$(user detected-account)"
@@ -250,6 +258,8 @@ check "both pages quoted" '["First page comment.","Second page comment."]' \
   "$(ev 1 | jq -c '[.quotes[] | select(.kind == "issue-comment") | .text]')"
 check "PR body quoted by paragraph" '["Adds the adder.","We need addition because the billing page sums totals. Fixes #9."]' \
   "$(ev 1 | jq -c '[.quotes[] | select(.kind == "pr-body") | .text]')"
+check "a quoted paragraph keeps its place in the body" '[1,5]' \
+  "$(ev 1 | jq -c '[.quotes[] | select(.kind == "pr-body") | .paragraph]')"
 check "comment permalink built by the program" "https://github.com/acme/widget/pull/1#issuecomment-101" \
   "$(ev 1 | jq -r '.quotes[] | select(.kind == "issue-comment") | .url' | head -1)"
 check "issue mentioned in the body is fetched" complete \
@@ -267,6 +277,7 @@ check "squash PR commits complete" complete "$(ev 3 | jq -r .sources.commits.sta
 origin_of() { ev 3 | jq -r --argjson id "$1" '.quotes[] | select(.id == $id) | .origin'; }
 check "mra summary review is origin mra" mra "$(origin_of 301)"
 check "human review is human" human "$(origin_of 302)"
+check "a review too short to give a reason is not quoted" "" "$(origin_of 303)"
 check "severity-marked comment by mra's account is mra" mra "$(origin_of 311)"
 check "mra's account without a marker is the account owner's" human "$(origin_of 313)"
 check "bot account is bot" bot "$(origin_of 314)"

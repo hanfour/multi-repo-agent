@@ -235,11 +235,19 @@ _why_check_path() {
 # Per PR: its relation to each candidate commit, the sources and their status,
 # and the texts quoted verbatim. Review comments are kept only on the files the
 # lines lived in; everything else is quoted whole (the PR body by paragraph).
+# A text is quoted only when it says something: lines that are only a Markdown
+# heading, a rule or a bare list marker do not count, and what is left needs
+# _WHY_MIN_QUOTE_CHARS letters or digits. A heading such as "## Why" names a
+# reason without giving it, and would take the place of the paragraph that does.
+_WHY_MIN_QUOTE_CHARS=6
 _WHY_ASSEMBLE_JQ='
 def relation($c):
   if any(.commits[]; .sha == $c) then "introduced"
   elif (.pr.mergeCommitSha // "") == $c then "integrated"
   else "unknown" end;
+def says_something:
+  [splits("\n") | select(test("^\\s*(#{1,6}(\\s.*)?|([-*_]\\s*){3,}|[-*+>]|[0-9]+[.)])?\\s*$") | not)]
+  | join("\n") | [scan("[\\p{L}\\p{N}]")] | length >= $minChars;
 def quotes($paths):
   (.pr // null) as $pr
   | (if $pr then
@@ -260,7 +268,8 @@ def quotes($paths):
           then {path, line, side, commitId, originalCommitId, diffHunk, inReplyToId} else {} end)]
   + [.mentions[] | select(.fetch.status == "complete" and .fetch.body != "")
      | {kind: "issue", sourceId: "issue-\(.repo)#\(.number)", repo, number, title: .fetch.title,
-        text: .fetch.body, author: .fetch.author, origin: .fetch.origin, url, sha256: .fetch.sha256}];
+        text: .fetch.body, author: .fetch.author, origin: .fetch.origin, url, sha256: .fetch.sha256}]
+  | map(select(.text | says_something));
 
 ($EV | map({key: (.number | tostring), value: .}) | from_entries) as $byN
 | ($C | map(.prLookup = $LOOKUP[.commit])
@@ -363,6 +372,7 @@ why_lookup() {
   local out
   out=$(jq -s --arg project "$project" --arg slug "$slug" --arg ref "$ref" --arg refSource "$ref_source" \
     --arg sha "$sha" --arg path "$path" --argjson start "$start" --argjson end "$end" \
+    --argjson minChars "$_WHY_MIN_QUOTE_CHARS" \
     --argjson CLASS "${class:-null}" --argjson ACCT "$acct" --arg snapdir "$(_why_knowledge_dir "$project")" \
     --argjson SHALLOW "$([[ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" == true ]] && echo true || echo false)" \
     --slurpfile Nf "$tmp/normal.json" --slurpfile Wf "$tmp/ws.json" \
