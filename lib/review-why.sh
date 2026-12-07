@@ -82,6 +82,19 @@ def git_unquote:
   else . end;
 '
 
+# _review_why_order: the ranges of _review_why_ranges, numbered in diff order
+# (.i) and put in the order they are looked up: each file's first range in
+# diff order, then each file's second, and so on, so a cap reached early still
+# leaves every changed file some history. A line that is already a status
+# stays where it is in its round.
+_review_why_order() {
+  jq -sc 'to_entries | map(.value + {i: .key})
+    | reduce .[] as $r ({seen: {}, out: []};
+        ($r.path // "\u0000\($r.i)") as $k | (.seen[$k] // 0) as $n
+        | .seen[$k] = $n + 1 | .out += [$r + {round: $n}])
+    | .out | sort_by([.round, .i])[] | del(.round)'
+}
+
 # _review_why_lookups <project> <project-dir> <base-sha> <ranges-file> <max>
 # <max-requests> <max-seconds>: one JSON object per range: {path, start, end,
 # status: "answered", answer} with mra why's JSON answer, {status: "failed",
@@ -90,42 +103,68 @@ def git_unquote:
 # (lib/why-github.sh refuses or stops the request that would pass it), so the
 # range it ran out in is {status: "budget", partial: true}, never an answer
 # built from reads that were refused; the ranges after it are not looked up.
+#
+# <max> counts the ranges that needed history no earlier range read: a failed
+# lookup, or an answer naming a commit no earlier answer named. Requests and
+# seconds already bound what GitHub is asked; this bounds how many separate
+# pieces of history the section holds. Once <max> is reached a range is still
+# looked up when blame names only commits already read, since its answer then
+# comes from this review's cache and adds its line numbers to history already
+# shown.
 _review_why_lookups() {
   local project="$1" dir="$2" base="$3" ranges="$4" max="$5" max_requests="$6" max_seconds="$7"
-  local r path start end n=0 err out stop deadline
+  local r path start end n=0 err out stop deadline res seen='[]' new
   deadline=$(( $(date +%s) + max_seconds ))
   err=$(_why_mktemp) && out=$(_why_mktemp) && stop=$(_why_mktemp) || return 1
   while IFS= read -r r; do
     if jq -e 'has("status")' <<<"$r" >/dev/null; then
       printf '%s\n' "$r"; continue
     fi
-    n=$((n + 1))
-    if (( n > max )); then
+    path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
+    if (( n >= max )) && { [[ -s "$stop" ]] || ! _review_why_read_already "$dir" "$base" "$path" "$start" "$end" "$seen"; }; then
       jq -c '. + {status: "skipped"}' <<<"$r"; continue
     fi
     [[ -s "$stop" ]] || (( $(date +%s) < deadline )) || echo seconds > "$stop"
     if [[ -s "$stop" ]]; then
       _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" false; continue
     fi
-    path=$(jq -j '.path + "."' <<<"$r"); path=${path%.}; start=$(jq -r .start <<<"$r"); end=$(jq -r .end <<<"$r")
     MRA_WHY_MAX_REQUESTS="$max_requests" MRA_WHY_DEADLINE="$deadline" MRA_WHY_BUDGET_STOP="$stop" \
       why_lookup "$project" "$dir" "$path" "$start" "$end" "$base" "" true > "$out" 2> "$err" \
       && jq -e 'type == "object"' "$out" >/dev/null 2>&1 || : > "$out"
     if [[ -s "$stop" ]]; then
-      _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" true
+      _review_why_over "$r" "$stop" "$max_requests" "$max_seconds" true; continue
     elif [[ -s "$out" ]]; then
-      jq -c --argjson r "$r" '
+      res=$(jq -c --argjson r "$r" '
         if .path == $r.path and .range.start == $r.start and .range.end == $r.end
         then $r + {status: "answered", answer: .}
         else $r + {status: "failed",
                    error: "the answer is about \(.path) lines \(.range.start)-\(.range.end), not the lines asked; it is not shown"}
-        end' "$out"
+        end' "$out")
     else
-      jq -cn --argjson r "$r" --arg e "$(sed $'s/\x1b\\[[0-9;]*m//g' "$err" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)" \
-        '$r + {status: "failed", error: (if $e == "" then "mra why gave no answer" else $e end)}'
+      res=$(jq -cn --argjson r "$r" --arg e "$(sed $'s/\x1b\\[[0-9;]*m//g' "$err" | grep -v '^[[:space:]]*$' | tail -1 | cut -c1-300)" \
+        '$r + {status: "failed", error: (if $e == "" then "mra why gave no answer" else $e end)}')
     fi
+    printf '%s\n' "$res"
+    new=$(jq -c --argjson s "$seen" 'if .status == "answered" then [.answer.candidates[].commit] - $s else null end' <<<"$res")
+    [[ "$new" == "[]" ]] || n=$((n + 1))
+    [[ "$new" == null ]] || seen=$(jq -c --argjson s "$seen" '$s + .' <<<"$new")
   done < "$ranges"
   rm -f "$err" "$out" "$stop"
+}
+
+# _review_why_read_already <project-dir> <base> <path> <start> <end> <seen>:
+# succeeds when blame at <base> names at least one commit for the lines and
+# every one is in the JSON array <seen>. Blame is local; nothing is asked of
+# GitHub.
+_review_why_read_already() {
+  local f
+  f=$(_why_mktemp) || return 1
+  _why_blame "$1" "$2" "$3" "$4" "$5" > "$f" 2>/dev/null \
+    && _why_blame "$1" "$2" "$3" "$4" "$5" -w > "$f.w" 2>/dev/null \
+    && _why_candidates "$f" "$f.w" | jq -e --argjson s "$6" '[.[].commit] as $c | ($c | length) > 0 and ($c - $s) == []' >/dev/null
+  local rc=$?
+  rm -f "$f" "$f.w"
+  return $rc
 }
 
 # _review_why_over <range> <stop-file> <max-requests> <max-seconds> <partial>:
@@ -204,16 +243,17 @@ def listed:
   (.[0:$maxl] | map("\(.path) \(.start)-\(.end)" + (if .partial then " (stopped part-way)" else "" end)) | join(", "))
   + (if length > $maxl then ", and \(length - $maxl) more" else "" end);
 def body:
-  .[] | select(.status != "skipped" and .status != "budget") | "",
+  sort_by(.i)[] | select(.status != "skipped" and .status != "budget") | "",
     if .status == "answered" then answered
     elif .status == "failed" then "### \(.path) lines \(.start)-\(.end)", "- history lookup failed: \(.error)"
     elif .status == "unreadable" then "- history unavailable for \(.label): \(.error)"
     else empty end;
 def not_looked_up:
+  sort_by(.i) |
   ([.[] | select(.status == "budget")]
    | if length > 0 then "", "Ranges not looked up: budget (\(.[0].reason)): \(listed)" else empty end),
   ([.[] | select(.status == "skipped")]
-   | if length > 0 then "", "Not looked up (more than \($maxr) changed ranges): \(listed)" else empty end);
+   | if length > 0 then "", "Not looked up (more than \($maxr) ranges needed history of their own): \(listed)" else empty end);
 # Control characters other than tab and newline become U+FFFD: a NUL makes
 # line tools treat the text as binary or cut it, and the rest can drive a
 # terminal or hide text.
@@ -276,7 +316,7 @@ review_why_section() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   export TMPDIR="$tmp"
-  _review_why_ranges "$dir" "$mode" "$range_expr" > "$tmp/ranges.jsonl" 2>/dev/null || true
+  _review_why_ranges "$dir" "$mode" "$range_expr" 2>/dev/null | _review_why_order > "$tmp/ranges.jsonl" || true
   [[ -s "$tmp/ranges.jsonl" ]] || exit 0
   if base=$(review_diff_base "$dir" "$mode" "$range_expr") && [[ -n "$base" ]]; then
     mkdir -p "$tmp/cache"; : > "$tmp/requests"

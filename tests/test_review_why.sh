@@ -107,8 +107,25 @@ git -C "$SEED" add -A; git -C "$SEED" commit -qm "Add many"
 git -C "$SEED" checkout -q -b manymod
 seq 1 25 | awk 'NR % 2 { print "x"; next } { print }' > "$SEED/src/many.js"
 git -C "$SEED" commit -qam "change every other line"
+# Three files, each written by its own commit; a.js's tail rewritten by a
+# fourth. The change touches a.js at 1, 3, 5 and 7, b.js at 1 and c.js at 2.
+branch spreadbase
+mkdir -p "$SEED/src/spread"
+seq 1 9 > "$SEED/src/spread/a.js"
+git -C "$SEED" add -A; SA1=$(commit 2026-01-14T10:00:00Z "Add a")
+printf '%s\n' 1 2 3 4 5 6 7b 8b 9b > "$SEED/src/spread/a.js"
+git -C "$SEED" add -A; SA2=$(commit 2026-01-15T10:00:00Z "Rework the tail of a")
+seq 1 3 > "$SEED/src/spread/b.js"
+git -C "$SEED" add -A; SB=$(commit 2026-01-16T10:00:00Z "Add b")
+seq 1 3 > "$SEED/src/spread/c.js"
+git -C "$SEED" add -A; SC=$(commit 2026-01-17T10:00:00Z "Add c")
+git -C "$SEED" checkout -q -b spreadmod
+printf '%s\n' x 2 x 4 x 6 x 8b 9b > "$SEED/src/spread/a.js"
+printf '%s\n' x 2 3 > "$SEED/src/spread/b.js"
+printf '%s\n' 1 x 3 > "$SEED/src/spread/c.js"
+git -C "$SEED" commit -qam "change a, b and c"
 git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod ws2mod spbase spmod injbase injmod tblbase tblmod \
-  nulbase nulmod manybase manymod
+  nulbase nulmod manybase manymod spreadbase spreadmod
 git clone -q "$ORIGIN" "$P"
 git -C "$P" remote set-url origin git@github.com:acme/widget.git
 git -C "$P" config user.email t@t.t; git -C "$P" config user.name t
@@ -176,6 +193,7 @@ fx "$(list_path "$API/commits/$ODD/pulls")" '[]'
 fx "$(list_path "$API/commits/$WA/pulls")" '[]'
 fx "$(list_path "$API/commits/$WB/pulls")" '[]'
 fx "$(list_path "$API/commits/$SP/pulls")" '[]'
+for c in "$SA1" "$SA2" "$SB" "$SC"; do fx "$(list_path "$API/commits/$c/pulls")" '[]'; done
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -391,9 +409,9 @@ lacks "a range past the request budget is not looked up" "### src/table.js lines
 tiny=$(MRA_REVIEW_WHY_MAX_BYTES=10 MRA_REVIEW_WHY_MAX_REQUESTS=1 review_why_section "$PROJECT" "$P" range origin/tblbase...origin/tblmod)
 contains "the budget stop survives the byte limit" "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_REQUESTS=1 GitHub requests used up)" "$tiny"
 lacks "the budget stop is not outside the data block" "src/table.js" "$(outside_fences <<<"$tiny")"
-cut=$(MRA_REVIEW_WHY_MAX_BYTES=10 MRA_REVIEW_WHY_MAX_RANGES=1 review_why_section "$PROJECT" "$P" range origin/manybase...origin/manymod)
+cut=$(MRA_REVIEW_WHY_MAX_BYTES=10 MRA_REVIEW_WHY_MAX_RANGES=2 review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod)
 contains "history cut at the byte limit is marked truncated" "This section is truncated" "$(outside_fences <<<"$cut")"
-contains "ranges not looked up are listed after truncated history" "Not looked up (more than 1 changed ranges): src/many.js 3-3," "$cut"
+contains "ranges not looked up are listed after truncated history" "Not looked up (more than 2 ranges needed history of their own): src/spread/a.js 7-7" "$cut"
 many=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/manybase...origin/manymod)
 contains "a long list of ranges not looked up is capped" "src/many.js 19-19, and 3 more" "$many"
 lacks "ranges past the cap are not listed" "src/many.js 21-21" "$many"
@@ -512,6 +530,23 @@ contains "ranges past the time budget are named" \
   "Ranges not looked up: budget (MRA_REVIEW_WHY_MAX_SECONDS=0 seconds used up): $TBL_RANGES" "$late"
 check "nothing is asked past the time budget" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
 
+# --- the range cap spreads over files and counts history, not ranges ------------
+# Looked up in rounds: a.js 1, b.js 1, c.js 2, then a.js 3, 5, 7. With a cap of
+# 2, a.js 1 and b.js 1 read two commits; c.js 2 needs a third and is not looked
+# up; a.js 3 and 5 need only a.js 1's commit, already read; a.js 7 needs the
+# commit that rewrote the tail, not read yet.
+spread=$(MRA_REVIEW_WHY_MAX_RANGES=2 review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod)
+check "each file gets its first range before any file gets a second, and ranges whose history was read do not count" \
+  "Not looked up (more than 2 ranges needed history of their own): src/spread/a.js 7-7, src/spread/c.js 2-2" \
+  "$(grep '^Not looked up' <<<"$spread")"
+contains "a later file's range is looked up within the cap" "commit ${SB:0:7}" "$spread"
+lacks "a range that needs a commit no range read is not looked up past the cap" "commit ${SC:0:7}" "$spread"
+: > "$FAKE_GH_LOG"
+MRA_REVIEW_WHY_MAX_RANGES=2 review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod >/dev/null
+check "a range not looked up asks GitHub nothing" 0 "$(gh_calls "$(list_path "$API/commits/$SC/pulls")")"
+spread_all=$(review_why_section "$PROJECT" "$P" range origin/spreadbase...origin/spreadmod)
+lacks "under the default cap every range is looked up" "Not looked up" "$spread_all"
+
 # --- the attribution method is named -----------------------------------------
 ws=$(review_why_section "$PROJECT" "$P" range origin/wsbase...origin/wsmod)
 contains "a commit found only ignoring whitespace says so" "commit ${WA:0:7} (lines 2, ignoring whitespace): no PR" "$ws"
@@ -521,7 +556,7 @@ contains "a commit found both ways names both" "commit ${WA:0:7} (lines 1; lines
 
 # --- the section is bounded --------------------------------------------------
 capped=$(MRA_REVIEW_WHY_MAX_RANGES=0 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
-contains "ranges past the limit are listed as not looked up" "Not looked up (more than 0 changed ranges): src/money.js 2-2" "$capped"
+contains "ranges past the limit are listed as not looked up" "Not looked up (more than 0 ranges needed history of their own): src/money.js 2-2" "$capped"
 lacks "a range past the limit is not looked up" "### src/money.js" "$capped"
 lacks "a skipped range leaves no stray blank lines" $'\n\n\n' "$capped"
 small=$(MRA_REVIEW_WHY_MAX_BYTES=500 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)

@@ -105,6 +105,11 @@ so. The ranges not looked up are listed after the history, not inside the
 limit, so the cut never hides them; each list names at most 10 ranges and
 then "and N more". Single-pass, debate and personas all receive it.
 
+Ranges are looked up in rounds: every changed file's first range, in diff
+order, then every file's second, and so on. A cap reached early still leaves
+each file some history instead of spending it on many small ranges of one
+file.
+
 Within one review each commit's PR lookup, each PR's evidence and the account
 mra posts as are read from GitHub once and reused for every range (a cache
 in a temporary directory, removed when the section is built, and also when
@@ -125,7 +130,7 @@ was not available. A CLI review reads GitHub as `mra why` does.
 |---|---|---|
 | `MRA_REVIEW_WHY` | unset | `1` adds the section. Unset, the prompt is unchanged. |
 | `MRA_REVIEW_WHY_MAX_BYTES` | `6000` | Size limit of the history inside the section's data block. |
-| `MRA_REVIEW_WHY_MAX_RANGES` | `20` | Changed ranges looked up; the rest are listed as not looked up. |
+| `MRA_REVIEW_WHY_MAX_RANGES` | `20` | Ranges that need history of their own (a commit no earlier range named, or a failed lookup). Past it, a range whose commits were all read already is still looked up; the rest are listed as not looked up. |
 | `MRA_REVIEW_WHY_MAX_QUOTES` | `3` | Quotes by people shown per PR. |
 | `MRA_REVIEW_WHY_MAX_REQUESTS` | `100` | GitHub requests the lookups may send per review; ranges left when they are used up are listed as not looked up. |
 | `MRA_REVIEW_WHY_MAX_SECONDS` | `90` | Seconds the lookups may take per review; ranges left when they are used up are listed as not looked up. |

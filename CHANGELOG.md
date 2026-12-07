@@ -24,8 +24,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   change undoes a deliberate earlier decision, and not to report a finding
   only because history exists. A failed lookup is named in the section and
   never fails the review. The section is cut at `MRA_REVIEW_WHY_MAX_BYTES`
-  (6000) and says so; past `MRA_REVIEW_WHY_MAX_RANGES` (20) ranges the rest are
-  listed as not looked up. Each commit's PR lookup and each PR's evidence is
+  (6000) and says so. Ranges are looked up in rounds, each changed file's
+  first range in diff order, then each file's second, so a cap reached early
+  still leaves every file some history. `MRA_REVIEW_WHY_MAX_RANGES` (20)
+  counts the ranges that needed history of their own (a failed lookup, or an
+  answer naming a commit no earlier range named); once it is reached, a range
+  whose blame names only commits already read is still looked up, from the
+  review's cache, and the rest are listed as not looked up. Each commit's PR lookup and each PR's evidence is
   read once per review, and the lookups stop at `MRA_REVIEW_WHY_MAX_REQUESTS`
   (100) GitHub requests or `MRA_REVIEW_WHY_MAX_SECONDS` (90). Both are hard
   caps enforced on each request: none is sent past the request limit, and one
