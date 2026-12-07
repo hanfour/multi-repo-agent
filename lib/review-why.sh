@@ -208,7 +208,12 @@ def evidence_lines:
     ([.quotes[] | select(.origin == "human")] as $h
      | ($h[0:$maxq][] | "- \(who) wrote \(where): \"\(.text | clip)\" \(.url)"),
        (if ($h | length) > $maxq then "- \(($h | length) - $maxq) more text(s) by people not shown" else empty end)),
-    ([.quotes[] | select(.origin != "human")] as $u
+    ([.quotes[] | select(.origin == "mixed")] | unique_by(.sourceId) | group_by(.author // .authorName // "")[]
+     | length as $n
+     | "- \($n) text\(if $n == 1 then "" else "s" end) by \(.[0] | who) "
+       + (if $n == 1 then "contains machine-written text and is not quoted: " else "contain machine-written text and are not quoted: " end)
+       + ((.[0:$maxq] | map(.url) | join(" ")) + (if $n > $maxq then " and \($n - $maxq) more" else "" end))),
+    ([.quotes[] | select(.origin != "human" and .origin != "mixed")] as $u
      | if ($u | length) > 0 then
          "- unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
        else empty end)
@@ -255,6 +260,7 @@ def commit_group:
   .[0].c as $c
   | (if $c.origin == "human" then ". Commit subject: \"\($c.message | subject)\""
      elif $c.origin == "mra" then ", written by mra; its subject is not shown"
+     elif $c.origin == "mixed" then ", its message contains machine-written text; its subject is not shown"
      else ", its author is not known; its subject is not shown" end) as $subject
   | (if $c.prLookup.status != "complete" then
        "### commit \($c.commit | short), its PRs could not be looked up: \($c.prLookup.error // "no answer")\($subject)"

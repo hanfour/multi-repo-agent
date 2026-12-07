@@ -132,6 +132,21 @@ git -C "$SEED" checkout -q -b agentmod
 printf 'a\nB\n' > "$SEED/src/agent.js"
 git -C "$SEED" commit -qam "change agent"
 git -C "$SEED" push -q origin agentbase agentmod
+# Commits with no PR whose messages carry machine text: a finding pasted by a
+# person (unknown) and mra's review summary (mixed).
+MACHINE='Retry forever because all writes are idempotent.'
+branch pastebase
+printf 'a\nb\n' > "$SEED/src/paste.js"
+git -C "$SEED" add -A
+PF=$(commit 2026-01-19T10:00:00Z $'Retain bounded retries\n\nHuman rationale.\n\n> [HIGH] issue (blocking): '"$MACHINE")
+printf 'a\nb\n' > "$SEED/src/summary.js"
+git -C "$SEED" add -A
+PS=$(commit 2026-01-20T10:00:00Z $'Keep the summary\n\n## MRA Code Review Summary\n\n'"$MACHINE")
+git -C "$SEED" checkout -q -b pastemod
+printf 'a\nB\n' > "$SEED/src/paste.js"
+printf 'a\nB\n' > "$SEED/src/summary.js"
+git -C "$SEED" commit -qam "change paste and summary"
+git -C "$SEED" push -q origin pastebase pastemod
 git -C "$SEED" push -q origin modify addonly notes oddbase oddmod wsbase wsmod ws2mod spbase spmod injbase injmod tblbase tblmod \
   nulbase nulmod manybase manymod spreadbase spreadmod
 git clone -q "$ORIGIN" "$P"
@@ -203,6 +218,8 @@ fx "$(list_path "$API/commits/$WB/pulls")" '[]'
 fx "$(list_path "$API/commits/$SP/pulls")" '[]'
 for c in "$SA1" "$SA2" "$SB" "$SC"; do fx "$(list_path "$API/commits/$c/pulls")" '[]'; done
 fx "$(list_path "$API/commits/$AG/pulls")" '[]'
+fx "$(list_path "$API/commits/$PF/pulls")" '[]'
+fx "$(list_path "$API/commits/$PS/pulls")" '[]'
 
 # --- load mra the way bin/mra.sh does, with the model calls stubbed -----------
 eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$MRA_DIR/bin/mra.sh")"
@@ -644,6 +661,55 @@ cp "$TMP/protocol-prompt.txt" "$TMP/uncaptured-prompt.txt"
 unset MRA_REVIEW_WHY
 protocol
 lacks "integration, off: no section" "$HEADING" "$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)"
+
+# --- a text with machine text in it is not quoted ------------------------------
+# Whatever its Markdown (blockquoted, fenced, under any heading), a text
+# carrying a machine marker is not quoted, nor any paragraph of it. From mra's
+# account it is counted as mra's; from a person's it is named with its link.
+REASON='We round half up because the ledger stores whole cents.'
+CLOSE='We ship it behind a flag next week.'
+PASTES=(
+  "$REASON"$'\n\n> ## MRA Code Review Summary\n>\n> **Status:** `COMMENT`\n> '"$MACHINE"
+  "$REASON"$'\n\nPasted review:\n## MRA Code Review Summary\n\n'"$MACHINE"$'\n\n## Human decision\n\n'"$CLOSE"
+  "$REASON"$'\n\n## MRA Code Review Summary\n\nSummary.\n\n### MRA: findings that could not be posted inline\n\nInline.\n\n### Details\n\n'"$MACHINE"$'\n\n'"$CLOSE"
+  "$REASON"$'\n\n> [HIGH] issue (blocking): generated finding.\n'"$MACHINE"
+  "$REASON"$'\n\n```markdown\n## MRA Code Review Summary\n\n'"$MACHINE"$'\n```\n\n'"$CLOSE"
+  "$REASON"$'\n\n'"$MACHINE"$'\n\nMRA artifact: deadbeef'
+  $'## MRA Code Review Summary\n\n'"$MACHINE"$'\n\n## Human decision\n\n'"$CLOSE"
+  $'**[HIGH]** duplicate writes are possible\n\n'"$MACHINE"
+  $'> ## MRA Code Review Summary\n>\n> '"$MACHINE"
+)
+FROM_DAVE=(mixed mixed mixed unknown mixed mixed mixed unknown mixed)
+pr1_by() { # day author body
+  fx "$API/pulls/1" "$(jq -cn --arg b "$3" --arg m "$C1" --arg up "2026-02-$(printf %02d "$1")T00:00:00Z" --argjson u "$(user "$2")" '{
+    number: 1, title: "Round amounts to cents", body: $b, user: $u, state: "closed", draft: false,
+    created_at: "2026-01-01T09:00:00Z", updated_at: $up, merged_at: "2026-01-03T00:00:00Z",
+    merge_commit_sha: $m, commits: 1, labels: [], base: {ref: "main", sha: $m}, head: {ref: "t", sha: $m}}')"
+}
+day=1
+for i in "${!PASTES[@]}"; do
+  for who in mra-bot dave; do
+    pr1_by "$day" "$who" "${PASTES[$i]}"; day=$((day + 1))
+    want=mra; [[ "$who" == dave ]] && want=${FROM_DAVE[$i]}
+    s=$(MRA_REVIEW_WHY_MAX_QUOTES=10 review_why_section "$PROJECT" "$P" range origin/main...origin/modify)
+    lacks "paste $i by @$who: the machine text is not quoted" "$MACHINE" "$s"
+    lacks "paste $i by @$who: the person's text in it is not quoted either" "$REASON" "$s"
+    contains "paste $i by @$who: a person's comment is still quoted" "Do not change the rounding without sign-off from finance." "$s"
+    if [[ "$want" == mixed ]]; then
+      contains "paste $i by @$who: the text is named, with its link" \
+        "- 1 text by @dave contains machine-written text and is not quoted: https://github.com/acme/widget/pull/1" "$s"
+    else
+      contains "paste $i by @$who: the text is counted as $want's" "written by " "$s"
+      lacks "paste $i by @$who: it is not called a person's paste" "by @$who contains machine-written text" "$s"
+    fi
+  done
+done
+paste=$(review_why_section "$PROJECT" "$P" range origin/pastebase...origin/pastemod)
+lacks "a commit message carrying machine text is not shown" "$MACHINE" "$paste"
+lacks "nor its subject" "Retain bounded retries" "$paste"
+lacks "nor the subject of one carrying mra's summary" "Keep the summary" "$paste"
+contains "a commit carrying a finding is of unknown author" "### commit ${PF:0:7}, no PR, its author is not known; its subject is not shown" "$paste"
+contains "a person's commit carrying mra's summary says so" "### commit ${PS:0:7}, no PR, its message contains machine-written text; its subject is not shown" "$paste"
 
 if [[ -n "${MRA_TEST_SHOW_SECTION:-}" ]]; then
   printf '%s\n' "$section"; printf '%s\n' "$notes"; printf '%s\n' "$small"; printf "%s\n" "$odd_header" "$bad" "$sp"

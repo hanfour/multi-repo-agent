@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Text rendering of `mra why --json`: the same facts, one per line. Only what
 # people wrote is quoted, whole and verbatim; texts by mra, bots or unknown
-# authors are counted, not printed, as the review's history section does. A
+# authors are counted, not printed, as the review's history section does, and a
+# person's text that carries machine-written text is named with its link. A
 # source that was not read, or read only in part, says so next to the PR it
 # belongs to.
 
@@ -22,6 +23,7 @@ def q: "\u0027\(.)\u0027";
 def said:
   if .origin == "human" then "The commit message by \(.author), \(.date), says: \(.message | q)"
   elif .origin == "mra" then "It was written by mra (committer \(.committerEmail // "unknown")), so its message is not quoted."
+  elif .origin == "mixed" then "Its message contains machine-written text, so it is not quoted (committer \(.committerEmail // "unknown"))."
   else "Who wrote its message is not known (committer \(.committerEmail // "unknown")), so it is not quoted." end;
 def subject_of: if .origin == "human" then (.message | subject) else "(message not quoted: \(.origin))" end;
 def status_text:
@@ -33,6 +35,13 @@ def quote_line:
   elif .kind == "review" then "\(who) wrote in a review (\(.state)): \(.text | q) \(.url)"
   elif .kind == "review-comment" then "\(who) wrote in a review comment on \(.path):\(.line // "?"): \(.text | q) \(.url)"
   else "issue \(.repo)#\(.number), mentioned in the PR text, opened by \(who), says: \(.text | q) \(.url)" end;
+# One line per person whose texts carry machine-written text, with their links.
+def mixed_lines:
+  [.[] | select(.origin == "mixed")] | unique_by(.sourceId) | group_by(.author // .authorName // "")[]
+  | length as $n
+  | "\($n) text\(if $n == 1 then "" else "s" end) by \(.[0] | if .author then "@\(.author)" else (.authorName // "someone") end) "
+    + (if $n == 1 then "contains machine-written text and is not quoted: " else "contain machine-written text and are not quoted: " end)
+    + (map(.url) | join(" "));
 def diff_lines:
   if .diff.status == "unavailable" then
     "  the diff of \(.diff.paths | join(", ")) in \(.commit | short) could not be read: \(.diff.error)"
@@ -84,7 +93,8 @@ def blame_lines($b):
          else "  snapshot: not saved (\(.snapshotStatus.error)); these quotes cannot be checked against a stored file" end),
         (if .freshness then "  this snapshot from \(.capturedAt) could not be re-checked: \(.freshness.error)" else empty end),
         (.quotes[] | select(.origin == "human") | "PR #\($e.number) (\($rel)): \(quote_line)"),
-        ([.quotes[] | select(.origin != "human")] as $u
+        (.quotes | mixed_lines | "PR #\($e.number): \(.)"),
+        ([.quotes[] | select(.origin != "human" and .origin != "mixed")] as $u
          | if ($u | length) > 0 then
              "PR #\($e.number): unverified text: \($u | length) text(s) written by \([$u[].origin] | unique | join(", ")), not shown as reasons"
            else empty end))

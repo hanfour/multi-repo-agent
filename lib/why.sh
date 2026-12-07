@@ -240,9 +240,9 @@ _why_check_path() {
 }
 
 # Per PR: its relation to each candidate commit, the sources and their status,
-# and the texts quoted verbatim, each paragraph with its own origin
-# (lib/why-evidence.sh). Review comments are kept only on the files the lines
-# lived in. A paragraph is quoted only when it says something: lines that are
+# and the texts quoted verbatim by paragraph, each paragraph carrying its
+# text's origin (lib/why-evidence.sh). Review comments are kept only on the
+# files the lines lived in. A paragraph is quoted only when it says something: lines that are
 # only a Markdown heading (ATX or Setext), a rule or a bare list marker do not
 # count, and what is left needs _WHY_MIN_QUOTE_CHARS letters or digits. A
 # heading such as "## Why" names a reason without giving it, and would take the
@@ -250,11 +250,13 @@ _why_check_path() {
 #
 # A commit's origin is human only when it is known to be:
 # - a machine committer (mra-dev, the gateway's) makes it mra;
+# - its message goes by the rule every text does: one carrying a machine marker
+#   is never human, whoever committed it;
 # - GitHub's web-flow committer (a squash or rebase merged in the browser)
 #   wrote the PR's title and body into it, so it takes its PRs' origin, and is
 #   unknown when they are unknown or could not be read;
 # - a commit the person committed whose PRs are all machine-written (an mra
-#   dev PR, the launch orchestrator's, any with a hidden marker) is unknown:
+#   dev PR, the launch orchestrator's, any with a marker in its body) is unknown:
 #   before mra's agents committed as mra-dev their commits carried the
 #   person's committer, so such a commit may be the agent's. It is mra when
 #   every PR it belongs to is an mra dev PR none of whose commits names
@@ -286,14 +288,15 @@ def prs_origin($prs):
     | if any(.[]; . == "mra") then "mra" elif any(.[]; . == "bot") then "bot"
       elif all(.[]; . == "human") then "human" else "unknown" end end;
 def machine_prs($prs):
-  $prs != null and ($prs | length) > 0 and all($prs[]; pr_origin(.) == "mra");
-def commit_origin:
+  $prs != null and ($prs | length) > 0 and all($prs[]; pr_origin(.) | . == "mra" or . == "mixed");
+def commit_origin($acct):
   (.sha // .commit) as $s | prs_of($s) as $prs
-  | if .origin == "mra" or .origin == "bot" then .origin
-    elif (.message // "") | test($hidden) then "mra"
-    elif (.committerEmail // "" | ascii_downcase) == $webFlow then prs_origin($prs)
-    elif machine_prs($prs) then (if older_dev_commit($s) then "mra" else "unknown" end)
-    else .origin end;
+  | why_marked($acct; $hidden; $marker; $finding; $own) as $m
+  | (if .origin == "mra" or .origin == "bot" then .origin
+     elif (.committerEmail // "" | ascii_downcase) == $webFlow then prs_origin($prs)
+     elif machine_prs($prs) then (if older_dev_commit($s) then "mra" else "unknown" end)
+     else .origin end)
+  | if $m == "mra" then "mra" elif . == "human" and $m != null then $m else . end;
 def says_something:
   split("\n") as $ls
   | def underline: test("^ {0,3}(=+|-+)\\s*$");
@@ -302,37 +305,39 @@ def says_something:
      | select(underline | not)
      | select((($ls[$i + 1] // "") | underline) | not)]
   | join("\n") | [scan("[\\p{L}\\p{N}]")] | length >= $minChars;
-def paras($acct): why_paragraphs($acct; $marker; $finding; $own)[];
+# A human text is quoted by paragraph; any other is one entry, whole, so it is
+# counted or listed even when none of its paragraphs would be shown.
+def pieces($o): if $o == "human" then why_quotable[] else {paragraph: 0, text: (.body // .message // "")} end;
 def quotes($paths):
   (.mraAccount // "") as $acct
   | (.pr // null) as $pr
   | (if $pr then
-      [$pr | paras($acct)
+      [$pr | pieces($pr.origin)
        | {kind: "pr-body", sourceId: "pr-body", paragraph, text,
-          author: $pr.author, origin, url: $pr.url, sha256: $pr.sha256}]
+          author: $pr.author, origin: $pr.origin, url: $pr.url, sha256: $pr.sha256}]
      else [] end)
-  + [.commits[] | select(.message != "") | . as $c | .origin = commit_origin
-     | paras($acct)
+  + [.commits[] | select(.message != "") | (.origin = commit_origin($acct)) as $c
+     | $c | pieces($c.origin)
      | {kind: "commit", sourceId: "commit-\($c.sha)", commit: $c.sha, paragraph, text,
-        author: $c.author, authorName: $c.authorName, url: $c.url, sha256: $c.sha256, origin}]
+        author: $c.author, authorName: $c.authorName, url: $c.url, sha256: $c.sha256, origin: $c.origin}]
   + [.discussion[] | select(.body != "") | . as $d
      | select(.kind != "review-comment" or (.path as $p | any($paths[]; . == $p)))
-     | paras($acct)
+     | pieces($d.origin)
      | {kind: $d.kind, id: $d.id, sourceId: "\($d.kind)-\($d.id)", paragraph, text,
-        author: $d.author, origin, url: $d.url, sha256: $d.sha256,
+        author: $d.author, origin: $d.origin, url: $d.url, sha256: $d.sha256,
         createdAt: $d.createdAt, updatedAt: $d.updatedAt}
        + (if $d.kind == "review" then {state: $d.state} else {} end)
        + (if $d.kind == "review-comment"
           then ($d | {path, line, side, commitId, originalCommitId, diffHunk, inReplyToId}) else {} end)]
   + [.mentions[] | select(.fetch.status == "complete" and .fetch.body != "") | . as $m
-     | .fetch | paras($acct)
+     | .fetch | pieces($m.fetch.origin)
      | {kind: "issue", sourceId: "issue-\($m.repo)#\($m.number)", repo: $m.repo, number: $m.number,
-        title: $m.fetch.title, paragraph, text, author: $m.fetch.author, origin,
+        title: $m.fetch.title, paragraph, text, author: $m.fetch.author, origin: $m.fetch.origin,
         url: $m.url, sha256: $m.fetch.sha256}]
   | map(select(.text | says_something));
 
 ($EV | map({key: (.number | tostring), value: .}) | from_entries) as $byN
-| ($C | map(.prLookup = $LOOKUP[.commit] | .origin = commit_origin)
+| ($C | map(.prLookup = $LOOKUP[.commit] | .origin = commit_origin($ACCT.login // ""))
       | map(. as $c | .prs = [($c.prLookup.numbers // [])[] | tostring | $byN[.] // null
             | select(. != null)
             | {number, relation: relation($c.commit), url: (.pr.url // "https://github.com/\($slug)/pull/\(.number)")}]

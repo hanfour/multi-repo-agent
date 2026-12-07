@@ -14,20 +14,20 @@
 # one is added here. The review's own prior-finding check
 # (lib/review-pr-threads.sh) is deliberately narrower; see #98.
 #
-# Origin is decided per quoted paragraph, so a person who pastes machine text
-# into their own keeps their reasons, and the pasted part is never theirs:
-# - A hidden marker anywhere makes the whole text mra's: only machines write
+# Origin is decided for a whole text, never for part of one. A text with a
+# machine marker anywhere in it, in a blockquote or a code fence or not, is
+# never quoted, not even the paragraphs a person wrote around it: where pasted
+# machine text starts and stops cannot be read reliably from Markdown, and
+# quoting machine text as a person's reason is the error this exists to avoid.
+# - A hidden marker makes the text mra's from any account: only machines write
 #   them, and GitHub does not render them, so they are not copied by hand.
-# - A visible marker classifies the paragraph it is in. One that heads a
-#   section (a Markdown heading) classifies the section, up to the next heading
-#   of the same or a higher level. A text whose first or last paragraph carries
-#   one is mra's whole: mra's texts open with their heading or close with their
-#   footer, and the old ones carry no hidden marker.
-# - A blockquoted paragraph (lines starting with `>`) is quoted material, never
-#   anyone's reason, and its markers say nothing about the text around it.
+# - A visible structural marker makes the text `mixed` when a person on another
+#   account than mra's posted it: they pasted machine text. A `mixed` text is
+#   named with its link, so the reader can open it. From mra's account, a bot,
+#   no author, or with mra's account undetermined, it is mra's.
+# - A marker a person could type marks the text only from mra's account.
 _WHY_MRA_HIDDEN_RE='<!-- (mra[:-]|pmk-review-run: )'  # <!-- mra:<kind> -->, <!-- mra-prd ... -->, gateway run id
-# Structural markers nobody types by hand: they mark their paragraph as mra's
-# whoever posted it.
+# Structural markers nobody types by hand.
 _WHY_MRA_MARKERS=(
   '## MRA Code Review Summary'                    # review summary, its fallback comment, REVIEW_INCOMPLETE placeholders
   '### MRA: findings that could not be posted inline'
@@ -39,14 +39,15 @@ _WHY_MRA_MARKERS=(
   '## 診斷（pmk grounded）'
   'This draft was generated from a Slack bug report\.'  # gateway draft fix pull request
 )
-# Markers a person could type: a paragraph carrying one is mra's only from the
+# Markers a person could type: a text carrying one is mra's only from the
 # account mra posts as. A finding's severity prefix, bold as lib/review-post.sh
-# posts it inline and bare as older reviews and the gateway write it, is kept
-# apart because from another account it is `unknown`, not `human`.
-_WHY_MRA_FINDING_RE='^\s*(\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*|\[(CRITICAL|HIGH|MEDIUM|LOW)\])'
+# posts it inline and bare as older reviews and the gateway write it, on any
+# line and blockquoted or not, is kept apart because from another account it
+# is `unknown`, not `human`.
+_WHY_MRA_FINDING_RE='^[\s>]*(\*\*\[(CRITICAL|HIGH|MEDIUM|LOW)\]\*\*|\[(CRITICAL|HIGH|MEDIUM|LOW)\])'
 _WHY_MRA_OWN_MARKERS=(
   'REVIEW_INCOMPLETE'
-  '(^|\n)## Cross-Project Impact'                 # pull request body of the launch orchestrator's template
+  '(^|\n)[ >]*## Cross-Project Impact'           # pull request body of the launch orchestrator's template
 )
 # An `mra dev` pull request: its hidden marker, or, before that, its footer.
 _WHY_MRA_DEV_PR_RE='<!-- mra:dev-pr -->|review findings addressed by mra dev loop'
@@ -65,64 +66,51 @@ _why_machine_committers() {
 }
 
 # why_origin labels a whole text, from its author and its body. A commit whose
-# committer is a machine committer is mra's, whoever authored it. A hidden
-# marker, or a structural marker in the first or last paragraph that is not
-# quoted, makes the text mra's; so does a typeable marker there from the account
-# mra posts as. Unmarked text from that account is the account owner's own
-# words, so `human`: that account is a person's as often as a bot's. Text with
-# that account undetermined, or with no author, is `unknown`. why_paragraphs
-# then labels each paragraph. Machine origins never support a reason on their
-# own. GitHub logins and emails are case-insensitive, so both sides are
-# compared in lower case.
+# committer is a machine committer is mra's, whoever authored it. Otherwise a
+# marker decides (why_marked), then the author: a bot is `bot`; unmarked text
+# from the account mra posts as is the account owner's own words, so `human`,
+# since that account is a person's as often as a bot's; with that account
+# undetermined, or with no author, `unknown`. Only `human` texts are quoted.
+# GitHub logins and emails are case-insensitive, so both sides are compared in
+# lower case.
+#
+# why_quotable splits a text that is quoted into the paragraphs to show. It
+# picks what to show and decides nothing about origin. A blockquoted paragraph,
+# with the lines that continue it, is someone else's words and is not shown.
 _WHY_ORIGIN_JQ='
 def why_blocks:
   split("\n")
   | reduce .[] as $l ({out: [], cur: null, q: false};
       if ($l | test("^\\s*$")) then
         (if .cur then .out += [{quoted: .q, lines: .cur}] else . end) | .cur = null
-      else ($l | test("^ {0,3}>")) as $isq
+      else (($l | test("^ {0,3}>")) or (.cur != null and .q)) as $isq
         | if .cur != null and .q == $isq then .cur += [$l]
           else (if .cur then .out += [{quoted: .q, lines: .cur}] else . end) | .cur = [$l] | .q = $isq end
       end)
   | (if .cur then .out + [{quoted: .q, lines: .cur}] else .out end)
   | to_entries
   | map(.value + {paragraph: .key, text: (.value.lines | join("\n") | sub("^\\s+"; "") | sub("\\s+$"; ""))} | del(.lines));
-def why_heading_level:
-  split("\n") as $ls
-  | if ($ls[0] | test("^ {0,3}#{1,6}(\\s|$)")) then ($ls[0] | capture("^ {0,3}(?<h>#+)").h | length)
-    elif ($ls | length) >= 2 and ($ls[-1] | test("^ {0,3}=+\\s*$")) then 1
-    elif ($ls | length) >= 2 and ($ls[-1] | test("^ {0,3}-+\\s*$")) then 2
-    else null end;
+def why_quotable: [(.body // .message // "") | why_blocks[] | select(.quoted | not) | {paragraph, text}];
 def why_mine($acct): ($acct | ascii_downcase) as $a | $a != "" and (.author // "" | ascii_downcase) == $a;
-def why_origin($acct; $hidden; $marker; $own; $machine):
-  (.body // .message // "") as $b | (.author // "" | ascii_downcase) as $l
-  | why_mine($acct) as $mine
-  | [$b | why_blocks[] | select(.quoted | not) | .text] as $u
-  | [$u[0], $u[-1] | select(. != null)] as $ends
-  | (.committerEmail // "" | ascii_downcase) as $ce
+def why_bot: (.authorType // "") == "Bot" or (.author // "" | ascii_downcase | endswith("[bot]"));
+# The origin a machine marker anywhere in the text gives it, or null.
+def why_marked($acct; $hidden; $marker; $finding; $own):
+  (.body // .message // "") as $b | why_mine($acct) as $mine
+  | if ($b | test($hidden)) then "mra"
+    elif ($b | test($marker)) then
+      (if $mine or why_bot or $acct == "" or (.author // "") == "" then "mra" else "mixed" end)
+    elif why_bot then null
+    elif any($b | split("\n")[]; test($finding)) then (if $mine then "mra" else "unknown" end)
+    elif $mine and ($b | test($own)) then "mra"
+    else null end;
+def why_origin($acct; $hidden; $marker; $finding; $own; $machine):
+  (.committerEmail // "" | ascii_downcase) as $ce
+  | why_marked($acct; $hidden; $marker; $finding; $own) as $m
   | if any($machine[]; . == $ce) then "mra"
-    elif ($b | test($hidden)) then "mra"
-    elif any($ends[]; test($marker)) then "mra"
-    elif $mine and any($ends[]; test($own)) then "mra"
-    elif (.authorType // "") == "Bot" or ($l | endswith("[bot]")) then "bot"
-    elif $acct == "" or $l == "" then "unknown"
+    elif $m != null then $m
+    elif why_bot then "bot"
+    elif $acct == "" or (.author // "") == "" then "unknown"
     else "human" end;
-def why_paragraphs($acct; $marker; $finding; $own):
-  why_mine($acct) as $mine | .origin as $T
-  | [(.body // .message // "") | why_blocks[] | select(.quoted | not)]
-  | reduce .[] as $p ({active: null, out: []};
-      ($p.text | why_heading_level) as $h
-      | (if $h != null and .active != null and $h <= .active.level then .active = null else . end)
-      | (if $h != null and ($p.text | test($marker)) then .active = {level: $h, kind: "mra"}
-         elif $h != null and ($p.text | test($own)) then .active = {level: $h, kind: "own"}
-         else . end)
-      | .out += [$p + {origin:
-          (if $T == "mra" or $T == "bot" then $T
-           elif ($p.text | test($marker)) or .active.kind == "mra" then "mra"
-           elif any($p.text | split("\n")[]; test($finding)) then (if $mine then "mra" else "unknown" end)
-           elif ($p.text | test($own)) or .active.kind == "own" then (if $mine then "mra" else $T end)
-           else $T end)}])
-  | .out | map(del(.quoted));
 '
 
 # Issues and PRs a text refers to: full URLs, owner/repo#n, and #n in this repo.
@@ -224,10 +212,10 @@ _why_add_hashes() {
 
 _why_relabel() {
   jq --arg acct "$1" --arg hidden "$_WHY_MRA_HIDDEN_RE" --arg marker "$_WHY_MRA_MARKER_RE" --arg own "$_WHY_MRA_OWN_RE" \
-    --argjson machine "$(_why_machine_committers)" "$_WHY_ORIGIN_JQ"'
+    --arg finding "$_WHY_MRA_FINDING_RE" --argjson machine "$(_why_machine_committers)" "$_WHY_ORIGIN_JQ"'
     .mraAccount = (if $acct == "" then null else $acct end)
     | walk(if type == "object" and has("author") and (has("body") or has("message"))
-           then .origin = why_origin($acct; $hidden; $marker; $own; $machine) else . end)'
+           then .origin = why_origin($acct; $hidden; $marker; $finding; $own; $machine) else . end)'
 }
 
 # Same evidence apart from when it was read.
