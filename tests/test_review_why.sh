@@ -775,7 +775,18 @@ tok=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
 lacks "gh error with a token: the token is not passed to the model" "$FAKE_TOKEN" "$tok"
 lacks "gh error with a fine-grained token: it is not passed to the model" "github_pat_FAKE" "$tok"
 contains "gh error with a token: the error itself is named" "gh: Bad credentials: token [redacted] (HTTP 401)" "$tok"
+fx_fail "$(list_path "$API/commits/$C2/pulls")" "gh: Authorization: BEARER abcdefABCDEF0123456789._-x (HTTP 401) Bearer authentication is required; ghp_config option is unsupported"
+tok=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
+lacks "gh error with an upper-case BEARER credential: it is not passed to the model" "abcdefABCDEF0123456789" "$tok"
+contains "gh error: words that only look like credentials are kept" \
+  "BEARER [redacted] (HTTP 401) Bearer authentication is required; ghp_config option is unsupported" "$tok"
 fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: Server Error (HTTP 502)'
+# The file headers of a diff cannot be parsed: the diff was not read.
+mkdir -p "$TMP/badjq"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == *git_unquote* ]] && exit 5; done\nexec %q "$@"\n' "$(command -v jq)" > "$TMP/badjq/jq"
+chmod +x "$TMP/badjq/jq"
+out=$(PATH="$TMP/badjq:$PATH" capture "$PROJECT" --capture-diff origin/main...origin/modify --json); rc=$?
+[[ "$rc" -ne 0 ]] && pass "capture whose diff cannot be parsed fails" || fail "capture whose diff cannot be parsed exited 0: $out"
 out=$(capture nosuchproject --capture-diff origin/main...origin/modify --json); rc=$?
 [[ "$rc" -ne 0 ]] && pass "capture for an unknown project fails" || fail "capture for an unknown project exited 0"
 out=$(capture "$PROJECT" src/money.js --capture-diff origin/main...origin/modify); rc=$?

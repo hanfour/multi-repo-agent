@@ -321,12 +321,12 @@ diff was read, even when lookups failed or a budget stopped it, and 1 for a
 usage error, an unknown project, or a range that does not resolve to two
 commits, or when the diff could not be read or the lookups could not run. The
 budgets apply per capture as they do per review. `MRA_REVIEW_WHY_MAX_SECONDS`
-(90 by default) bounds what is asked of GitHub: no lookup starts and no
-request is sent after it, and a request still running then is stopped. Local
-work (reading the diff, `git blame`) is not bounded by it, so a caller that
-needs a hard limit on the whole command sets its own timeout. `stopped` names
-a budget only when ranges were left unlooked-up; a last lookup that finishes
-past the deadline is counted and leaves `stopped` null.
+(90 by default) bounds what is asked of GitHub: no request is sent after it,
+and a request still running then is stopped. Local work (reading the diff,
+`git blame`) is not bounded by it and can carry a lookup past the deadline,
+so a caller that needs a hard limit on the whole command sets its own
+timeout. `stopped` names a budget when a request was refused or stopped for
+it; a lookup that sends no request after the deadline leaves `stopped` null.
 
 | Variable | Default | Effect |
 |---|---|---|

@@ -50,6 +50,7 @@ _review_why_ranges() {
       '{label: "the diff", status: "unreadable", error: (if $e == "" then "git diff failed" else $e end)}'
     rm -f "$diff" "$err"; return 0
   fi
+  local rc=0
   awk '
       /^diff --git / { header = 1; path = ""; next }
       header && /^--- / { path = substr($0, 5); sub(/\t$/, "", path); next }
@@ -63,8 +64,10 @@ _review_why_ranges() {
     | jq -Rc "$_REVIEW_WHY_UNQUOTE_JQ"'
         split("\t") as $f
         | try ({path: ($f[0] | git_unquote | ltrimstr("a/")), start: ($f[1] | tonumber), end: ($f[2] | tonumber)})
-          catch {label: $f[0], status: "unreadable", error: "the file header could not be read (\(.))"}'
+          catch {label: $f[0], status: "unreadable", error: "the file header could not be read (\(.))"}' \
+    || rc=$?
   rm -f "$diff" "$err"
+  return "$rc"
 }
 
 # git_unquote: a path as git C-quotes it (core.quotePath=false), decoded. A

@@ -34,7 +34,7 @@ _why_gh_error() {
   local msg
   msg=$(awk '/^hint:/ { skip = 1; next } skip && /^[ \t]/ { next } { skip = 0; print }' "$1" \
     | tr '\n' ' ' \
-    | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[redacted]/g; s/([Bb]earer) +[A-Za-z0-9._~+\/=-]+/\1 [redacted]/g' \
+    | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/[redacted]/g; s/([Bb][Ee][Aa][Rr][Ee][Rr]) +[A-Za-z0-9._~+\/=-]{16,}/\1 [redacted]/g' \
     | sed 's/  */ /g; s/ *$//')
   [[ -n "$msg" ]] || msg="gh exited $2"
   printf '%s' "${msg:0:300}"
