@@ -690,6 +690,78 @@ contains "integration, PR found but not captured: its evidence is named as not a
 check "integration, PR found but not captured: nothing is written to the store" no "$([[ -e "$HOME/.mra/knowledge/widget/prs" ]] && echo yes || echo no)"
 cp "$TMP/protocol-prompt.txt" "$TMP/uncaptured-prompt.txt"
 
+# --- `mra why --capture-diff`: capture online, then review offline ------------
+# The integration review reads only captured evidence. Its caller captures the
+# diff's history first, online, with the review's own lookups and budgets.
+capture() { MRA_WORKSPACE="$WS" "$MRA_DIR/bin/mra.sh" why "$@" 2>"$TMP/capture.err"; }
+CAPTURE_KEYS='["captured","commits","errors","lookedUp","prs","ranges","schema","stopped"]'
+BASE_SHA=$(git -C "$P" rev-parse origin/main); HEAD_SHA=$(git -C "$P" rev-parse origin/modify)
+rm -rf "$HOME/.mra/knowledge/widget"; : > "$FAKE_GH_LOG"
+protocol
+pp=$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)
+contains "integration, before capture: the history is named as not captured" "its PRs could not be looked up" "$pp"
+lacks "integration, before capture: the PR's reason is not quoted" "We round half up" "$pp"
+: > "$FAKE_GH_LOG"
+cap=$(capture "$PROJECT" --capture-diff "$BASE_SHA...$HEAD_SHA" --json); rc=$?
+check "capture: exits 0" 0 "$rc"
+check "capture: stdout is one line" 1 "$(printf '%s\n' "$cap" | wc -l | tr -d ' ')"
+check "capture: the object holds exactly the contract's keys" "$CAPTURE_KEYS" "$(jq -c 'keys' <<<"$cap" 2>/dev/null)"
+check "capture: counts the range, commit and PR it captured" \
+  '{"schema":"io.mra.why-capture/v1","ranges":1,"lookedUp":1,"commits":1,"prs":1,"captured":1,"stopped":null,"errors":0}' \
+  "$(jq -c '{schema, ranges, lookedUp, commits, prs, captured, stopped, errors}' <<<"$cap" 2>/dev/null)"
+lacks "capture: no section text is printed" "Why the lines" "$cap"
+(( $(wc -l < "$FAKE_GH_LOG") > 0 )) && pass "capture: GitHub is read" || fail "capture: GitHub was not read"
+check "capture: the PR's evidence is in the store" yes \
+  "$([[ -s "$HOME/.mra/knowledge/widget/prs/1/evidence.json" ]] && echo yes || echo no)"
+: > "$FAKE_GH_LOG"
+protocol
+pp=$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)
+check "integration, after capture: GitHub is never asked" 0 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
+contains "integration, after capture: the captured PR is quoted" \
+  '@alice wrote in the PR body: "We round half up because the ledger stores whole cents and finance reconciles against it." https://github.com/acme/widget/pull/1' "$pp"
+check "integration, after capture: the review completes" complete "$(jq -r .analysis.status "$TMP/result.json" 2>/dev/null)"
+again=$(capture "$PROJECT" --capture-diff "$BASE_SHA...$HEAD_SHA" --json)
+check "capture again: the same counts" "$cap" "$again"
+
+text=$(capture "$PROJECT" --capture-diff origin/main...origin/modify); rc=$?
+check "capture, text: exits 0" 0 "$rc"
+check "capture, text: one line" 1 "$(printf '%s\n' "$text" | wc -l | tr -d ' ')"
+contains "capture, text: says what it captured" "1 of 1 changed ranges looked up: 1 commit, 1 PR, evidence of 1 PR in the store, 0 errors" "$text"
+none=$(capture "$PROJECT" --capture-diff origin/main...origin/addonly --json); rc=$?
+check "capture, added lines only: exits 0" 0 "$rc"
+check "capture, added lines only: nothing to look up" '{"ranges":0,"lookedUp":0,"stopped":null,"errors":0}' \
+  "$(jq -c '{ranges, lookedUp, stopped, errors}' <<<"$none" 2>/dev/null)"
+failed=$(capture "$PROJECT" --capture-diff origin/main...origin/notes --json); rc=$?
+check "capture, a commit's PRs cannot be read: still exits 0" 0 "$rc"
+check "capture, a commit's PRs cannot be read: counted as an error" '{"commits":1,"prs":0,"errors":1}' \
+  "$(jq -c '{commits, prs, errors}' <<<"$failed" 2>/dev/null)"
+rm -rf "$HOME/.mra/knowledge/widget"; : > "$FAKE_GH_LOG"
+over=$(MRA_REVIEW_WHY_MAX_REQUESTS=1 capture "$PROJECT" --capture-diff origin/tblbase...origin/tblmod --json); rc=$?
+check "capture, request budget: exits 0" 0 "$rc"
+check "capture, request budget: no more requests than it allows" 1 "$(wc -l < "$FAKE_GH_LOG" | tr -d ' ')"
+check "capture, request budget: says it stopped" '{"ranges":5,"lookedUp":0,"stopped":"budget-requests"}' \
+  "$(jq -c '{ranges, lookedUp, stopped}' <<<"$over" 2>/dev/null)"
+late=$(MRA_REVIEW_WHY_MAX_SECONDS=0 capture "$PROJECT" --capture-diff origin/tblbase...origin/tblmod --json); rc=$?
+check "capture, time budget: exits 0" 0 "$rc"
+check "capture, time budget: says it stopped" '{"lookedUp":0,"stopped":"budget-seconds"}' \
+  "$(jq -c '{lookedUp, stopped}' <<<"$late" 2>/dev/null)"
+late=$(MRA_REVIEW_WHY_MAX_SECONDS=0 capture "$PROJECT" --capture-diff origin/tblbase...origin/tblmod)
+contains "capture, text: names the budget that stopped it" "; stopped early: MRA_REVIEW_WHY_MAX_SECONDS=0 seconds used up" "$late"
+capped=$(MRA_REVIEW_WHY_MAX_RANGES=0 capture "$PROJECT" --capture-diff origin/main...origin/modify --json)
+check "capture, range cap: a range past it is not looked up" '{"ranges":1,"lookedUp":0,"stopped":null}' \
+  "$(jq -c '{ranges, lookedUp, stopped}' <<<"$capped" 2>/dev/null)"
+for bad in "nosuchref...origin/modify" "origin/modify" ""; do
+  out=$(capture "$PROJECT" --capture-diff "$bad" --json); rc=$?
+  [[ "$rc" -ne 0 ]] && pass "capture of '$bad' fails" || fail "capture of '$bad' exited 0"
+  check "capture of '$bad' prints nothing on stdout" "" "$out"
+done
+out=$(capture nosuchproject --capture-diff origin/main...origin/modify --json); rc=$?
+[[ "$rc" -ne 0 ]] && pass "capture for an unknown project fails" || fail "capture for an unknown project exited 0"
+out=$(capture "$PROJECT" src/money.js --capture-diff origin/main...origin/modify); rc=$?
+[[ "$rc" -ne 0 ]] && pass "capture with a path too is a usage error" || fail "capture with a path too exited 0"
+out=$(capture "$PROJECT" --capture-diff origin/main...origin/modify --ref main); rc=$?
+[[ "$rc" -ne 0 ]] && pass "capture with --ref is a usage error" || fail "capture with --ref exited 0"
+
 unset MRA_REVIEW_WHY
 protocol
 lacks "integration, off: no section" "$HEADING" "$(cat "$TMP/protocol-prompt.txt" 2>/dev/null)"

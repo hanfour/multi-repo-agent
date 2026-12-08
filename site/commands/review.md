@@ -287,6 +287,42 @@ so there the section is built only from evidence an earlier `mra why` or
 review captured under `~/.mra/knowledge/<project>/`, and says when evidence
 was not available. A CLI review reads GitHub as `mra why` does.
 
+To give that review the history, its caller captures it first, online and
+outside the analysis:
+
+```bash
+mra why <project> --capture-diff <base>...<head> [--json]
+```
+
+This runs the lookups the section would run for that diff (the same ranges,
+the same round-robin order, the same `MRA_REVIEW_WHY_MAX_RANGES`,
+`MRA_REVIEW_WHY_MAX_REQUESTS` and `MRA_REVIEW_WHY_MAX_SECONDS` budgets and the
+same per-run cache) and writes what it reads to the knowledge store as an
+online `mra why` does. It prints no section. Give it the base and head the
+review is asked for: the integration review diffs `<baseSha>...<headSha>`.
+With `--json` it prints one object:
+
+```json
+{"schema":"io.mra.why-capture/v1","ranges":2,"lookedUp":2,"commits":3,"prs":2,"captured":2,"stopped":null,"errors":0}
+```
+
+| Field | Meaning |
+|---|---|
+| `ranges` | Ranges of the diff that modify or delete existing lines. |
+| `lookedUp` | Ranges whose lookup ran, answered or failed. A range past `MRA_REVIEW_WHY_MAX_RANGES` or past a budget is not counted. |
+| `commits` | Distinct commits that wrote those lines. |
+| `prs` | Distinct pull requests linked to those commits. |
+| `captured` | Of those, PRs whose evidence is now in the store with the PR itself read. |
+| `stopped` | `null`, or `"budget-requests"` / `"budget-seconds"` when a budget ran out before every range was looked up. |
+| `errors` | Ranges that failed or could not be read, plus commits whose PRs could not be looked up, plus PRs not captured. |
+
+Without `--json` it prints the same counts as one line. It exits 0 once the
+diff was read, even when lookups failed or a budget stopped it, and 1 for a
+usage error, an unknown project, or a range that does not resolve to two
+commits. The budgets apply per capture as they do per review, so a capture
+takes at most `MRA_REVIEW_WHY_MAX_SECONDS` (90 by default) plus the time to
+stop a request still running then.
+
 | Variable | Default | Effect |
 |---|---|---|
 | `MRA_REVIEW_WHY` | unset | `1` adds the section. Unset, the prompt is unchanged. |
