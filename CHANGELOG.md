@@ -18,9 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `io.mra.why-capture/v1` object with `ranges`, `lookedUp`, `commits`, `prs`,
   `captured`, `stopped` (`null`, `budget-requests` or `budget-seconds`) and
   `errors`. It exits 0 once the diff was read, even when lookups failed or a
-  budget stopped it, and 1 for a usage error, an unknown project or a range
-  that does not resolve. A caller runs it before `mra integration review` with
-  the request's base and head.
+  budget stopped it, and 1 for a usage error, an unknown project, a range
+  that does not resolve, or a diff that could not be read. A caller runs it
+  before `mra integration review` with the request's base and head.
+- **A GitHub token in gh's error message is no longer stored or quoted.** `mra
+  why` and the review's history section record gh's error for a failed read;
+  a `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` token or a bearer
+  credential in it is now replaced with `[redacted]` first.
 
 ### Fixed
 - **A failed Codex review is classified from Codex's own reports, never from

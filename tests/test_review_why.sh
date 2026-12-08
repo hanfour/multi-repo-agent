@@ -755,6 +755,27 @@ for bad in "nosuchref...origin/modify" "origin/modify" ""; do
   [[ "$rc" -ne 0 ]] && pass "capture of '$bad' fails" || fail "capture of '$bad' exited 0"
   check "capture of '$bad' prints nothing on stdout" "" "$out"
 done
+# A temporary file the diff is read into cannot be made: the diff was never
+# read, so the capture fails rather than report an empty diff.
+mkdir -p "$TMP/nomktemp"
+cat > "$TMP/nomktemp/mktemp" <<'SH'
+#!/usr/bin/env bash
+for a in "$@"; do [[ "$a" == */mra-why.XXXXXX ]] && exit 1; done
+exec /usr/bin/mktemp "$@"
+SH
+chmod +x "$TMP/nomktemp/mktemp"
+out=$(PATH="$TMP/nomktemp:$PATH" capture "$PROJECT" --capture-diff origin/main...origin/modify --json); rc=$?
+[[ "$rc" -ne 0 ]] && pass "capture whose diff cannot be read fails" || fail "capture whose diff cannot be read exited 0: $out"
+check "capture whose diff cannot be read prints nothing on stdout" "" "$out"
+# gh can echo a credential in its error; the store never keeps it.
+FAKE_TOKEN="ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE0000"
+fx_fail "$(list_path "$API/commits/$C2/pulls")" "gh: Bad credentials: token $FAKE_TOKEN (HTTP 401) Authorization: Bearer github_pat_FAKE_0000000000000000000000"
+rm -rf "$HOME/.mra/knowledge/widget"
+tok=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
+lacks "gh error with a token: the token is not passed to the model" "$FAKE_TOKEN" "$tok"
+lacks "gh error with a fine-grained token: it is not passed to the model" "github_pat_FAKE" "$tok"
+contains "gh error with a token: the error itself is named" "gh: Bad credentials: token [redacted] (HTTP 401)" "$tok"
+fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: Server Error (HTTP 502)'
 out=$(capture nosuchproject --capture-diff origin/main...origin/modify --json); rc=$?
 [[ "$rc" -ne 0 ]] && pass "capture for an unknown project fails" || fail "capture for an unknown project exited 0"
 out=$(capture "$PROJECT" src/money.js --capture-diff origin/main...origin/modify); rc=$?

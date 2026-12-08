@@ -192,19 +192,25 @@ _review_why_limit() {
 # the commit the diff starts from (or "unknown") to <tmp>/base and one result
 # per range to <tmp>/results.jsonl. GitHub is read unless MRA_WHY_OFFLINE is
 # set, and what is read is written to the knowledge store as `mra why` does.
+# Fails, with nothing in <tmp>/ranges.jsonl, when the ranges could not be
+# worked out (a temporary file could not be made), and when the lookups could
+# not run; a diff git cannot read is an "unreadable" range, not a failure.
 _review_why_collect() {
   local project="$1" dir="$2" mode="$3" range_expr="$4" tmp="$5" base max_ranges max_requests max_seconds
   max_ranges=$(_review_why_limit MRA_REVIEW_WHY_MAX_RANGES "$_REVIEW_WHY_MAX_RANGES_DEFAULT")
   max_requests=$(_review_why_limit MRA_REVIEW_WHY_MAX_REQUESTS "$_REVIEW_WHY_MAX_REQUESTS_DEFAULT")
   max_seconds=$(_review_why_limit MRA_REVIEW_WHY_MAX_SECONDS "$_REVIEW_WHY_MAX_SECONDS_DEFAULT")
   : > "$tmp/results.jsonl"
-  _review_why_ranges "$dir" "$mode" "$range_expr" 2>/dev/null | _review_why_order > "$tmp/ranges.jsonl" || true
+  if ! _review_why_ranges "$dir" "$mode" "$range_expr" > "$tmp/ranges.raw" 2>/dev/null \
+     || ! _review_why_order < "$tmp/ranges.raw" > "$tmp/ranges.jsonl"; then
+    : > "$tmp/ranges.jsonl"; return 1
+  fi
   [[ -s "$tmp/ranges.jsonl" ]] || return 0
   if base=$(review_diff_base "$dir" "$mode" "$range_expr") && [[ -n "$base" ]]; then
     mkdir -p "$tmp/cache"; : > "$tmp/requests"
     MRA_WHY_RUN_CACHE="$tmp/cache" MRA_WHY_REQUEST_LOG="$tmp/requests" \
       _review_why_lookups "$project" "$dir" "$base" "$tmp/ranges.jsonl" "$max_ranges" "$max_requests" "$max_seconds" \
-      > "$tmp/results.jsonl" || true
+      > "$tmp/results.jsonl" || return 1
   else
     base="unknown"
     jq -c 'if has("status") then . else . + {status: "failed", error: "the commit the diff starts from could not be determined"} end' \
@@ -391,7 +397,7 @@ review_why_section() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   export TMPDIR="$tmp"
-  _review_why_collect "$project" "$dir" "$mode" "$range_expr" "$tmp"
+  _review_why_collect "$project" "$dir" "$mode" "$range_expr" "$tmp" || exit 0
   [[ -s "$tmp/ranges.jsonl" ]] || exit 0
   base=$(cat "$tmp/base")
   render() {
@@ -457,7 +463,10 @@ review_why_capture() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   export TMPDIR="$tmp"
-  _review_why_collect "$project" "$dir" range "$range_expr" "$tmp"
+  if ! _review_why_collect "$project" "$dir" range "$range_expr" "$tmp"; then
+    log_error "the diff $range_expr could not be read or looked up" "why"
+    exit 1
+  fi
   unreadable=$(jq -r 'select(.label == "the diff" and .status == "unreadable") | .error' "$tmp/ranges.jsonl")
   if [[ -n "$unreadable" ]]; then
     log_error "the diff $range_expr could not be read: $unreadable" "why"

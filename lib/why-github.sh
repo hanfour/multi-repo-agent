@@ -28,10 +28,14 @@ _why_sha256() {
 # gh's message for a failed call, one line, bounded.
 # gh can print a `hint:` paragraph (indented continuation lines) before its
 # error; that advice is dropped so the error itself is what gets recorded.
+# The message is stored and quoted to the model, so a GitHub token or a
+# bearer credential gh echoes is replaced before it is cut to length.
 _why_gh_error() {
   local msg
   msg=$(awk '/^hint:/ { skip = 1; next } skip && /^[ \t]/ { next } { skip = 0; print }' "$1" \
-    | tr '\n' ' ' | sed 's/  */ /g; s/ *$//')
+    | tr '\n' ' ' \
+    | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[redacted]/g; s/([Bb]earer) +[A-Za-z0-9._~+\/=-]+/\1 [redacted]/g' \
+    | sed 's/  */ /g; s/ *$//')
   [[ -n "$msg" ]] || msg="gh exited $2"
   printf '%s' "${msg:0:300}"
 }
