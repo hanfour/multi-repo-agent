@@ -780,6 +780,11 @@ tok=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
 lacks "gh error with an upper-case BEARER credential: it is not passed to the model" "abcdefABCDEF0123456789" "$tok"
 contains "gh error: words that only look like credentials are kept" \
   "BEARER [redacted] (HTTP 401) Bearer authentication is required; ghp_config option is unsupported" "$tok"
+# An installation token is ghs_<app id>_<JWT>: dots and dashes are part of it.
+fx_fail "$(list_path "$API/commits/$C2/pulls")" "gh: Authorization: Bearer ghs_123456_eyJhbGciOiJSUzI1NiJ9.UEFZTE9BRA-x.U0lHTkFUVVJF_y (HTTP 401) token ghs_123456_eyJhbGciOiJSUzI1NiJ9.UEFZTE9BRA-x.U0lHTkFUVVJF_y"
+tok=$(review_why_section "$PROJECT" "$P" range origin/main...origin/notes)
+lacks "gh error with an installation token: no part of its JWT is passed to the model" "UEFZTE9BRA" "$tok"
+contains "gh error with an installation token: both places are redacted" "Bearer [redacted] (HTTP 401) token [redacted]" "$tok"
 fx_fail "$(list_path "$API/commits/$C2/pulls")" 'gh: Server Error (HTTP 502)'
 # The file headers of a diff cannot be parsed: the diff was not read.
 mkdir -p "$TMP/badjq"

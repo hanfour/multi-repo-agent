@@ -325,8 +325,9 @@ budgets apply per capture as they do per review. `MRA_REVIEW_WHY_MAX_SECONDS`
 and a request still running then is stopped. Local work (reading the diff,
 `git blame`) is not bounded by it and can carry a lookup past the deadline,
 so a caller that needs a hard limit on the whole command sets its own
-timeout. `stopped` names a budget when a request was refused or stopped for
-it; a lookup that sends no request after the deadline leaves `stopped` null.
+timeout. `stopped` names a budget when a range was left unlooked-up for it
+or a request was refused or stopped for it; a last lookup that finishes past
+the deadline without sending a request then leaves `stopped` null.
 
 | Variable | Default | Effect |
 |---|---|---|
