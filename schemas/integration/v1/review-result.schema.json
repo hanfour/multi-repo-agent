@@ -44,23 +44,7 @@
     "findings": { "type": "array", "items": { "$ref": "#/definitions/finding" } },
     "blockerLedger": { "type": "array", "items": { "$ref": "#/definitions/finding" } },
     "summary": { "type": "string" },
-    "errors": { "type": "array" },
-    "warnings": {
-      "type": "array",
-      "minItems": 1,
-      "description": "Optional; present only when there is something to report. What a review that still reached its verdict could not do. It never changes analysis.status or analysis.verdict.",
-      "items": {
-        "type": "object",
-        "required": ["code", "phase", "message"],
-        "properties": {
-          "code": { "type": "string", "description": "refutation_incomplete: the adversarial pass over the findings did not finish, so every finding is reported as the main pass wrote it, unrefuted." },
-          "phase": { "type": "string" },
-          "reason": { "type": "string", "description": "For refutation_incomplete: out_of_time when the review's time limit ended first, no_usable_reply otherwise." },
-          "findings": { "type": "integer", "minimum": 1, "description": "How many findings the warning is about." },
-          "message": { "type": "string", "minLength": 1 }
-        }
-      }
-    }
+    "errors": { "type": "array" }
   },
   "definitions": {
     "finding": {

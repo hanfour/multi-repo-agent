@@ -164,22 +164,6 @@ _review_protocol_out_of_time_message() {
   _review_out_of_time_message "$reason" "$call" "$watchdog" "$budget" "$basis" "${lines#-}" "${limit#-}" "$cap"
 }
 
-# What a complete review still has to say, as the result's warnings: a stage
-# that could not finish and left the findings as they were.
-_review_protocol_warnings() {
-  local records="$1"
-  jq -cs '[.[] | select(type == "object" and .kind == "stage" and .stage == "refute" and .outcome == "incomplete"
-      and (.findings | type == "number")) | {
-    code:"refutation_incomplete", phase:"refute",
-    reason:(if .reason == "out_of_time" then "out_of_time" else "no_usable_reply" end),
-    findings:.findings,
-    message:((if .reason == "out_of_time"
-        then "this review\u0027s time limit ended before the refutation pass could finish"
-        else "the refutation pass returned nothing usable" end)
-      + "; all \(.findings) finding(s) are kept, unrefuted")
-  }]' <<<"$records" 2>/dev/null || printf '[]'
-}
-
 # Why mra itself refuses this request before any model runs, as a failure
 # object; nothing when it can be reviewed. Each check is the one review_project
 # makes, asked here so that a failure no retry can change is named by mra and
@@ -314,23 +298,21 @@ review_protocol_review() {
   [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid" "$analysis_rc" "$records")
   rm -f "$err_file" "$raw_file"
   _review_protocol_emit "$request_file" "$result_file" "$events_file" "$request_id" "$head" "$base" "$provider" \
-    "$analysis_status" "$verdict" "$raw" "$failure" "$(_review_protocol_warnings "$records")"
+    "$analysis_status" "$verdict" "$raw" "$failure"
 }
 
 # Signs and writes the result artifact, then closes the event stream. Returns 0
 # only for a complete analysis. A failure object may set its own category; the
-# default is the provider's analysis. The result has a warnings field only when
-# there is something to warn about.
+# default is the provider's analysis.
 _review_protocol_emit() {
   local request_file="$1" result_file="$2" events_file="$3" request_id="$4" head="$5" base="$6"
-  local provider="$7" analysis_status="$8" verdict="$9" raw="${10}" failure="${11}" warnings="${12:-[]}"
+  local provider="$7" analysis_status="$8" verdict="$9" raw="${10}" failure="${11}"
   local request_hash result artifact_hash
   request_hash=$(_review_protocol_hash_file "$request_file")
   result=$(jq -cn \
     --arg requestId "$request_id" --arg requestSha256 "$request_hash" \
     --arg headSha "$head" --arg baseSha "$base" --arg provider "$provider" \
-    --arg analysisStatus "$analysis_status" --arg verdict "$verdict" --argjson raw "$raw" --argjson failure "$failure" \
-    --argjson warnings "$warnings" '{
+    --arg analysisStatus "$analysis_status" --arg verdict "$verdict" --argjson raw "$raw" --argjson failure "$failure" '{
       schema:"io.mra.integration.review-result/v1", protocolVersion:"1.0",
       requestId:$requestId, requestSha256:$requestSha256,
       subject:{headSha:$headSha,baseSha:$baseSha},
@@ -340,7 +322,7 @@ _review_protocol_emit() {
       analysis:{status:$analysisStatus,verdict:$verdict},
       findings:($raw.comments // []), blockerLedger:[($raw.comments // [])[] | select(.severity=="CRITICAL" or .severity=="HIGH")],
       summary:($raw.summary // "Review incomplete"), errors:(if $analysisStatus=="complete" then [] else [{category:"provider",phase:"analysis"} + $failure] end)
-    } + (if ($warnings | length) > 0 then {warnings:$warnings} else {} end)')
+    }')
   artifact_hash=$(_review_protocol_hash_text "$result")
   result=$(jq -c --arg digest "$artifact_hash" '. + {artifactSha256:$digest}' <<<"$result")
   _review_protocol_write_atomic "$result_file" "$result" || return 1

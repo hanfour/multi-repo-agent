@@ -475,17 +475,27 @@ elapsed=$((SECONDS - start))
 grep -q "time limit ended.*keeping all 1 finding(s) unrefuted" "$TMP/stderr-shared" \
   && pass "the log says the findings were kept unrefuted for lack of time" \
   || fail "no unrefuted note: $(grep -i 'refut' "$TMP/stderr-shared" | tail -2)"
-[[ "$(jq -c '[(.errors|length), (.warnings|length), .warnings[0].code, .warnings[0].phase, .warnings[0].reason, .warnings[0].findings]' "$TMP/result-shared.json" 2>/dev/null)" \
-   == '[0,1,"refutation_incomplete","refute","out_of_time",1]' ]] \
-  && jq -e '.warnings[0].message | type == "string" and length > 0' "$TMP/result-shared.json" >/dev/null \
-  && pass "the result says in warnings that the findings are unrefuted for lack of time" \
-  || fail "shared deadline warnings: $(jq -c '.warnings' "$TMP/result-shared.json" 2>/dev/null)"
-jq -e 'has("warnings") | not' "$TMP/result.json" >/dev/null \
-  && pass "a review with nothing to warn about has no warnings field" || fail "warnings on a clean review: $(jq -c .warnings "$TMP/result.json")"
-unknown_keys=$(jq -c --slurpfile schema "$ROOT/schemas/integration/v1/review-result.schema.json" \
-  '[keys[] | select(. as $k | $schema[0].properties | has($k) | not)]' "$TMP/result-shared.json")
-[[ "$unknown_keys" == '[]' ]] && pass "every field of a result with warnings is in the result schema" \
-  || fail "result fields missing from the schema: $unknown_keys"
+# The result is a v1 artifact, and the v1 schema is published with
+# additionalProperties:false: a reader holding that schema rejects any field it
+# does not list. The note about the refutation is in the log only.
+V1_RESULT_KEYS='["analysis","artifactSha256","blockerLedger","context","errors","findings","producer","protocolVersion","providers","requestId","requestSha256","schema","subject","summary"]'
+[[ "$(jq -c 'keys' "$TMP/result-shared.json" 2>/dev/null)" == "$V1_RESULT_KEYS" && "$(jq -c '.errors' "$TMP/result-shared.json")" == '[]' ]] \
+  && pass "a refutation stopped by the deadline yields exactly the fields v1 published, with no error" \
+  || fail "shared deadline result fields: $(jq -c '[keys, .errors]' "$TMP/result-shared.json" 2>/dev/null)"
+[[ "$(jq -c '[(.properties | keys), .additionalProperties]' "$ROOT/schemas/integration/v1/review-result.schema.json")" == "[$V1_RESULT_KEYS,false]" ]] \
+  && pass "the v1 result schema lists the fields v1 published and no other" \
+  || fail "v1 result schema fields: $(jq -c '.properties | keys' "$ROOT/schemas/integration/v1/review-result.schema.json")"
+if main_schema=$(git -C "$ROOT" show origin/main:schemas/integration/v1/review-result.schema.json 2>/dev/null); then
+  unknown_keys=$(jq -c --argjson schema "$main_schema" \
+    '[keys[] | select(. as $k | $schema.properties | has($k) | not)]' "$TMP/result-shared.json")
+  [[ "$unknown_keys" == '[]' && "$(jq -c '.additionalProperties' <<<"$main_schema")" == false ]] \
+    && pass "every field of that result is in the result schema on origin/main" \
+    || fail "result fields the schema on origin/main rejects: $unknown_keys"
+  [[ "$(jq -cS . <<<"$main_schema")" == "$(jq -cS . "$ROOT/schemas/integration/v1/review-result.schema.json")" ]] \
+    && pass "the v1 result schema is the one on origin/main" || fail "the v1 result schema differs from origin/main"
+else
+  echo "SKIP: no origin/main here to compare the result schema with"
+fi
 
 # Nothing left before the main pass: no model call is started.
 run_deadline spent MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=30 MRA_REVIEW_RUN_DEADLINE=$(( $(date +%s) - 1 ))

@@ -134,9 +134,9 @@ mra integration review --request request.json --result result.json --events even
 `integration review` run has for all of its model calls, which mra enforces,
 for a caller that bounds the run. Only `integration review` is held to it. A
 review that ran out of time reports `errors[0]` with `code: "out_of_time"` and
-`retryable: false`. A result may carry `warnings`: a review that reached its
-verdict but whose adversarial pass did not finish says so there
-(`code: "refutation_incomplete"`), and its findings are unrefuted.
+`retryable: false`. A review whose adversarial pass the deadline stopped keeps
+its verdict and its findings, unrefuted, and says so in the log; the result
+artifact has the v1 fields only.
 
 Protocol results are bound to the exact base/head SHA and request digest. Legacy
 unversioned configs preserve their previous Claude behavior; the shipped v2

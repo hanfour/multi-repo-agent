@@ -74,18 +74,12 @@ _review_refute_findings() {
   kept=$(printf '%s' "$raw" | sed -n '/{/,$p' \
     | jq -c 'if has("comments") then [.comments[]? | {path, line}] else empty end' 2>/dev/null) || kept=""
   [[ -n "$kept" && "$kept" != "null" ]] || {
-    local why=no_usable_reply
-    if declare -F _review_run_out_of_time >/dev/null 2>&1 && _review_run_out_of_time; then why=out_of_time; fi
     if declare -F log_warn >/dev/null 2>&1; then
-      if [[ "$why" == "out_of_time" ]]; then
+      if declare -F _review_run_out_of_time >/dev/null 2>&1 && _review_run_out_of_time; then
         log_warn "this review's time limit ended before the refutation pass could finish — keeping all $n finding(s) unrefuted" "review" >&2
       else
         log_warn "refutation pass returned nothing usable — keeping all $n finding(s)" "review" >&2
       fi
-    fi
-    # The findings stand, and an integration result says they were not refuted.
-    if declare -F _review_run_record >/dev/null 2>&1; then
-      _review_run_record "{\"kind\":\"stage\",\"stage\":\"refute\",\"outcome\":\"incomplete\",\"reason\":\"$why\",\"findings\":$n}"
     fi
     printf '%s' "$review_json"; return 0
   }

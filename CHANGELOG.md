@@ -51,8 +51,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `out_of_time` and its message come from mra's own record of the run, not
   from the provider's output, which carries the diff. An adversarial pass
   stopped by the deadline leaves the verdict and every finding in place,
-  unrefuted, as a failed adversarial pass always has, and the result now says
-  so in an optional `warnings` array (`code: "refutation_incomplete"`).
+  unrefuted, as a failed adversarial pass always has, and the log says so.
+  The result artifact has no new field: it validates against the v1 result
+  schema as published. The time settings are read as decimal seconds, so a
+  value with leading zeros (`08`) is 8, and one that is not a whole number
+  falls back to its default with a warning.
   `limits.reviewMaxRunSeconds` is this deadline at the largest budget, a
   bound mra enforces for the model calls; local work before the diff is sized
   and after the last call is outside it. No deadline with the watchdog

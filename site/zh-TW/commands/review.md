@@ -76,8 +76,8 @@ findings 的反駁檢查（`MRA_REVIEW_REFUTE`）、exec-verify、debate 的每�
 的等待如果會讓剩餘時間低於這個秒數，就不等待也不重試，並照原本的失敗
 回報（卡住仍回報為卡住）。主要審查被期限終止或無法啟動時，結果是時間
 不足，錯誤訊息會列出期限、變更行數與可調整的設定。反駁檢查被期限終止時，
-review 保留原本的結論與全部 findings（未經反駁），log 與結果的 `warnings`
-都會註明，這與反駁檢查失敗時一貫的處理相同。
+review 保留原本的結論與全部 findings（未經反駁），log 會註明，結果檔不會
+多出欄位，這與反駁檢查失敗時一貫的處理相同。
 
 300 秒是準備 snapshot、diff 與 context 的額度，包含在期限內，沒有另外強制：
 準備花得更久，Codex 呼叫能用的時間就變少。算出 diff 大小之前與最後一次
@@ -92,11 +92,8 @@ review 保留原本的結論與全部 findings（未經反駁），log 與結果
 來自 mra 自己對這次執行的紀錄，不讀 provider 的輸出，因為輸出裡有 diff 的
 內容。
 
-結果可能帶有 `warnings` 陣列，沒有內容時不會出現這個欄位。
-`code` 為 `"refutation_incomplete"` 表示 review 已有結論，但反駁檢查沒有
-完成，findings 維持主要審查寫出的樣子。`reason` 是 `"out_of_time"`（期限
-先到）或 `"no_usable_reply"`，`findings` 是未經反駁的數量。warning 不會
-改變 `analysis.status` 與 `analysis.verdict`。
+結果檔的欄位沒有改變，仍符合 v1 的結果 schema（不允許其他欄位）。
+`describe` 的輸出只多了 `limits`，它的 v1 schema 允許額外欄位。
 
 ## --personas（選擇性啟用）
 

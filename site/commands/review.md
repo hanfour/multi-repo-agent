@@ -112,8 +112,9 @@ paid for out of the same time.
   time, as above. The error names the run's time limit, the changed-line count
   and the settings that raise it, which are the same two as for the budget.
 - When the deadline stops the adversarial pass, the review keeps its verdict
-  and every finding, unrefuted. The log says so, and so does the result (see
-  below). That is what a failed adversarial pass has always done.
+  and every finding, unrefuted. The log says so. The result artifact does
+  not: it has the v1 fields only. That is what a failed adversarial pass has
+  always done.
 
 The 300 seconds are an allowance for preparing the snapshot, the diffs and the
 context. They are part of the deadline and nothing enforces them separately:
@@ -134,13 +135,9 @@ For a caller of `mra integration review`:
   record of the run and words the message from its own numbers, never from
   the provider's output, which contains the diff. A hang stays
   `"provider_unavailable"` with `retryable: true`.
-- A result may have `warnings`, an array that is absent when there is nothing
-  to report. `{"code": "refutation_incomplete", "phase": "refute", ...}` means
-  the review reached its verdict but the adversarial pass did not finish, so
-  the findings are as the review pass wrote them. Its `reason` is
-  `"out_of_time"` when the deadline ended the pass and `"no_usable_reply"`
-  otherwise, and `findings` is how many are unrefuted. A warning never changes
-  `analysis.status` or `analysis.verdict`.
+- The result artifact is unchanged: it validates against the v1 result
+  schema, which allows no other field. `limits` is the one addition to the
+  `describe` output, whose v1 schema allows additional fields.
 
 ## --personas (opt-in)
 
