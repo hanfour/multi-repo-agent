@@ -536,6 +536,8 @@ Generate templates: `mra template`
 | `mra test-audit <project> [--model M]` | Kent Beck 11-principles test audit |
 | `mra analyze <project> [--model M]` | Generate PKB |
 | `mra pkb-status <project> [--json]` | PKB health: `missing`, `incomplete`, `invalid`, `stale`, `fresh` or `unknown` |
+| `mra why <project> <path>[:<start>-<end>] [--ref <ref>] [--as-account <login>] [--json]` | Which changes and PRs produced these lines at one SHA, with their sources quoted (no model) |
+| `mra why <project> --capture-diff <base>...<head> [--json]` | Runs the history lookups a review of that diff makes (`MRA_REVIEW_WHY`), online and within the same budgets, and stores the evidence, so an integration review, which does not read GitHub, can quote it. Prints counts, never the section |
 | `mra eval-review <project> --pr N [--baseline file]` | Evaluate review quality |
 
 ### Docker & Testing

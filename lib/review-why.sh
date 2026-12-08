@@ -9,7 +9,8 @@
 # the review. When MRA_WHY_OFFLINE is set (the integration review stage, which
 # holds no GitHub credential) GitHub is not read at all: the section is built
 # from evidence an earlier `mra why` or review captured, and says what was not
-# available.
+# available. `mra why --capture-diff` (review_why_capture) runs this file's
+# lookups for a diff ahead of such a review, online, and prints only counts.
 
 # shellcheck shell=bash
 
@@ -49,6 +50,7 @@ _review_why_ranges() {
       '{label: "the diff", status: "unreadable", error: (if $e == "" then "git diff failed" else $e end)}'
     rm -f "$diff" "$err"; return 0
   fi
+  local rc=0
   awk '
       /^diff --git / { header = 1; path = ""; next }
       header && /^--- / { path = substr($0, 5); sub(/\t$/, "", path); next }
@@ -62,8 +64,10 @@ _review_why_ranges() {
     | jq -Rc "$_REVIEW_WHY_UNQUOTE_JQ"'
         split("\t") as $f
         | try ({path: ($f[0] | git_unquote | ltrimstr("a/")), start: ($f[1] | tonumber), end: ($f[2] | tonumber)})
-          catch {label: $f[0], status: "unreadable", error: "the file header could not be read (\(.))"}'
+          catch {label: $f[0], status: "unreadable", error: "the file header could not be read (\(.))"}' \
+    || rc=$?
   rm -f "$diff" "$err"
+  return "$rc"
 }
 
 # git_unquote: a path as git C-quotes it (core.quotePath=false), decoded. A
@@ -171,10 +175,51 @@ _review_why_read_already() {
 # the range as not looked up for the budget the stop file names.
 _review_why_over() {
   jq -c --arg kind "$(head -1 "$2")" --arg mr "$3" --arg ms "$4" --argjson partial "$5" '
-    . + {status: "budget",
+    . + {status: "budget", budget: (if $kind == "requests" then "requests" else "seconds" end),
          reason: (if $kind == "requests" then "MRA_REVIEW_WHY_MAX_REQUESTS=\($mr) GitHub requests used up"
                   else "MRA_REVIEW_WHY_MAX_SECONDS=\($ms) seconds used up" end)}
     + (if $partial then {partial: true} else {} end)' <<<"$1"
+}
+
+# _review_why_limit <variable> <default>: the variable's value when it is a
+# whole number, otherwise <default>.
+_review_why_limit() {
+  local v="${!1:-}"
+  [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v" || printf '%s' "$2"
+}
+
+# _review_why_collect <project> <project-dir> <mode> <range-expr> <tmp>: the
+# lookups a review's history section is built from, within the
+# MRA_REVIEW_WHY_MAX_RANGES, _REQUESTS and _SECONDS budgets. Writes the ranges
+# the diff modifies or deletes to <tmp>/ranges.jsonl and, when there are any,
+# the commit the diff starts from (or "unknown") to <tmp>/base and one result
+# per range to <tmp>/results.jsonl. GitHub is read unless MRA_WHY_OFFLINE is
+# set, and what is read is written to the knowledge store as `mra why` does.
+# Fails, with nothing in <tmp>/ranges.jsonl, when the ranges could not be
+# worked out (a temporary file could not be made), and when the lookups could
+# not run; a diff git cannot read is an "unreadable" range, not a failure.
+_review_why_collect() {
+  local project="$1" dir="$2" mode="$3" range_expr="$4" tmp="$5" base max_ranges max_requests max_seconds
+  max_ranges=$(_review_why_limit MRA_REVIEW_WHY_MAX_RANGES "$_REVIEW_WHY_MAX_RANGES_DEFAULT")
+  max_requests=$(_review_why_limit MRA_REVIEW_WHY_MAX_REQUESTS "$_REVIEW_WHY_MAX_REQUESTS_DEFAULT")
+  max_seconds=$(_review_why_limit MRA_REVIEW_WHY_MAX_SECONDS "$_REVIEW_WHY_MAX_SECONDS_DEFAULT")
+  : > "$tmp/results.jsonl"
+  if ! _review_why_ranges "$dir" "$mode" "$range_expr" > "$tmp/ranges.raw" 2>/dev/null \
+     || ! _review_why_order < "$tmp/ranges.raw" > "$tmp/ranges.jsonl"; then
+    : > "$tmp/ranges.jsonl"; return 1
+  fi
+  [[ -s "$tmp/ranges.jsonl" ]] || return 0
+  if base=$(review_diff_base "$dir" "$mode" "$range_expr") && [[ -n "$base" ]]; then
+    mkdir -p "$tmp/cache"; : > "$tmp/requests"
+    MRA_WHY_RUN_CACHE="$tmp/cache" MRA_WHY_REQUEST_LOG="$tmp/requests" \
+      _review_why_lookups "$project" "$dir" "$base" "$tmp/ranges.jsonl" "$max_ranges" "$max_requests" "$max_seconds" \
+      > "$tmp/results.jsonl" || return 1
+  else
+    base="unknown"
+    jq -c 'if has("status") then . else . + {status: "failed", error: "the commit the diff starts from could not be determined"} end' \
+      "$tmp/ranges.jsonl" > "$tmp/results.jsonl"
+  fi
+  printf '%s' "$base" > "$tmp/base"
 }
 
 _REVIEW_WHY_RENDER_JQ='
@@ -343,16 +388,9 @@ _review_why_fence() {
 # TMPDIR points into that directory so every lookup's files land there too.
 review_why_section() (
   project="$1" dir="$2" mode="$3" range_expr="${4:-}" offline=false
-  max_bytes="${MRA_REVIEW_WHY_MAX_BYTES:-$_REVIEW_WHY_MAX_BYTES_DEFAULT}"
-  max_ranges="${MRA_REVIEW_WHY_MAX_RANGES:-$_REVIEW_WHY_MAX_RANGES_DEFAULT}"
-  max_quotes="${MRA_REVIEW_WHY_MAX_QUOTES:-$_REVIEW_WHY_MAX_QUOTES_DEFAULT}"
-  max_requests="${MRA_REVIEW_WHY_MAX_REQUESTS:-$_REVIEW_WHY_MAX_REQUESTS_DEFAULT}"
-  max_seconds="${MRA_REVIEW_WHY_MAX_SECONDS:-$_REVIEW_WHY_MAX_SECONDS_DEFAULT}"
-  [[ "$max_requests" =~ ^[0-9]+$ ]] || max_requests=$_REVIEW_WHY_MAX_REQUESTS_DEFAULT
-  [[ "$max_seconds" =~ ^[0-9]+$ ]] || max_seconds=$_REVIEW_WHY_MAX_SECONDS_DEFAULT
-  [[ "$max_bytes" =~ ^[0-9]+$ ]] || max_bytes=$_REVIEW_WHY_MAX_BYTES_DEFAULT
-  [[ "$max_ranges" =~ ^[0-9]+$ ]] || max_ranges=$_REVIEW_WHY_MAX_RANGES_DEFAULT
-  [[ "$max_quotes" =~ ^[0-9]+$ ]] || max_quotes=$_REVIEW_WHY_MAX_QUOTES_DEFAULT
+  max_bytes=$(_review_why_limit MRA_REVIEW_WHY_MAX_BYTES "$_REVIEW_WHY_MAX_BYTES_DEFAULT")
+  max_ranges=$(_review_why_limit MRA_REVIEW_WHY_MAX_RANGES "$_REVIEW_WHY_MAX_RANGES_DEFAULT")
+  max_quotes=$(_review_why_limit MRA_REVIEW_WHY_MAX_QUOTES "$_REVIEW_WHY_MAX_QUOTES_DEFAULT")
   [[ -n "${MRA_WHY_OFFLINE:-}" ]] && offline=true
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/mra-review-why.XXXXXX") || exit 0
   # The path is written into the trap, not read from $tmp when it fires: a
@@ -362,18 +400,9 @@ review_why_section() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   export TMPDIR="$tmp"
-  _review_why_ranges "$dir" "$mode" "$range_expr" 2>/dev/null | _review_why_order > "$tmp/ranges.jsonl" || true
+  _review_why_collect "$project" "$dir" "$mode" "$range_expr" "$tmp" || exit 0
   [[ -s "$tmp/ranges.jsonl" ]] || exit 0
-  if base=$(review_diff_base "$dir" "$mode" "$range_expr") && [[ -n "$base" ]]; then
-    mkdir -p "$tmp/cache"; : > "$tmp/requests"
-    MRA_WHY_RUN_CACHE="$tmp/cache" MRA_WHY_REQUEST_LOG="$tmp/requests" \
-      _review_why_lookups "$project" "$dir" "$base" "$tmp/ranges.jsonl" "$max_ranges" "$max_requests" "$max_seconds" \
-      > "$tmp/results.jsonl" || true
-  else
-    base="unknown"
-    jq -c 'if has("status") then . else . + {status: "failed", error: "the commit the diff starts from could not be determined"} end' \
-      "$tmp/ranges.jsonl" > "$tmp/results.jsonl"
-  fi
+  base=$(cat "$tmp/base")
   render() {
     jq -rs --arg part "$1" --argjson maxq "$max_quotes" --argjson maxr "$max_ranges" \
       --argjson maxl "$_REVIEW_WHY_MAX_LISTED" --argjson qchars "$_REVIEW_WHY_QUOTE_CHARS" \
@@ -392,5 +421,65 @@ review_why_section() (
   printf '%s\n' "$fence"
   if (( total > max_bytes )); then
     printf '\n(This section is truncated: %s bytes of history were found, the first %s are shown. Set MRA_REVIEW_WHY_MAX_BYTES to see more.)\n' "$total" "$max_bytes"
+  fi
+)
+
+_REVIEW_WHY_CAPTURE_JQ='
+[.[] | select(.status == "answered")] as $a
+| ([$a[].answer.candidates[]] | unique_by(.commit)) as $commits
+| ([$a[].answer.evidence[]] | unique_by(.number)) as $prs
+| ($prs | map(select(.snapshotSha256 != null and .sources.pr.status == "complete"))) as $saved
+| {schema: "io.mra.why-capture/v1",
+   ranges: ([.[] | select(has("path"))] | length),
+   lookedUp: ([.[] | select(.status == "answered" or .status == "failed")] | length),
+   commits: ($commits | length),
+   prs: ($prs | length),
+   captured: ($saved | length),
+   stopped: ([.[] | select(.status == "budget") | "budget-\(.budget)"][0] // null),
+   errors: (([.[] | select(.status == "failed" or .status == "unreadable")] | length)
+            + ($commits | map(select(.prLookup.status != "complete")) | length)
+            + (($prs | length) - ($saved | length)))}
+'
+
+_REVIEW_WHY_CAPTURE_TEXT_JQ='
+def n($k; $w): "\($k) \($w)\(if $k == 1 then "" else "s" end)";
+"\(.lookedUp) of \(.ranges) changed ranges looked up: \(n(.commits; "commit")), \(n(.prs; "PR")), evidence of \(n(.captured; "PR")) in the store, \(n(.errors; "error"))"
++ (if .stopped then "; stopped early: \($reason)" else "" end)
+'
+
+# review_why_capture <project> <project-dir> <range-expr> <json:true|false>:
+# runs the lookups a review's history section runs for the diff <range-expr>
+# (A...B or A..B), with the same budgets, so that a later review that does not
+# read GitHub (MRA_WHY_OFFLINE, the integration review) finds the evidence in
+# the knowledge store. Prints one summary line, JSON with <json>; no section.
+# Fails only when the range does not resolve or the diff cannot be read; a
+# lookup that fails or a budget that runs out is counted, not a failure.
+review_why_capture() (
+  project="$1" dir="$2" range_expr="$3" json="$4"
+  if [[ "$range_expr" != *..* || "$range_expr" == -* ]] || ! review_diff_base "$dir" range "$range_expr" >/dev/null; then
+    log_error "not a range of two commits in this repository: $range_expr (give <base>...<head>)" "why"
+    exit 1
+  fi
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/mra-why-capture.XXXXXX") || exit 1
+  # shellcheck disable=SC2064
+  trap "rm -rf $(printf '%q' "$tmp")" EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  export TMPDIR="$tmp"
+  if ! _review_why_collect "$project" "$dir" range "$range_expr" "$tmp"; then
+    log_error "the diff $range_expr could not be read or looked up" "why"
+    exit 1
+  fi
+  unreadable=$(jq -r 'select(.label == "the diff" and .status == "unreadable") | .error' "$tmp/ranges.jsonl")
+  if [[ -n "$unreadable" ]]; then
+    log_error "the diff $range_expr could not be read: $unreadable" "why"
+    exit 1
+  fi
+  summary=$(jq -sc "$_REVIEW_WHY_CAPTURE_JQ" "$tmp/results.jsonl") || exit 1
+  if [[ "$json" == true ]]; then
+    printf '%s\n' "$summary"
+  else
+    jq -r --arg reason "$(jq -rs '[.[] | select(.status == "budget") | .reason][0] // ""' "$tmp/results.jsonl")" \
+      "$_REVIEW_WHY_CAPTURE_TEXT_JQ" <<<"$summary"
   fi
 )

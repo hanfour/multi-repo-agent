@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **`mra why <project> --capture-diff <base>...<head> [--json]` captures the
+  history an offline review reads.** The integration review sets
+  `MRA_WHY_OFFLINE`, so its `MRA_REVIEW_WHY` section quotes only evidence
+  captured earlier, and where none was captured it says the PRs could not be
+  looked up. The new mode runs the lookups that section runs for the same
+  diff (the same ranges, order, per-run cache and `MRA_REVIEW_WHY_MAX_RANGES`,
+  `_REQUESTS` and `_SECONDS` budgets), online, and writes what it reads to the
+  knowledge store. It prints no section, only counts: with `--json`, one
+  `io.mra.why-capture/v1` object with `ranges`, `lookedUp`, `commits`, `prs`,
+  `captured`, `stopped` (`null`, `budget-requests` or `budget-seconds`) and
+  `errors`. It exits 0 once the diff was read, even when lookups failed or a
+  budget stopped it, and 1 for a usage error, an unknown project, a range
+  that does not resolve, or a diff that could not be read. A caller runs it
+  before `mra integration review` with the request's base and head.
+- **A GitHub token in gh's error message is no longer stored or quoted.** `mra
+  why` and the review's history section record gh's error for a failed read;
+  a `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` token or a bearer
+  credential (any case, 16 characters or more) in it is now replaced with
+  `[redacted]` first.
+
 ### Fixed
 - **A failed Codex review is classified from Codex's own reports, never from
   text the diff or a tool printed (#106).** mra read Codex's stderr, where a
