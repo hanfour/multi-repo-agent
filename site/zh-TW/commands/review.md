@@ -53,7 +53,9 @@ Claude、fallback 與 dual 仍可用於一般 review，但不能作為 approve �
 `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS`（預設 120）秒內仍有輸出，視為
 時間不足，不重試，錯誤訊息會列出預算、變更行數與可調整的兩個設定。如果
 沒有輸出，視為卡住，重試一次。這個時間窗最長是該次預算的四分之一，所以
-預算很短時，provider 啟動時印出的內容不會被當成結束前的輸出。
+預算很短時，provider 啟動時印出的內容不會被當成結束前的輸出。這裡的輸出
+指的是工作：Codex 的回合、指令與訊息事件。連不上 provider 時，Codex 只會
+回報 `Reconnecting...`，直到 watchdog 終止它，這算卡住，不算工作。
 
 用「最近有沒有輸出」判斷是否仍在工作，有兩種已知的誤判。provider 印出
 內容後在時間窗內卡住，會被當成時間不足而不重試，但重試可能會成功。
@@ -91,6 +93,23 @@ review 保留原本的結論與全部 findings（未經反駁），log 會註明
 `errors[0].code` 為 `"out_of_time"`、`retryable: false`。這個判斷與訊息都
 來自 mra 自己對這次執行的紀錄，不讀 provider 的輸出，因為輸出裡有 diff 的
 內容。
+
+其他失敗依 Codex 在 `--json` 事件中自己回報的原因分類（`turn.failed`，或
+被 watchdog 終止時最後一個頂層 `error` 事件）。模型說的話與工具的輸出在
+其他事件裡，分類時一律不讀，所以 diff 裡引用的錯誤訊息改變不了結果。每個
+code 的 `message` 都是固定的句子：
+
+| Codex 回報 | `code` | `retryable` |
+|---|---|---|
+| context window 用完，或輸入超過長度上限 | `input_too_large` | `false` |
+| 401 或 403、`Quota exceeded.`、relay 的帳號錯誤碼 | `provider_account` | `false` |
+| 5xx、high demand、串流中斷、429 重試用完、連不上網路 | `provider_unavailable` | `true` |
+| 結束前沒有任何事件（沒有啟動），或不再有進展 | `provider_unavailable` | `true` |
+| 其他 | `analysis_incomplete` | `true` |
+
+mra 自己只會重試第三列的 provider 錯誤。`exec --help` 沒有 `--json` 的
+Codex 照舊執行，改從 stderr 分類，但 stderr 也包含工具輸出，mra 會警告一次
+這是降級的分類。
 
 結果檔的欄位沒有改變，仍符合 v1 的結果 schema（不允許其他欄位）。
 `describe` 的輸出只多了 `limits`，它的 v1 schema 允許額外欄位。

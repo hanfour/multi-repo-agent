@@ -1,0 +1,11 @@
+codex exec: model m1, provider OpenAI, sandbox mra sandbox-exec, reasoning effort high
+session id: 01a253fb-0be3-70a2-bd95-b52c5daa1b10
+codex
+I’ll run the command once.
+exec
+/bin/zsh -lc 'echo "ERROR: unexpected status 401 Unauthorized; context_length_exceeded"'
+ succeeded:
+ERROR: unexpected status 401 Unauthorized; context_length_exceeded
+codex
+DONE
+tokens used: input 38703 (cached 18944), output 54 (reasoning 0)

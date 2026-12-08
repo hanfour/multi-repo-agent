@@ -107,31 +107,22 @@ _review_protocol_event() {
 # asked: every failure used to arrive as "analysis_incomplete, retryable", so an
 # exhausted account balance was retried and reported like a transient hiccup.
 #
-# Out of time is decided first, and only from the run's record
-# (_review_run_record): mra's own verdict on its own watchdog, worded from its
-# own numbers. stderr is never asked, because it carries the diff and every
-# tool's output, and a pull request can write any sentence into either.
-#
-# The matchers below do read stderr, since the provider reports those failures
-# nowhere else. Their order matters: a size or account error can mention a
-# 4xx/5xx status that the transient matcher would otherwise claim.
+# Both verdicts come only from the run's record (_review_run_record), which only
+# mra's own code can write: out of time first, then the reason codex itself
+# reported for a failed main pass (lib/codex-events.sh). Each message is a fixed
+# sentence. stderr is never asked: it carries the diff and every tool's output,
+# and a pull request can write any sentence into either (issue #106).
 _review_protocol_failure() {
-  local err_file="$1" provider_output_valid="$2" analysis_rc="${3:-0}" records="${4:-}" line
+  local provider_output_valid="$1" analysis_rc="${2:-0}" records="${3:-}" line reason failure
   line=$(_review_protocol_out_of_time_message "$records")
   if [[ -n "$line" ]]; then
     jq -cn --arg m "$line" '{code:"out_of_time",retryable:false,message:$m}'; return
   fi
-  line=$(grep -aiE 'input exceeds the maximum length|context.?length.?exceeded|maximum context length|prompt is too long' "$err_file" 2>/dev/null | tail -1)
-  if [[ -n "$line" ]]; then
-    jq -cn --arg m "$line" '{code:"input_too_large",retryable:false,message:$m}'; return
-  fi
-  line=$(grep -aiE 'INSUFFICIENT_BALANCE|GROUP_NOT_ALLOWED|API_KEY_REQUIRED|insufficient_quota|invalid.?api.?key|401 Unauthorized|403 Forbidden' "$err_file" 2>/dev/null | tail -1)
-  if [[ -n "$line" ]]; then
-    jq -cn --arg m "$line" '{code:"provider_account",retryable:false,message:$m}'; return
-  fi
-  line=$(grep -aiE 'overloaded|rate.?limit|internal server|service unavailable|unexpected status 5[0-9][0-9]|tim(e|ed).?out|connection (reset|refused|closed|error)|econnreset|temporarily' "$err_file" 2>/dev/null | tail -1)
-  if [[ -n "$line" ]]; then
-    jq -cn --arg m "$line" '{code:"provider_unavailable",retryable:true,message:$m}'; return
+  reason=$(jq -r 'select(type == "object" and .kind == "provider" and .call == "review" and .outcome == "failed")
+    | .reason | strings' <<<"$records" 2>/dev/null | tail -1) || reason=""
+  failure=$(_codex_failure_json "$reason")
+  if [[ -n "$failure" ]]; then
+    printf '%s\n' "$failure"; return
   fi
   if [[ "$analysis_rc" -ne 0 ]]; then
     jq -cn --arg rc "$analysis_rc" '{code:"analysis_incomplete",retryable:true,message:("analysis command exited with status " + $rc)}'; return
@@ -252,24 +243,23 @@ review_protocol_review() {
   local supplied_discussion
   supplied_discussion=$(jq -c '.context.pr.discussion // empty' "$request_file" 2>/dev/null) || supplied_discussion=""
 
-  # stderr still streams to our caller as before; a copy is kept so a failure
-  # can be named instead of reported as a generic incomplete analysis.
-  # A failed review_project must reach the artifact below: as a plain pipeline
-  # under bin/mra.sh's `set -e` it ended this command with no result file.
-  local err_file analysis_rc=0 records=""
-  err_file=$(mktemp "${TMPDIR:-/tmp}/mra-review-stderr.XXXXXX") || { rm -f "$raw_file"; return 1; }
-  _review_run_records_open || { rm -f "$raw_file" "$err_file"; return 1; }
+  # The subshell keeps review_project's state out of this shell; stderr
+  # streams to our caller. A failed review_project must reach
+  # the artifact below: under bin/mra.sh's `set -e` it would otherwise end this
+  # command with no result file.
+  local analysis_rc=0 records=""
+  _review_run_records_open || { rm -f "$raw_file"; return 1; }
   # MRA_WHY_OFFLINE: with MRA_REVIEW_WHY=1 the history section reads only
   # evidence captured earlier; gh's own login would otherwise still answer.
   # MRA_REVIEW_RUN_BOUNDED: this is the one path whose caller is told a time
   # limit (describe), so the one path held to a run deadline.
-  MRA_WHY_OFFLINE=1 MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
+  ( MRA_WHY_OFFLINE=1 MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
       MRA_REVIEW_POST_MODE=none MRA_REVIEW_RESULT_FILE="$raw_file" \
       MRA_REVIEW_RUN_BOUNDED=1 MRA_REVIEW_RUN_RECORDS=1 \
       MRA_REVIEW_SUPPLIED_CONTEXT="$supplied_context" \
       MRA_REVIEW_SUPPLIED_DISCUSSION="$supplied_discussion" \
       review_project "$workspace" "$project" --provider "$provider" --strategy standard --range "$base...$head" \
-      2>&1 >/dev/null | tee "$err_file" >&2 || analysis_rc=${PIPESTATUS[0]}
+  ) >/dev/null || analysis_rc=$?
   records=$(_review_run_records_read) || records=""
   _review_run_records_close
   if [[ "$analysis_rc" -ne 0 ]]; then
@@ -295,8 +285,8 @@ review_protocol_review() {
       || raw='{"status":"COMMENT","summary":"provider output failed strict validation","comments":[],"outcome":"incomplete","incompleteReason":"invalid_output"}'
   fi
   local failure='null'
-  [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid" "$analysis_rc" "$records")
-  rm -f "$err_file" "$raw_file"
+  [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$provider_output_valid" "$analysis_rc" "$records")
+  rm -f "$raw_file"
   _review_protocol_emit "$request_file" "$result_file" "$events_file" "$request_id" "$head" "$base" "$provider" \
     "$analysis_status" "$verdict" "$raw" "$failure"
 }

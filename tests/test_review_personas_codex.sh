@@ -23,6 +23,8 @@ source "$SCRIPT_DIR/lib/review-pr-discussion.sh"
 source "$SCRIPT_DIR/lib/review-strategy.sh"
 source "$SCRIPT_DIR/lib/review-json.sh"
 source "$SCRIPT_DIR/lib/review-personas.sh"
+# shellcheck source=tests/codex-stub.sh
+source "$SCRIPT_DIR/tests/codex-stub.sh"
 
 errors=0
 pass(){ echo "PASS: $1"; }
@@ -37,15 +39,14 @@ git -C "$TMP/project" add .
 git -C "$TMP/project" commit -qm init
 REC="$TMP/rec"; export REC
 
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
+codex_stub "$BIN/codex" plain "$(cat <<'STUB'
 echo "codex-persona: $*" >> "$REC"
 cat <<'OUT'
 {"status":"CHANGES_REQUESTED","summary":"persona found an issue","comments":[{"path":"app.txt","line":1,"severity":"MEDIUM","body":"PERSONA-FINDING"}]}
 ===MRA-REVIEW-COMPLETE: CHANGES_REQUESTED===
 OUT
 STUB
-chmod +x "$BIN/codex"
+)"
 
 mkdir -p "$TMP/home/.codex"
 cat > "$TMP/home/.codex/config.toml" <<'TOML'
