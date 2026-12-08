@@ -265,6 +265,7 @@ _review_write_codex_sandbox_profile() {
 
 _review_without_github_credentials() {
   (
+    _review_run_records_detach
     local original_home="${HOME:-}" model_home prefix codex_sandbox_profile="" codex_auth_file="" codex_auth_deleter=""
     prefix="${MRA_REVIEW_MODEL_HOME:-${TMPDIR:-/tmp}/mra-review-model-home-${UID:-user}}"
     model_home=$(mktemp -d "${prefix}.XXXXXX") || return 1
@@ -492,9 +493,9 @@ _MRA_REVIEW_BUDGET_FREE_LINES=500
 _MRA_REVIEW_BUDGET_MS_PER_LINE=600
 _MRA_REVIEW_BUDGET_MAX_SECONDS=2700
 # A provider that wrote output this recently before the bound was still
-# working: it ran out of time and did not hang.
-_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS=60
-# What a review run's deadline allows outside its provider attempts
+# working: it ran out of time and did not hang (_review_activity_window_secs).
+_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS=120
+# What an integration review's deadline allows outside its provider calls
 # (_review_run_limit_seconds). The stages with a bound of their own add up to
 # 180 s: three structural lookups at 30 s each (lib/structural.sh) and the
 # history lookup at 90 s (MRA_REVIEW_WHY_MAX_SECONDS). The other 120 s is for
@@ -549,19 +550,38 @@ _review_codex_watchdog_secs() {
 }
 
 _review_changed_lines_label() {
-  if [[ "${MRA_REVIEW_CHANGED_LINES:-}" =~ ^[0-9]+$ ]]; then
-    printf '%s changed lines' "$MRA_REVIEW_CHANGED_LINES"
+  if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+    printf '%s changed lines' "$1"
   else
     printf 'changed lines unknown'
   fi
 }
 
-# Whether an attempt killed at its bound was still working: one of its output
-# files holds something written within the activity window. A file's own
-# creation is not output, so an empty file never counts.
-_review_attempt_was_active() {
-  local window="${MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS:-$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS}"
+# How recent an attempt's last output must be, in seconds, for an attempt
+# killed at <bound> seconds to count as still working: the configured window,
+# and never more than a quarter of the bound, so that what a provider printed
+# as it started is not activity at the end of a short one. At least 1 s, the
+# resolution of the timestamps compared.
+_review_activity_window_secs() {
+  local bound="$1" window="${MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS:-$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS}"
   [[ "$window" =~ ^[0-9]+$ ]] || window=$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS
+  if [[ "$bound" =~ ^[1-9][0-9]*$ && $((bound / 4)) -lt "$window" ]]; then window=$((bound / 4)); fi
+  [[ "$window" -ge 1 ]] || window=1
+  printf '%s' "$window"
+}
+
+# Whether an attempt killed at its bound was still working: one of its output
+# files holds something written within <window> seconds. A file's own creation
+# is not output, so an empty file never counts.
+#
+# Recent output is a heuristic for progress, and it misreads two cases. A
+# provider that prints and then hangs inside the window is read as out of time
+# and is not retried, when a retry might have worked. A provider that works for
+# longer than the window without printing (one long tool run) is read as hung
+# and is retried once, when the retry may take as long.
+_review_attempt_was_active() {
+  local window="$1"
+  shift
   perl -e '
     my $window = shift @ARGV;
     for my $file (@ARGV) {
@@ -572,17 +592,23 @@ _review_attempt_was_active() {
   ' "$window" "$@"
 }
 
-# The time one review run has for all of its provider calls, given the budget
-# of one attempt: two attempts (a hang is retried once, a provider out of time
-# is not) and the allowance for the work around them.
+# The time one integration review has for all of its provider calls, given the
+# budget of one attempt: one budget for each model call a standard review makes
+# (the main pass and the refutation, and exec-verify where MRA_REVIEW_EXEC_VERIFY
+# enables it), so a review whose calls each fit their budget is never cut
+# short, plus the allowance for the work around them. A hang's one retry is
+# paid for out of the same time.
 _review_run_limit_seconds() {
-  printf '%s' $(( $1 * 2 + _MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS ))
+  local calls=2
+  [[ "${MRA_REVIEW_EXEC_VERIFY:-0}" != "1" ]] || calls=3
+  printf '%s' $(( $1 * calls + _MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS ))
 }
 
-# The longest one review run may take, in seconds, for a caller that bounds it
-# (`mra integration describe`): the run limit at the largest per-attempt budget.
-# Prints nothing when the watchdog is disabled, because then there is no bound
-# to state.
+# The longest one integration review may take, in seconds, for a caller that
+# bounds it (`mra integration describe`): the run limit at the largest
+# per-attempt budget, with exec-verify as this environment sets it. Prints
+# nothing when the watchdog is disabled, because then there is no bound to
+# state.
 _review_max_run_seconds() {
   local attempt="${MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS:-}"
   [[ "$attempt" != "0" ]] || return 0
@@ -590,16 +616,19 @@ _review_max_run_seconds() {
   _review_run_limit_seconds "$attempt"
 }
 
-# One deadline for a whole review run (issue #104). Each provider call used to
-# get a fresh budget and retry loop, so a review with a slow main pass and a
-# slow refutation ran for the sum of both and past any bound mra advertised.
+# One deadline for a whole `mra integration review` run (issue #104): the bound
+# `mra integration describe` advertises to the caller. Each provider call has a
+# budget and a retry loop of its own, so without it a review with a slow main
+# pass and a slow refutation runs for the sum of both and past that bound.
+#
+# Only the integration path asks for it (MRA_REVIEW_RUN_BOUNDED, set by
+# lib/review-protocol.sh). Every other review (`mra review`, dev, sync, any
+# strategy) advertises no bound and has none: its calls each get their budget.
 #
 # Sets MRA_REVIEW_RUN_DEADLINE (epoch seconds) and MRA_REVIEW_RUN_LIMIT_SECONDS
 # from this review's per-attempt budget, so call it once MRA_REVIEW_CHANGED_LINES
 # is known. The caller declares both `local -x`: every provider call of the run
-# inherits them, and the next review in the same process starts its own. A
-# deadline already in the environment belongs to an outer run and is kept. A
-# disabled watchdog sets none.
+# inherits them. A deadline already set is kept. A disabled watchdog sets none.
 _review_run_deadline_begin() {
   [[ ! "${MRA_REVIEW_RUN_DEADLINE:-}" =~ ^[1-9][0-9]*$ ]] || return 0
   local budget
@@ -618,12 +647,19 @@ _review_run_seconds_left() {
   printf '%s' $(( MRA_REVIEW_RUN_DEADLINE - $(date +%s) ))
 }
 
-# Whether the run has too little time left to start another provider call.
-_review_run_out_of_time() {
-  local left floor="${MRA_REVIEW_RUN_MIN_CALL_SECONDS:-}"
-  left=$(_review_run_seconds_left) || return 1
+_review_run_min_call_secs() {
+  local floor="${MRA_REVIEW_RUN_MIN_CALL_SECONDS:-}"
   [[ "$floor" =~ ^[1-9][0-9]*$ ]] || floor=$_MRA_REVIEW_RUN_MIN_CALL_SECONDS
-  [[ "$left" -lt "$floor" ]]
+  printf '%s' "$floor"
+}
+
+# Whether the run would have too little time left to start another provider
+# call after waiting <seconds> (default 0).
+_review_run_out_of_time() {
+  local wait="${1:-0}" left
+  left=$(_review_run_seconds_left) || return 1
+  [[ "$wait" =~ ^[0-9]+$ ]] || wait=0
+  [[ $((left - wait)) -lt "$(_review_run_min_call_secs)" ]]
 }
 
 # The watchdog for the next provider attempt: its budget, or what is left of the
@@ -638,11 +674,69 @@ _review_attempt_watchdog_secs() {
 }
 
 _review_run_limit_label() {
-  if [[ "${MRA_REVIEW_RUN_LIMIT_SECONDS:-}" =~ ^[1-9][0-9]*$ ]]; then
-    printf "this review's %ss time limit" "$MRA_REVIEW_RUN_LIMIT_SECONDS"
+  if [[ "${1:-}" =~ ^[1-9][0-9]*$ ]]; then
+    printf "this review's %ss time limit" "$1"
   else
     printf "this review's time limit"
   fi
+}
+
+# Why a provider call ran out of time, in words a caller can show. Built from a
+# fixed template and mra's own values only, so it can never carry diff text.
+#   <reason> budget | stopped | not-started
+#   <call> the call's tag, <watchdog> the bound the attempt ran under,
+#   <budget> <basis> from _review_time_budget, <lines> changed lines or empty,
+#   <limit> the run's limit or empty, <cap> the cap on the scaled budget
+_review_out_of_time_message() {
+  local reason="$1" call="$2" watchdog="$3" budget="$4" basis="$5" lines="$6" limit="$7" cap="$8"
+  local lines_label hint
+  lines_label=$(_review_changed_lines_label "$lines")
+  hint="raise MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS (the cap on the scaled budget, now ${cap}s) or set MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS to a fixed budget"
+  if [[ "$basis" == "explicit" ]]; then
+    hint="raise MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS, or unset it for a budget scaled to the diff (up to MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS, now ${cap}s)"
+  fi
+  case "$reason" in
+    not-started)
+      printf 'codex ran out of time: the %s call was not started, because %s for all of its model calls had ended (%s, %ss per attempt, budget %s).' \
+        "$call" "$(_review_run_limit_label "$limit")" "$lines_label" "$budget" "$basis" ;;
+    stopped)
+      printf 'codex ran out of time: the %s call was stopped after %ss, when %s for all of its model calls ended (%s, %ss per attempt, budget %s).' \
+        "$call" "$watchdog" "$(_review_run_limit_label "$limit")" "$lines_label" "$budget" "$basis" ;;
+    *)
+      printf 'codex ran out of time: still working when its %ss budget ended (%s, budget %s), so it was not retried.' \
+        "$watchdog" "$lines_label" "$basis" ;;
+  esac
+  printf ' For a longer review, %s.' "$hint"
+}
+
+# The record of one integration review: what mra's own stages say happened, one
+# JSON object per line, for lib/review-protocol.sh to build its result from.
+# stderr cannot serve: it carries the diff and every tool's output, so any line
+# of it may be text the pull request wrote.
+#
+# The record is an unlinked file held open on two descriptors, so it has no
+# path, and no model process inherits the descriptors
+# (_review_run_records_detach): only mra's own code can write it. The stages run
+# in subshells, which is why this is a file and not a variable.
+_review_run_records_open() {
+  local file
+  file=$(mktemp "${TMPDIR:-/tmp}/mra-review-records.XXXXXX") || return 1
+  if ! exec 7<"$file" 8>>"$file"; then rm -f "$file"; return 1; fi
+  rm -f "$file"
+}
+
+_review_run_records_read() { cat <&7; }
+
+_review_run_records_close() { exec 7<&- 8>&-; }
+
+_review_run_records_detach() {
+  [[ "${MRA_REVIEW_RUN_RECORDS:-}" != "1" ]] || exec 7<&- 8>&-
+}
+
+# _review_run_record <json>: nothing outside an integration review.
+_review_run_record() {
+  [[ "${MRA_REVIEW_RUN_RECORDS:-}" == "1" ]] || return 0
+  printf '%s\n' "$1" 2>/dev/null >&8 || true
 }
 
 # --ignore-user-config drops every knob in ~/.codex/config.toml, not just the
@@ -794,7 +888,7 @@ _review_call_one_provider() {
       local budget_secs watchdog_secs watchdog_basis
       read -r budget_secs watchdog_basis <<<"$(_review_time_budget)"
       if [[ "$watchdog_basis" == "scaled" || "$watchdog_basis" == "capped" ]]; then
-        log_info "codex time budget ${budget_secs}s for $(_review_changed_lines_label), $watchdog_basis from ${_MRA_REVIEW_BUDGET_BASE_SECONDS}s (cap $(_review_time_budget_max_secs)s)" "$tag" >&2
+        log_info "codex time budget ${budget_secs}s for $(_review_changed_lines_label "${MRA_REVIEW_CHANGED_LINES:-}"), $watchdog_basis from ${_MRA_REVIEW_BUDGET_BASE_SECONDS}s (cap $(_review_time_budget_max_secs)s)" "$tag" >&2
       fi
       local -a codex_cmd=()
       if [[ "$budget_secs" != "0" ]] && ! command -v perl >/dev/null 2>&1; then
@@ -823,9 +917,12 @@ _review_call_one_provider() {
       # it is not retried. A provider that had gone silent hung, and a hang is
       # retried once.
       #
-      # Every attempt is also held to the run's deadline: it gets what is left
-      # of the run when that is less than its budget, and is not started when
-      # too little is left. Either way the review is out of time.
+      # In an integration review every attempt is also held to the run's
+      # deadline: it gets what is left of the run when that is less than its
+      # budget, and is not started when too little is left. Either way the
+      # review is out of time. A retry's wait counts too: a failure whose
+      # backoff would leave too little of the run is not retried, and is
+      # reported as the failure it was.
       local codex_err codex_attempt=0 codex_hang_retried=false codex_out_of_time=false codex_run_ended=""
       local codex_max_retries="${MRA_CODEX_MAX_RETRIES:-${MRA_CLAUDE_MAX_RETRIES:-2}}"
       local codex_delay="${MRA_CLAUDE_RETRY_DELAY:-3}"
@@ -841,7 +938,7 @@ _review_call_one_provider() {
         MRA_REVIEW_SANDBOX_WRITABLE_ROOTS="$trusted_cwd"$'\n'"$snapshot"$'\n'"$(dirname "$codex_last")" \
         MRA_REVIEW_AUTH_PROVIDER=codex _review_without_github_credentials "${codex_cmd[@]}" "${args[@]}" \
           >"$codex_stdout" 2>"$codex_err" <"$codex_prompt_file" || rc=$?
-        if [[ "$rc" -eq 142 ]] && _review_attempt_was_active "$codex_stdout" "$codex_err"; then
+        if [[ "$rc" -eq 142 ]] && _review_attempt_was_active "$(_review_activity_window_secs "$watchdog_secs")" "$codex_stdout" "$codex_err"; then
           codex_out_of_time=true
         fi
         cat "$codex_err" >&2
@@ -856,6 +953,10 @@ _review_call_one_provider() {
         fi
         [[ "$codex_attempt" -lt "$codex_max_retries" ]] || break
         _claude_is_transient "$rc" "$(cat "$codex_err" 2>/dev/null)" || break
+        if [[ "$budget_secs" != "0" ]] && _review_run_out_of_time "$codex_delay"; then
+          log_warn "codex transient failure (ec=$rc) — not retried: after the ${codex_delay}s wait, less than the $(_review_run_min_call_secs)s a call needs would be left of $(_review_run_limit_label "${MRA_REVIEW_RUN_LIMIT_SECONDS:-}")" "$tag" >&2
+          break
+        fi
         codex_attempt=$((codex_attempt + 1))
         log_warn "codex transient failure (ec=$rc) — retry $codex_attempt/$codex_max_retries in ${codex_delay}s" "$tag" >&2
         sleep "$codex_delay"
@@ -866,24 +967,16 @@ _review_call_one_provider() {
       done
       rm -f "$codex_err"
       if [[ -n "$codex_run_ended" || "$codex_out_of_time" == "true" ]]; then
-        # lib/review-protocol.sh reads these lines by their first four words.
-        # The run's limit is twice the attempt budget plus a fixed allowance,
-        # so the same settings raise both.
-        local budget_cap raise_hint sized
+        local out_of_time_reason="${codex_run_ended:-budget}" budget_cap changed_lines="${MRA_REVIEW_CHANGED_LINES:-}"
         budget_cap=$(_review_time_budget_max_secs)
-        raise_hint="raise MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS (the cap on the scaled budget, now ${budget_cap}s) or set MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS to a fixed budget"
-        if [[ "$watchdog_basis" == "explicit" ]]; then
-          raise_hint="raise MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS, or unset it for a budget scaled to the diff (up to MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS, now ${budget_cap}s)"
-        fi
-        sized="$(_review_changed_lines_label), ${budget_secs}s per attempt, budget $watchdog_basis"
-        case "$codex_run_ended" in
-          not-started)
-            log_error "codex ran out of time: the $tag call was not started, because $(_review_run_limit_label) for all of its model calls had ended ($sized). For a longer review, $raise_hint." "review" >&2 ;;
-          stopped)
-            log_error "codex ran out of time: the $tag call was stopped after ${watchdog_secs}s, when $(_review_run_limit_label) for all of its model calls ended ($sized). For a longer review, $raise_hint." "review" >&2 ;;
-          *)
-            log_error "codex ran out of time: still working when its ${watchdog_secs}s budget ended ($(_review_changed_lines_label), budget $watchdog_basis), so it was not retried. For a longer review, $raise_hint." "review" >&2 ;;
-        esac
+        [[ "$changed_lines" =~ ^[0-9]+$ ]] || changed_lines=""
+        log_error "$(_review_out_of_time_message "$out_of_time_reason" "$tag" "${watchdog_secs:-0}" "$budget_secs" "$watchdog_basis" \
+          "$changed_lines" "${MRA_REVIEW_RUN_LIMIT_SECONDS:-}" "$budget_cap")" "review" >&2
+        _review_run_record "$(jq -cn --arg call "$tag" --arg reason "$out_of_time_reason" \
+          --arg watchdog "${watchdog_secs:-0}" --arg budget "$budget_secs" --arg basis "$watchdog_basis" \
+          --arg lines "$changed_lines" --arg limit "${MRA_REVIEW_RUN_LIMIT_SECONDS:-}" --arg cap "$budget_cap" \
+          '{kind:"provider", call:$call, outcome:"out_of_time", reason:$reason, watchdogSeconds:$watchdog,
+            budgetSeconds:$budget, basis:$basis, changedLines:$lines, runLimitSeconds:$limit, budgetCapSeconds:$cap}')"
       elif [[ "$rc" -eq 142 ]]; then
         log_error "codex timed out after ${watchdog_secs}s with no recent output and was killed (tune MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS; 0 disables the watchdog)" "review" >&2
       fi

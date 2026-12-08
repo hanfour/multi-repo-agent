@@ -51,8 +51,8 @@ process it started are killed.
 |---------|---------|--------|
 | `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` | unset | A fixed budget in seconds. `0` disables the watchdog. |
 | `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS` | `2700` | The cap on the scaled budget. |
-| `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` | `60` | How recent an attempt's last output must be for it to count as still working. |
-| `MRA_REVIEW_RUN_MIN_CALL_SECONDS` | `30` | The least time left of the run for another Codex call to be started. |
+| `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` | `120` | How recent an attempt's last output must be for it to count as still working. Never more than a quarter of the attempt's budget. |
+| `MRA_REVIEW_RUN_MIN_CALL_SECONDS` | `30` | `mra integration review` only: the least time left of the run for another Codex call to be started. |
 
 With no fixed budget, the budget scales with the diff under review: 900
 seconds, plus 0.6 seconds for each changed line (added plus deleted) beyond
@@ -71,44 +71,76 @@ What happens at the bound depends on whether the provider was still working:
   that raise it.
 - It wrote nothing in that window. The attempt **hung**. It is retried once.
 
+The window is `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS`, and never more
+than a quarter of the attempt's budget, so what a provider printed as it
+started does not count at the end of a short budget. Recent output is a
+heuristic for progress, and it misreads two cases:
+
+- A provider that prints and then hangs inside the window is read as out of
+  time. It is not retried, when a retry might have worked.
+- A provider that works for longer than the window without printing, such as
+  one long tool run, is read as hung. It is retried once, and the retry may
+  take as long.
+
 A review that ends either way is `REVIEW_INCOMPLETE`, never an approval.
 
-#### One deadline for the whole run
+Every Codex call of a review gets this budget for itself: the review pass, the
+adversarial pass over its findings (`MRA_REVIEW_REFUTE`), exec-verify, each
+debate pass and each persona. `mra review`, `mra dev` and `mra sync` put no
+limit on the calls together, so a review whose calls each fit their budget
+completes however long they take in all.
 
-A review makes more than one Codex call: the review pass, then an adversarial
-pass over its findings (`MRA_REVIEW_REFUTE`), and further calls under other
-options. All of them share one deadline, set once the diff has been sized:
-twice the attempt budget of this review plus 300 seconds. A small review has
-2 x 900 + 300 = 2100 seconds, a 2000-line one 3900.
+#### One deadline for an `mra integration review` run
+
+`mra integration review` tells its caller how long a run may take
+(`limits.reviewMaxRunSeconds` in `mra integration describe --json`), so it is
+the one path that holds a run to a deadline. The deadline is set once the diff
+has been sized: this review's attempt budget for each model call a review
+makes, which is two (the review pass and the adversarial pass) or three with
+`MRA_REVIEW_EXEC_VERIFY=1`, plus 300 seconds. A small review has
+2 x 900 + 300 = 2100 seconds, a 2000-line one 3900. A review whose calls each
+fit their budget therefore always fits the deadline. A hang's one retry is
+paid for out of the same time.
 
 - A call gets its budget, or what is left of the run when that is less. A
   retry after a hang also gets only what is left.
 - A call is not started with less than `MRA_REVIEW_RUN_MIN_CALL_SECONDS` left.
+- A failed attempt is not retried when the wait before the retry would leave
+  less than that. mra does not wait past the deadline. The failure is reported
+  as what it was: a hang stays a hang.
 - A review pass that the deadline stops, or that could not start, is out of
   time, as above. The error names the run's time limit, the changed-line count
   and the settings that raise it, which are the same two as for the budget.
 - When the deadline stops the adversarial pass, the review keeps its verdict
-  and every finding, unrefuted, and the log says so. That is what a failed
-  adversarial pass has always done.
+  and every finding, unrefuted. The log says so, and so does the result (see
+  below). That is what a failed adversarial pass has always done.
 
 The 300 seconds are an allowance for preparing the snapshot, the diffs and the
 context. They are part of the deadline and nothing enforces them separately:
 preparation that takes longer leaves the Codex calls less time. What mra does
 before the diff is sized and after the last call ends is local work outside
-the deadline. There is no deadline when the watchdog is disabled, and an
-ordinary Claude review is not held to it: Claude calls keep their own bound,
-`MRA_CLAUDE_TIMEOUT_SECONDS`.
+the deadline. There is no deadline when the watchdog is disabled.
 
 For a caller of `mra integration review`:
 
 - `mra integration describe --json` includes
   `"limits": {"reviewMaxRunSeconds": N}`: the deadline at the largest budget
   (the cap, or the fixed budget when one is set). With the defaults that is
-  2 x 2700 + 300 = 5700. It is `null` when the watchdog is disabled. Allow a
-  margin on top for the local work outside the deadline.
+  2 x 2700 + 300 = 5700, and 3 x 2700 + 300 = 8400 where the mra that answers
+  has `MRA_REVIEW_EXEC_VERIFY=1`. It is `null` when the watchdog is disabled.
+  Allow a margin on top for the local work outside the deadline.
 - A review out of time has `errors[0].code` `"out_of_time"` with
-  `retryable: false` and a `message` to show. A hang stays
+  `retryable: false` and a `message` to show. mra decides this from its own
+  record of the run and words the message from its own numbers, never from
+  the provider's output, which contains the diff. A hang stays
   `"provider_unavailable"` with `retryable: true`.
+- A result may have `warnings`, an array that is absent when there is nothing
+  to report. `{"code": "refutation_incomplete", "phase": "refute", ...}` means
+  the review reached its verdict but the adversarial pass did not finish, so
+  the findings are as the review pass wrote them. Its `reason` is
+  `"out_of_time"` when the deadline ended the pass and `"no_usable_reply"`
+  otherwise, and `findings` is how many are unrefuted. A warning never changes
+  `analysis.status` or `analysis.verdict`.
 
 ## --personas (opt-in)
 

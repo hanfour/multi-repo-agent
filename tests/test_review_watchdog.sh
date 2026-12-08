@@ -178,17 +178,38 @@ run_bounded 4 1
 [[ "$(attempts)" == 2 ]] && pass "hang: output that stopped before the activity window is still a hang" \
   || fail "hang after early output: expected 2 attempts, got $(attempts)"
 
+# The window is at most a quarter of the attempt's budget, so with the default
+# window a banner printed at the start of a 2 s budget is not activity at its end.
+run_bounded 2 ""
+[[ "$(attempts)" == 2 ]] && pass "hang: a banner at the start of a short budget is a hang under the default window" \
+  || fail "hang after a banner, default window: expected 2 attempts, got $(attempts)"
+grep -qi "timed out" "$errlog" && ! grep -q 'ran out of time' "$errlog" \
+  && pass "hang: the banner-then-silence run is reported as a timeout" || fail "banner hang: wrong report: $(tail -3 "$errlog")"
+
+window_for() { ( unset MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS
+  for kv in "${@:2}"; do export "${kv?}"; done; _review_activity_window_secs "$1" 2>/dev/null ); }
+expect_window() {
+  local want="$1" label="$2" got; shift 2
+  got=$(window_for "$@") || got=""
+  [[ "$got" == "$want" ]] && pass "activity window: $label = ${want}s" || fail "activity window: $label expected $want, got '$got'"
+}
+expect_window 120 "a 900s budget keeps the 120s default" 900
+expect_window 25 "a 100s budget gets a quarter of it" 100
+expect_window 1 "a 2s budget gets the 1s minimum" 2
+expect_window 60 "a configured 60s window under a 900s budget" 900 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=60
+expect_window 225 "a configured 500s window is still capped at a quarter of 900s" 900 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=500
+
 # --- 6. One deadline for the whole review run (issue #104) ---
 # Every provider call of a run shares MRA_REVIEW_RUN_DEADLINE (epoch seconds):
 # a call gets what is left of it, and is not started with less than the floor.
 run_until() {
-  local deadline_in="$1" budget="$2" floor="$3"
+  local deadline_in="$1" budget="$2" floor="$3" delay="${4:-0}"
   : > "$TMP/attempts"
   rc=0
   ATTEMPTS_FILE="$TMP/attempts" MRA_REVIEW_MODEL_HOME="$TMP/model-home" MRA_CODEX_BIN="$BIN/codex" \
     MRA_REVIEW_RUN_DEADLINE=$(( $(date +%s) + deadline_in )) MRA_REVIEW_RUN_LIMIT_SECONDS=2100 \
     MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS="$budget" MRA_REVIEW_RUN_MIN_CALL_SECONDS="$floor" \
-    MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=1 MRA_CLAUDE_RETRY_DELAY=0 MRA_REVIEW_CHANGED_LINES=2000 \
+    MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=1 MRA_CLAUDE_RETRY_DELAY="$delay" MRA_REVIEW_CHANGED_LINES=2000 \
     review_call_model review codex "PROMPT" "" "$TMP/project" "$add_dirs" 6 "" >/dev/null 2>"$errlog" || rc=$?
 }
 
@@ -220,6 +241,17 @@ elapsed=$((SECONDS - start))
 [[ "$(attempts)" == 2 && "$elapsed" -le 8 ]] && pass "deadline: a hang with time left is still retried once (${elapsed}s)" \
   || fail "deadline: retry with time left: $(attempts) attempts in ${elapsed}s"
 
+# A retry's wait is part of the run: a hang whose 30 s backoff would end past
+# the deadline is not waited for, and stays the hang it was.
+start=$SECONDS
+run_until 6 2 1 30
+elapsed=$((SECONDS - start))
+[[ "$(attempts)" == 1 && "$elapsed" -le 8 ]] && pass "deadline: a retry is not waited for when its backoff would outlast the run (${elapsed}s)" \
+  || fail "deadline: backoff past the deadline: $(attempts) attempt(s) in ${elapsed}s"
+[[ "$rc" -ne 0 ]] && grep -qi "timed out" "$errlog" && ! grep -q 'ran out of time' "$errlog" \
+  && pass "deadline: the hang that could not be retried is still reported as a hang" \
+  || fail "deadline: backoff past the deadline reported: rc=$rc $(tail -3 "$errlog")"
+
 # Default floor (30 s): with 10 s left the call is not started at all.
 start=$SECONDS
 run_until 10 60 ""
@@ -240,9 +272,10 @@ run_until 0 0 ""
 [[ "$(attempts)" == 1 && "$rc" -eq 0 ]] && pass "deadline: MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0 disables it too" \
   || fail "deadline: disabled watchdog: $(attempts) attempts, rc=$rc"
 
-# Where a run's deadline comes from: now + 2 x this review's budget + 300 s.
+# Where a run's deadline comes from: now + this review's budget for each of the
+# two model calls a standard review makes (three with exec-verify) + 300 s.
 deadline_from() { ( unset MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS \
-    MRA_REVIEW_CHANGED_LINES MRA_REVIEW_RUN_DEADLINE MRA_REVIEW_RUN_LIMIT_SECONDS
+    MRA_REVIEW_CHANGED_LINES MRA_REVIEW_RUN_DEADLINE MRA_REVIEW_RUN_LIMIT_SECONDS MRA_REVIEW_EXEC_VERIFY
   for kv in "$@"; do export "${kv?}"; done
   _review_run_deadline_begin 2>/dev/null
   printf '%s %s' "${MRA_REVIEW_RUN_DEADLINE:-none}" "${MRA_REVIEW_RUN_LIMIT_SECONDS:-none}" ); }
@@ -262,10 +295,109 @@ expect_deadline 2100 "a small review (2 x 900 + 300)"
 expect_deadline 3900 "a 2000-line review (2 x 1800 + 300)" MRA_REVIEW_CHANGED_LINES=2000
 expect_deadline 5700 "a capped review (2 x 2700 + 300)" MRA_REVIEW_CHANGED_LINES=10000
 expect_deadline 1500 "an explicit 600s budget (2 x 600 + 300)" MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=600
+expect_deadline 3000 "a small review with exec-verify (3 x 900 + 300)" MRA_REVIEW_EXEC_VERIFY=1
 [[ "$(deadline_from MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0)" == "none none" ]] \
   && pass "deadline: a disabled watchdog sets none" || fail "deadline: disabled watchdog gave '$(deadline_from MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0)'"
 [[ "$(deadline_from MRA_REVIEW_RUN_DEADLINE=1234567890 MRA_REVIEW_RUN_LIMIT_SECONDS=77)" == "1234567890 77" ]] \
   && pass "deadline: a run inside another keeps the outer deadline" || fail "deadline: nested run reset it: $(deadline_from MRA_REVIEW_RUN_DEADLINE=1234567890 MRA_REVIEW_RUN_LIMIT_SECONDS=77)"
+
+# --- 7. The run deadline belongs to `mra integration review` only (issue #104) ---
+# Any other review keeps what it has on main: each provider call gets its own
+# budget, so three calls that each fit theirs complete however long they take
+# together. The allowance is zeroed so that a deadline, if one were set, would
+# be twice the 6 s budget and end the third call of either sequence below.
+mkdir -p "$TMP/ws/project"
+git -C "$TMP/ws/project" init -q
+git -C "$TMP/ws/project" config user.email test@example.com
+git -C "$TMP/ws/project" config user.name Test
+printf 'base\n' > "$TMP/ws/project/app.txt"
+git -C "$TMP/ws/project" add . && git -C "$TMP/ws/project" commit -qm base
+ws_base=$(git -C "$TMP/ws/project" rev-parse HEAD)
+printf 'head\n' >> "$TMP/ws/project/app.txt"
+git -C "$TMP/ws/project" commit -qam head
+ws_head=$(git -C "$TMP/ws/project" rev-parse HEAD)
+printf '{"review":{"providerMode":"codex","allowUserOverride":true}}\n' > "$TMP/ws-config.json"
+
+# plain_review <name> <strategy> [VAR=value...]: review_project as `mra review`
+# runs it, in this process. Leaves the review JSON in $TMP/out-<name> and the
+# caller's view of MRA_REVIEW_CHANGED_LINES afterwards in $TMP/lines-<name>.
+plain_review() {
+  local name="$1" strategy="$2"; shift 2
+  : > "$TMP/calls-$name"; : > "$TMP/done-$name"
+  (
+    set +e
+    export MRA_REVIEW_SENTINEL_TOKEN="MRA-REVIEW-COMPLETE"
+    export MRA_DIR="$SCRIPT_DIR"
+    eval "$(sed -n '/^MRA_LIBS=(/,/^)/p' "$SCRIPT_DIR/bin/mra.sh")"
+    for lib in "${MRA_LIBS[@]}"; do
+      # shellcheck source=/dev/null
+      source "$SCRIPT_DIR/lib/$lib.sh"
+    done
+    _MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS=0
+    unset MRA_REVIEW_RUN_DEADLINE MRA_REVIEW_RUN_LIMIT_SECONDS MRA_REVIEW_CHANGED_LINES \
+      MRA_CODEX_MAX_RETRIES MRA_CLAUDE_MAX_RETRIES MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS
+    export MRA_CONFIG="$TMP/ws-config.json" MRA_WORKSPACE="$TMP/ws" MRA_CODEX_BIN="$BIN/codex-seq" \
+      MRA_REVIEW_MODEL_HOME="$TMP/model-home" MRA_REVIEW_OUTPUT_MODE=inline MRA_REVIEW_POST_MODE=none \
+      MRA_REVIEW_EMIT_JSON=1 MRA_CLAUDE_RETRY_DELAY=0 MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=6 \
+      MRA_REVIEW_RUN_MIN_CALL_SECONDS=1 SEQ_CALLS="$TMP/calls-$name" SEQ_DONE="$TMP/done-$name"
+    for kv in "$@"; do export "${kv?}"; done
+    review_project "$TMP/ws" project --provider codex --strategy "$strategy" --range "$ws_base...$ws_head" \
+      > "$TMP/out-$name" 2>"$TMP/err-$name"
+    printf '%s' "${MRA_REVIEW_CHANGED_LINES-unset}" > "$TMP/lines-$name"
+  )
+}
+count() { wc -l < "$1" 2>/dev/null | tr -d '[:space:]'; }
+
+# Main pass, refutation and exec-verify, 4.5 s each: 13.5 s of model calls.
+cat > "$BIN/codex-seq" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${MRA_REVIEW_RUN_DEADLINE:-none}" >> "$SEQ_CALLS"
+n=$(wc -l < "$SEQ_CALLS" | tr -d '[:space:]')
+sleep 4.5
+case "$n" in
+  1) cat <<'OUT'
+{"status":"CHANGES_REQUESTED","summary":"one blocker","comments":[{"path":"app.txt","line":2,"severity":"HIGH","body":"head is wrong"}]}
+===MRA-REVIEW-COMPLETE: CHANGES_REQUESTED===
+OUT
+     ;;
+  2) echo '{"comments":[{"path":"app.txt","line":2}]}' ;;
+  *) echo '[]' ;;
+esac
+echo done >> "$SEQ_DONE"
+STUB
+chmod +x "$BIN/codex-seq"
+plain_review standard standard MRA_REVIEW_EXEC_VERIFY=1
+[[ "$(count "$TMP/done-standard")" == 3 ]] \
+  && pass "plain review: main pass, refutation and exec-verify each run to the end of their own budget" \
+  || fail "plain review: $(count "$TMP/done-standard") of 3 calls finished: $(tail -3 "$TMP/err-standard")"
+[[ "$(sort -u "$TMP/calls-standard")" == none ]] && pass "plain review: no provider call is given a run deadline" \
+  || fail "plain review: calls saw deadline(s) $(sort -u "$TMP/calls-standard" | tr '\n' ' ')"
+[[ "$(jq -c '[.outcome,(.comments|length)]' "$TMP/out-standard" 2>/dev/null)" == '["complete",1]' ]] \
+  && pass "plain review: the three-call review is complete" || fail "plain review: result $(head -c 300 "$TMP/out-standard")"
+[[ "$(cat "$TMP/lines-standard")" == unset ]] \
+  && pass "plain review: its changed-line count does not outlive the review" \
+  || fail "plain review: MRA_REVIEW_CHANGED_LINES is '$(cat "$TMP/lines-standard")' after the review"
+
+# Debate: the first call hangs for its whole budget, its retry and the
+# verification pass take 4.5 s each: 15 s in all.
+cat > "$BIN/codex-seq" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${MRA_REVIEW_RUN_DEADLINE:-none}" >> "$SEQ_CALLS"
+n=$(wc -l < "$SEQ_CALLS" | tr -d '[:space:]')
+[[ "$n" != 1 ]] || sleep 60
+sleep 4.5
+cat <<'OUT'
+{"status":"APPROVED","summary":"clean","comments":[]}
+===MRA-REVIEW-COMPLETE: APPROVED===
+OUT
+echo done >> "$SEQ_DONE"
+STUB
+plain_review debate debate
+[[ "$(count "$TMP/calls-debate")" == 3 && "$(count "$TMP/done-debate")" == 2 ]] \
+  && pass "plain review: a debate whose first call hung still gets its retry and its verification pass" \
+  || fail "plain review: debate started $(count "$TMP/calls-debate"), finished $(count "$TMP/done-debate"): $(tail -3 "$TMP/err-debate")"
+[[ "$(jq -r '.outcome' "$TMP/out-debate" 2>/dev/null)" == complete ]] \
+  && pass "plain review: the debate is complete" || fail "plain review: debate result $(head -c 300 "$TMP/out-debate")"
 
 rm -rf "$TMP"
 if [[ $errors -eq 0 ]]; then
