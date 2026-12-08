@@ -678,11 +678,15 @@ _review_run_min_call_secs() {
 
 # Whether the run would have too little time left to start another provider
 # call after waiting <seconds> (default 0). The wait is the retry delay, which
-# sleep also takes as a fraction: anything but a whole count is no wait here.
+# sleep also takes as a fraction: anything but a whole count is no wait here,
+# except a count too long to do arithmetic on, which is longer than any run.
 _review_run_out_of_time() {
   local wait="${1:-0}" left
   left=$(_review_run_seconds_left) || return 1
-  wait=$(_review_decimal "$wait") || wait=0
+  if ! wait=$(_review_decimal "$wait"); then
+    [[ "${1:-0}" =~ ^[0-9]+$ ]] && return 0
+    wait=0
+  fi
   [[ $((left - wait)) -lt "$(_review_run_min_call_secs)" ]]
 }
 

@@ -304,6 +304,10 @@ out_of_time_after() { ( MRA_REVIEW_RUN_DEADLINE=$(( $(date +%s) + 20 )) MRA_REVI
 out_of_time_after 08 && out_of_time_after 009 && ! out_of_time_after 02 \
   && pass "deadline: a retry wait of 08 or 009 is counted as 8 or 9 seconds" \
   || fail "deadline: a retry wait with leading zeros is not counted in decimal"
+# A wait too long to count is longer than any run: no retry, and no sleep past the deadline.
+out_of_time_after 1000000000 && ! out_of_time_after 0.5 \
+  && pass "deadline: a retry wait of ten digits leaves no time; a fraction is no wait" \
+  || fail "deadline: a ten-digit retry wait was read as no wait"
 
 # Where a run's deadline comes from: now + this review's budget for each of the
 # two model calls a standard review makes (three with exec-verify) + 300 s.
