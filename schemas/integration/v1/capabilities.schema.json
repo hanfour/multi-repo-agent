@@ -20,7 +20,7 @@
         "reviewMaxRunSeconds": {
           "type": ["integer", "null"],
           "minimum": 1,
-          "description": "Longest wall time of one `integration review` run, in seconds. null when the provider watchdog is disabled and there is no bound."
+          "description": "Time one `integration review` run has for all of its model calls, in seconds, counted from when the diff has been sized. mra starts no model call past it and stops one that reaches it. It includes a 300 s allowance for local preparation, which is not enforced separately; local work before the diff is sized and after the last model call is outside it. null when the provider watchdog is disabled and there is no bound."
         }
       }
     }

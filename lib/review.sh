@@ -283,6 +283,10 @@ review_project() {
   # (_review_time_budget), counted once here. Unknown leaves the base budget.
   export MRA_REVIEW_CHANGED_LINES=""
   MRA_REVIEW_CHANGED_LINES=$(review_diff_changed_lines "$project_dir" "$mode" "$range_expr") || MRA_REVIEW_CHANGED_LINES=""
+  # One deadline for every provider call of this review, scoped to this call so
+  # that the next review in the same process (sync, dev) starts its own.
+  local -x MRA_REVIEW_RUN_DEADLINE="${MRA_REVIEW_RUN_DEADLINE:-}" MRA_REVIEW_RUN_LIMIT_SECONDS="${MRA_REVIEW_RUN_LIMIT_SECONDS:-}"
+  _review_run_deadline_begin
 
   local strategy=""
   if [[ -n "$force_strategy" ]]; then

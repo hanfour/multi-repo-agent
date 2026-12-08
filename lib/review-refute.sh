@@ -75,7 +75,11 @@ _review_refute_findings() {
     | jq -c 'if has("comments") then [.comments[]? | {path, line}] else empty end' 2>/dev/null) || kept=""
   [[ -n "$kept" && "$kept" != "null" ]] || {
     if declare -F log_warn >/dev/null 2>&1; then
-      log_warn "refutation pass returned nothing usable — keeping all $n finding(s)" "review" >&2
+      if declare -F _review_run_out_of_time >/dev/null 2>&1 && _review_run_out_of_time; then
+        log_warn "this review's time limit ended before the refutation pass could finish — keeping all $n finding(s) unrefuted" "review" >&2
+      else
+        log_warn "refutation pass returned nothing usable — keeping all $n finding(s)" "review" >&2
+      fi
     fi
     printf '%s' "$review_json"; return 0
   }

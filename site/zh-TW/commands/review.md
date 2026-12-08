@@ -54,9 +54,25 @@ Claude、fallback 與 dual 仍可用於一般 review，但不能作為 approve �
 時間不足，不重試，錯誤訊息會列出預算、變更行數與可調整的兩個設定。如果
 沒有輸出，視為卡住，重試一次。
 
+一次 review 會呼叫 Codex 不只一次：主要審查之後，還有針對 findings 的反駁
+檢查（`MRA_REVIEW_REFUTE`）。同一次 review 的所有 Codex 呼叫共用一個期限：
+算出 diff 大小後起算，長度為該次 review 單次預算的兩倍加 300 秒（一般
+review 是 2 x 900 + 300 = 2100 秒）。每次呼叫能用的時間是單次預算與期限
+剩餘時間中較短的一個，卡住後的重試也一樣。剩餘時間少於
+`MRA_REVIEW_RUN_MIN_CALL_SECONDS`（預設 30）秒時不再啟動新的呼叫。主要審查
+被期限終止或無法啟動時，結果是時間不足，錯誤訊息會列出期限、變更行數與
+可調整的設定。反駁檢查被期限終止時，review 保留原本的結論與全部
+findings（未經反駁），log 會註明，這與反駁檢查失敗時一貫的處理相同。
+
+300 秒是準備 snapshot、diff 與 context 的額度，包含在期限內，沒有另外強制：
+準備花得更久，Codex 呼叫能用的時間就變少。算出 diff 大小之前與最後一次
+呼叫結束之後的本機工作不在期限內。停用 watchdog 時沒有期限。一般的 Claude
+review 不受這個期限約束，仍使用 `MRA_CLAUDE_TIMEOUT_SECONDS`。
+
 `mra integration describe --json` 提供
-`"limits": {"reviewMaxRunSeconds": N}`，是呼叫端應允許單次 review 執行的
-最長時間（預設 5709，停用 watchdog 時為 `null`）。時間不足的 review 回報
+`"limits": {"reviewMaxRunSeconds": N}`，是以最大單次預算計算的期限（預設
+2 x 2700 + 300 = 5700，停用 watchdog 時為 `null`）。呼叫端請在這個數字之上
+保留一點時間給期限以外的本機工作。時間不足的 review 回報
 `errors[0].code` 為 `"out_of_time"`、`retryable: false`。
 
 ## --personas（選擇性啟用）

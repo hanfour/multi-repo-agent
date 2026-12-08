@@ -27,11 +27,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Through `mra integration review` an out-of-time review reports
   `errors[0]` as `code: "out_of_time"`, `retryable: false`, and
   `mra integration describe --json` adds
-  `limits.reviewMaxRunSeconds` (5709 with the defaults, `null` with the
-  watchdog disabled): two attempts at the largest budget, the retry backoffs
-  and 300 seconds for preparing the diff and context. Schema and
-  `protocolVersion` are unchanged. The Claude path keeps its own bound,
-  `MRA_CLAUDE_TIMEOUT_SECONDS`.
+  `limits.reviewMaxRunSeconds` (5700 with the defaults, `null` with the
+  watchdog disabled). Schema and `protocolVersion` are unchanged. The Claude
+  path keeps its own bound, `MRA_CLAUDE_TIMEOUT_SECONDS`.
+- **One deadline for all the Codex calls of a review (#104).** Each call of a
+  review (the review pass, the adversarial pass over its findings, and the
+  calls of other options) used to get a fresh budget and retry loop, so a run
+  could take the sum of them, past the limit `describe` stated. A review now
+  sets one deadline once its diff is sized: twice its attempt budget plus 300
+  seconds for preparation (2100 for a small review, 5700 at the default cap).
+  A call gets its budget or what is left of the run, whichever is less, and
+  so does a retry after a hang; a call is not started with less than
+  `MRA_REVIEW_RUN_MIN_CALL_SECONDS` (30) left. A review pass stopped or not
+  started for that reason is `out_of_time`, and the message names the run's
+  limit, the changed-line count and the settings. An adversarial pass stopped
+  by the deadline leaves the verdict and every finding in place, unrefuted,
+  with a log line, as a failed adversarial pass always has.
+  `limits.reviewMaxRunSeconds` is this deadline at the largest budget, a
+  bound mra enforces for the model calls; local work before the diff is sized
+  and after the last call is outside it. No deadline with the watchdog
+  disabled.
 - **`MRA_REVIEW_WHY=1`: a review reads why the lines it changes are the way
   they are.** For each hunk's lines the diff modifies or deletes, `mra why`
   runs at the commit the diff starts from (the merge base for `base...head`,

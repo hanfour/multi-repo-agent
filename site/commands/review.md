@@ -52,6 +52,7 @@ process it started are killed.
 | `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` | unset | A fixed budget in seconds. `0` disables the watchdog. |
 | `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS` | `2700` | The cap on the scaled budget. |
 | `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` | `60` | How recent an attempt's last output must be for it to count as still working. |
+| `MRA_REVIEW_RUN_MIN_CALL_SECONDS` | `30` | The least time left of the run for another Codex call to be started. |
 
 With no fixed budget, the budget scales with the diff under review: 900
 seconds, plus 0.6 seconds for each changed line (added plus deleted) beyond
@@ -72,16 +73,39 @@ What happens at the bound depends on whether the provider was still working:
 
 A review that ends either way is `REVIEW_INCOMPLETE`, never an approval.
 
+#### One deadline for the whole run
+
+A review makes more than one Codex call: the review pass, then an adversarial
+pass over its findings (`MRA_REVIEW_REFUTE`), and further calls under other
+options. All of them share one deadline, set once the diff has been sized:
+twice the attempt budget of this review plus 300 seconds. A small review has
+2 x 900 + 300 = 2100 seconds, a 2000-line one 3900.
+
+- A call gets its budget, or what is left of the run when that is less. A
+  retry after a hang also gets only what is left.
+- A call is not started with less than `MRA_REVIEW_RUN_MIN_CALL_SECONDS` left.
+- A review pass that the deadline stops, or that could not start, is out of
+  time, as above. The error names the run's time limit, the changed-line count
+  and the settings that raise it, which are the same two as for the budget.
+- When the deadline stops the adversarial pass, the review keeps its verdict
+  and every finding, unrefuted, and the log says so. That is what a failed
+  adversarial pass has always done.
+
+The 300 seconds are an allowance for preparing the snapshot, the diffs and the
+context. They are part of the deadline and nothing enforces them separately:
+preparation that takes longer leaves the Codex calls less time. What mra does
+before the diff is sized and after the last call ends is local work outside
+the deadline. There is no deadline when the watchdog is disabled, and an
+ordinary Claude review is not held to it: Claude calls keep their own bound,
+`MRA_CLAUDE_TIMEOUT_SECONDS`.
+
 For a caller of `mra integration review`:
 
 - `mra integration describe --json` includes
-  `"limits": {"reviewMaxRunSeconds": N}`, the longest one run may take: two
-  attempts at the largest budget (the cap, or the fixed budget when one is
-  set), the retry backoffs, and 300 seconds for preparing the diff and
-  context. With the defaults that is 2 x 2700 + 9 + 300 = 5709. It is `null`
-  when the watchdog is disabled. The bound covers the review pass; the
-  adversarial pass over its findings (`MRA_REVIEW_REFUTE`) is a further
-  provider call that it does not count.
+  `"limits": {"reviewMaxRunSeconds": N}`: the deadline at the largest budget
+  (the cap, or the fixed budget when one is set). With the defaults that is
+  2 x 2700 + 300 = 5700. It is `null` when the watchdog is disabled. Allow a
+  margin on top for the local work outside the deadline.
 - A review out of time has `errors[0].code` `"out_of_time"` with
   `retryable: false` and a `message` to show. A hang stays
   `"provider_unavailable"` with `retryable: true`.

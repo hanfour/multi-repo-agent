@@ -130,10 +130,10 @@ mra integration doctor --request request.json --json
 mra integration review --request request.json --result result.json --events events.jsonl
 ```
 
-`describe` also states `limits.reviewMaxRunSeconds`: the longest one
-`integration review` run may take, for a caller that bounds it. A review that
-ran out of time reports `errors[0]` with `code: "out_of_time"` and
-`retryable: false`.
+`describe` also states `limits.reviewMaxRunSeconds`: the time one
+`integration review` run has for all of its model calls, which mra enforces,
+for a caller that bounds the run. A review that ran out of time reports
+`errors[0]` with `code: "out_of_time"` and `retryable: false`.
 
 Protocol results are bound to the exact base/head SHA and request digest. Legacy
 unversioned configs preserve their previous Claude behavior; the shipped v2
@@ -632,6 +632,7 @@ are tunable:
 | `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` | unset | Fixed time budget for each Codex attempt, in seconds; the child and its process group are killed at the bound. `0` disables the watchdog. Unset, the budget scales with the diff: 900 s, plus 0.6 s for each changed line (added plus deleted) beyond 500, up to `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS`. A 2000-line diff gets 1800 s. The scaling is provisional: it rests on one large calibration review and the durations of 509 recorded reviews. |
 | `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS` | `2700` | Cap on the scaled budget. Raise it when a large review ends "out of time". Ignored when `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` is set. |
 | `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` | `60` | How recently a Codex attempt must have written output for its timeout to count as out of time, which is not retried, instead of a hang, which is retried once. |
+| `MRA_REVIEW_RUN_MIN_CALL_SECONDS` | `30` | A review run has one deadline for all of its Codex calls: twice the attempt budget plus 300 s, counted from when the diff has been sized. A call gets what is left of it when that is less than its budget, and is not started with less than this many seconds left. There is no deadline when the watchdog is disabled. |
 
 ---
 
