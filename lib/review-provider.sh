@@ -478,18 +478,112 @@ _review_toml_string_value() {
 
 # Provider watchdog (issue #18): bound the codex invocation so a child that
 # hangs (stdin wait, wedged transport, silent death of a grandchild) can never
-# block the review forever. The wrapper is `perl -e 'alarm N; exec CMD'` —
-# alarm(2) survives execve, so SIGALRM lands on the final codex process after
-# N seconds and the shell sees rc 142; every existing failure path
-# (REVIEW_INCOMPLETE / fallback provider) then takes over. This helper only
-# validates the timeout value; 0 disables the wrapper entirely.
-_review_codex_watchdog_secs() {
-  local secs="${MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS:-900}"
-  if [[ "$secs" != "0" && ! "$secs" =~ ^[1-9][0-9]*$ ]]; then
-    log_warn "invalid MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS='$secs' — using 900" "review" >&2
-    secs=900
+# block the review forever. _mra_bounded_runner kills the child's process group
+# after the budget and the shell sees rc 142.
+#
+# The budget (issue #104). Provisional: the scaling rests on one calibration
+# pull request (about 2000 changed lines, reviewed in 860 s and 1116 s) and on
+# the durations of 509 recorded reviews (p50 109 s, p99 366 s, max 899.9 s), so
+# 900 s fits nearly every review and only large diffs need more. Without an
+# explicit bound a review gets BASE seconds plus MS_PER_LINE for each changed
+# line beyond FREE_LINES, up to MAX (2000 lines: 900 + 1500 x 0.6 = 1800 s).
+_MRA_REVIEW_BUDGET_BASE_SECONDS=900
+_MRA_REVIEW_BUDGET_FREE_LINES=500
+_MRA_REVIEW_BUDGET_MS_PER_LINE=600
+_MRA_REVIEW_BUDGET_MAX_SECONDS=2700
+# A provider that wrote output this recently before the bound was still
+# working: it ran out of time and did not hang.
+_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS=60
+# What one review run spends outside its provider attempts, for
+# _review_max_run_seconds. The stages with a bound of their own add up to 180 s:
+# three structural lookups at 30 s each (lib/structural.sh) and the history
+# lookup at 90 s (MRA_REVIEW_WHY_MAX_SECONDS). The other 120 s is for the stages
+# with none: building the sanitized snapshot, the diffs, the knowledge-base
+# context and the result checks, which are local file and git work.
+_MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS=300
+
+_review_time_budget_max_secs() {
+  local max="${MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS:-$_MRA_REVIEW_BUDGET_MAX_SECONDS}"
+  if [[ ! "$max" =~ ^[1-9][0-9]*$ ]]; then
+    log_warn "invalid MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS='$max' — using $_MRA_REVIEW_BUDGET_MAX_SECONDS" "review" >&2
+    max=$_MRA_REVIEW_BUDGET_MAX_SECONDS
   fi
-  printf '%s' "$secs"
+  printf '%s' "$max"
+}
+
+# Prints "<seconds> <basis>" for one provider attempt. The basis says where the
+# seconds came from: explicit (MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS, 0 disables
+# the watchdog), base, scaled, or capped. The changed-line count is the one
+# review_project exported; without it the budget is the base.
+_review_time_budget() {
+  local secs="${MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS:-}"
+  if [[ -n "$secs" ]]; then
+    if [[ "$secs" == "0" || "$secs" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s explicit' "$secs"
+      return 0
+    fi
+    log_warn "invalid MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS='$secs' — using the default budget" "review" >&2
+  fi
+  local lines="${MRA_REVIEW_CHANGED_LINES:-}" max basis=base
+  max=$(_review_time_budget_max_secs)
+  secs=$_MRA_REVIEW_BUDGET_BASE_SECONDS
+  # A count is at most 9 digits: bash arithmetic would read a leading 0 as octal
+  # and overflow on anything longer.
+  if [[ "$lines" =~ ^[1-9][0-9]{0,8}$ && "$lines" -gt "$_MRA_REVIEW_BUDGET_FREE_LINES" ]]; then
+    local extra=$(( (lines - _MRA_REVIEW_BUDGET_FREE_LINES) * _MRA_REVIEW_BUDGET_MS_PER_LINE / 1000 ))
+    if [[ "$extra" -gt 0 ]]; then secs=$((secs + extra)); basis=scaled; fi
+  fi
+  if [[ "$secs" -gt "$max" ]]; then secs=$max; basis=capped; fi
+  printf '%s %s' "$secs" "$basis"
+}
+
+_review_codex_watchdog_secs() {
+  local budget
+  budget=$(_review_time_budget)
+  printf '%s' "${budget%% *}"
+}
+
+_review_changed_lines_label() {
+  if [[ "${MRA_REVIEW_CHANGED_LINES:-}" =~ ^[0-9]+$ ]]; then
+    printf '%s changed lines' "$MRA_REVIEW_CHANGED_LINES"
+  else
+    printf 'changed lines unknown'
+  fi
+}
+
+# Whether an attempt killed at its bound was still working: one of its output
+# files holds something written within the activity window. A file's own
+# creation is not output, so an empty file never counts.
+_review_attempt_was_active() {
+  local window="${MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS:-$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS}"
+  [[ "$window" =~ ^[0-9]+$ ]] || window=$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS
+  perl -e '
+    my $window = shift @ARGV;
+    for my $file (@ARGV) {
+      my @st = stat($file) or next;
+      exit 0 if $st[7] > 0 && time - $st[9] <= $window;
+    }
+    exit 1;
+  ' "$window" "$@"
+}
+
+# The longest one review run may take, in seconds, for a caller that bounds it
+# (`mra integration describe`): two attempts at the largest per-attempt budget
+# (a hang is retried once, a provider out of time is not), every retry backoff,
+# and the allowance for the work around the provider. Prints nothing when the
+# watchdog is disabled, because then there is no bound to state.
+_review_max_run_seconds() {
+  local attempt="${MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS:-}"
+  [[ "$attempt" != "0" ]] || return 0
+  [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || attempt=$(_review_time_budget_max_secs)
+  local retries="${MRA_CODEX_MAX_RETRIES:-${MRA_CLAUDE_MAX_RETRIES:-2}}" delay="${MRA_CLAUDE_RETRY_DELAY:-3}"
+  [[ "$retries" =~ ^[0-9]{1,2}$ ]] || retries=2
+  [[ "$delay" =~ ^[0-9]{1,4}$ ]] || delay=3
+  local backoff=0 i
+  for ((i = 0; i < retries; i++)); do
+    backoff=$((backoff + delay)); delay=$((delay * 2))
+  done
+  printf '%s' $((attempt * 2 + backoff + _MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS))
 }
 
 # --ignore-user-config drops every knob in ~/.codex/config.toml, not just the
@@ -638,8 +732,11 @@ _review_call_one_provider() {
       chmod 600 "$codex_prompt_file"
       printf '%s' "$prompt" > "$codex_prompt_file"
       args+=("-")
-      local watchdog_secs
-      watchdog_secs=$(_review_codex_watchdog_secs)
+      local watchdog_secs watchdog_basis
+      read -r watchdog_secs watchdog_basis <<<"$(_review_time_budget)"
+      if [[ "$watchdog_basis" == "scaled" || "$watchdog_basis" == "capped" ]]; then
+        log_info "codex time budget ${watchdog_secs}s for $(_review_changed_lines_label), $watchdog_basis from ${_MRA_REVIEW_BUDGET_BASE_SECONDS}s (cap $(_review_time_budget_max_secs)s)" "$tag" >&2
+      fi
       local -a codex_cmd=()
       _mra_bounded_runner codex_cmd "$watchdog_secs" "${MRA_CODEX_BIN:-codex}"
       if [[ "$watchdog_secs" != "0" && "${codex_cmd[0]}" != "perl" ]]; then
@@ -660,9 +757,14 @@ _review_call_one_provider() {
       #
       # Classification is shared with claude (_claude_is_transient), so the two
       # providers cannot disagree about what "transient" means. A non-transient
-      # exit is never retried; the watchdog's 142 is, because a hang is the most
-      # transient failure there is.
-      local codex_err codex_attempt=0
+      # exit is never retried.
+      #
+      # The watchdog's 142 is two different failures (issue #104). A provider
+      # that was still writing output is out of time: the same bound would end
+      # the same way, and three such attempts cost 45 minutes for no verdict, so
+      # it is not retried. A provider that had gone silent hung, and a hang is
+      # retried once.
+      local codex_err codex_attempt=0 codex_hang_retried=false codex_out_of_time=false
       local codex_max_retries="${MRA_CODEX_MAX_RETRIES:-${MRA_CLAUDE_MAX_RETRIES:-2}}"
       local codex_delay="${MRA_CLAUDE_RETRY_DELAY:-3}"
       codex_err=$(mktemp) || return 1
@@ -671,8 +773,15 @@ _review_call_one_provider() {
         MRA_REVIEW_SANDBOX_WRITABLE_ROOTS="$trusted_cwd"$'\n'"$snapshot"$'\n'"$(dirname "$codex_last")" \
         MRA_REVIEW_AUTH_PROVIDER=codex _review_without_github_credentials "${codex_cmd[@]}" "${args[@]}" \
           >"$codex_stdout" 2>"$codex_err" <"$codex_prompt_file" || rc=$?
+        if [[ "$rc" -eq 142 ]] && _review_attempt_was_active "$codex_stdout" "$codex_err"; then
+          codex_out_of_time=true
+        fi
         cat "$codex_err" >&2
         [[ "$rc" -eq 0 ]] && break
+        if [[ "$rc" -eq 142 ]]; then
+          [[ "$codex_out_of_time" == "false" && "$codex_hang_retried" == "false" ]] || break
+          codex_hang_retried=true
+        fi
         [[ "$codex_attempt" -lt "$codex_max_retries" ]] || break
         _claude_is_transient "$rc" "$(cat "$codex_err" 2>/dev/null)" || break
         codex_attempt=$((codex_attempt + 1))
@@ -684,8 +793,17 @@ _review_call_one_provider() {
         : > "$codex_stdout"; : > "$codex_last"; : > "$codex_err"
       done
       rm -f "$codex_err"
-      if [[ "$rc" -eq 142 ]]; then
-        log_error "codex timed out after ${watchdog_secs}s and was killed (tune MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS; 0 disables the watchdog)" "review" >&2
+      if [[ "$codex_out_of_time" == "true" ]]; then
+        # lib/review-protocol.sh reads this line by its first four words.
+        local budget_cap raise_hint
+        budget_cap=$(_review_time_budget_max_secs)
+        raise_hint="raise MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS (the cap on the scaled budget, now ${budget_cap}s) or set MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS to a fixed budget"
+        if [[ "$watchdog_basis" == "explicit" ]]; then
+          raise_hint="raise MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS, or unset it for a budget scaled to the diff (up to MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS, now ${budget_cap}s)"
+        fi
+        log_error "codex ran out of time: still working when its ${watchdog_secs}s budget ended ($(_review_changed_lines_label), budget $watchdog_basis), so it was not retried. For a longer review, $raise_hint." "review" >&2
+      elif [[ "$rc" -eq 142 ]]; then
+        log_error "codex timed out after ${watchdog_secs}s with no recent output and was killed (tune MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS; 0 disables the watchdog)" "review" >&2
       fi
       if [[ "$stream" == "true" && -s "$codex_stdout" ]]; then
         cat "$codex_stdout" >&2

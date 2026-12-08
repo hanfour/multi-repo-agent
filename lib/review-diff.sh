@@ -89,6 +89,24 @@ review_diff_text() {
   _review_generated_summary "$project_dir" "${range[@]}"
 }
 
+# Added plus deleted lines of the diff review_diff_text quotes: the size a
+# review's time budget is scaled from (lib/review-provider.sh). A generated
+# file's content is not quoted, so its lines are not counted; a binary file has
+# none. Fails when git cannot produce the diff, so that an unknown size is never
+# read as a small one.
+review_diff_changed_lines() {
+  local project_dir="$1" mode="$2" arg="${3:-}" numstat
+  local -a range=("$arg") exclude=() glob
+  [[ "$mode" == "working" ]] && range=(HEAD)
+  if [[ "${MRA_REVIEW_QUOTE_GENERATED:-}" != "1" ]]; then
+    while IFS= read -r glob; do
+      [[ -n "$glob" ]] && exclude+=(":(exclude,glob)$glob")
+    done < <(_review_generated_globs)
+  fi
+  numstat=$(git -C "$project_dir" diff --no-ext-diff --no-textconv --numstat "${range[@]}" -- "${exclude[@]}" 2>/dev/null) || return 1
+  printf '%s\n' "$numstat" | awk -F'\t' '$1 ~ /^[0-9]+$/ { total += $1 + $2 } END { printf "%d", total }'
+}
+
 # Whether <range> names commits in the project. review_project refuses one that
 # does not, and the integration protocol asks the same question before any model
 # runs.

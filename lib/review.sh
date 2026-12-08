@@ -279,6 +279,11 @@ review_project() {
     return 0
   fi
 
+  # The size every provider call of this review is given its time from
+  # (_review_time_budget), counted once here. Unknown leaves the base budget.
+  export MRA_REVIEW_CHANGED_LINES=""
+  MRA_REVIEW_CHANGED_LINES=$(review_diff_changed_lines "$project_dir" "$mode" "$range_expr") || MRA_REVIEW_CHANGED_LINES=""
+
   local strategy=""
   if [[ -n "$force_strategy" ]]; then
     strategy="$force_strategy"

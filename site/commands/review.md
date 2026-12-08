@@ -42,6 +42,50 @@ Protocol v1 advertises only Codex because it is the provider with enforced
 sanitized execution. Claude, fallback, and dual remain available for ordinary
 reviews, but their output is not approval-eligible evidence.
 
+### Time budget
+
+Each Codex attempt has a time budget. At the bound the attempt and every
+process it started are killed.
+
+| Setting | Default | Effect |
+|---------|---------|--------|
+| `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` | unset | A fixed budget in seconds. `0` disables the watchdog. |
+| `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS` | `2700` | The cap on the scaled budget. |
+| `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` | `60` | How recent an attempt's last output must be for it to count as still working. |
+
+With no fixed budget, the budget scales with the diff under review: 900
+seconds, plus 0.6 seconds for each changed line (added plus deleted) beyond
+500, up to the cap. A 2000-line diff gets 1800 seconds and the budget reaches
+the cap at 3500 lines. Lines of generated files that the prompt summarises
+are not counted. A scaled budget is logged once per provider call. These
+numbers are provisional: they rest on one large calibration review (about 2000
+changed lines, finished in 860 and 1116 seconds) and on the durations of 509
+recorded reviews, of which the slowest took 899.9 seconds.
+
+What happens at the bound depends on whether the provider was still working:
+
+- It wrote output within the activity window. The review is **out of time**.
+  The attempt is not retried, because the same budget would end the same way,
+  and the error names the budget, the changed-line count and the two settings
+  that raise it.
+- It wrote nothing in that window. The attempt **hung**. It is retried once.
+
+A review that ends either way is `REVIEW_INCOMPLETE`, never an approval.
+
+For a caller of `mra integration review`:
+
+- `mra integration describe --json` includes
+  `"limits": {"reviewMaxRunSeconds": N}`, the longest one run may take: two
+  attempts at the largest budget (the cap, or the fixed budget when one is
+  set), the retry backoffs, and 300 seconds for preparing the diff and
+  context. With the defaults that is 2 x 2700 + 9 + 300 = 5709. It is `null`
+  when the watchdog is disabled. The bound covers the review pass; the
+  adversarial pass over its findings (`MRA_REVIEW_REFUTE`) is a further
+  provider call that it does not count.
+- A review out of time has `errors[0].code` `"out_of_time"` with
+  `retryable: false` and a `message` to show. A hang stays
+  `"provider_unavailable"` with `retryable: true`.
+
 ## --personas (opt-in)
 
 Swap the two generic debate agents for 5 named domain experts:

@@ -130,6 +130,11 @@ mra integration doctor --request request.json --json
 mra integration review --request request.json --result result.json --events events.jsonl
 ```
 
+`describe` also states `limits.reviewMaxRunSeconds`: the longest one
+`integration review` run may take, for a caller that bounds it. A review that
+ran out of time reports `errors[0]` with `code: "out_of_time"` and
+`retryable: false`.
+
 Protocol results are bound to the exact base/head SHA and request digest. Legacy
 unversioned configs preserve their previous Claude behavior; the shipped v2
 config defaults new installations to Codex.
@@ -624,7 +629,9 @@ are tunable:
 | `MRA_REVIEW_REFUTE` | `1` | One adversarial pass over the findings a single-pass review produced — and only if it produced any, so a review that finds nothing costs no extra call. It may drop a finding, never add one, and a broken pass keeps them all. Debate has its own refutation; set `0` there or wherever a caller refutes for itself. |
 | `MRA_REVIEW_WHY` | unset | Set `1` to add, for the lines the diff modifies or deletes, the pull requests that produced them and what people wrote there (`mra why` at the diff's old side; see the review command docs). Unset, the prompt is unchanged. Bounded by `MRA_REVIEW_WHY_MAX_BYTES` (`12000`), `MRA_REVIEW_WHY_MAX_RANGES` (`20` ranges needing history of their own), `MRA_REVIEW_WHY_MAX_QUOTES` (`3`), `MRA_REVIEW_WHY_MAX_REQUESTS` (`100` GitHub requests) and `MRA_REVIEW_WHY_MAX_SECONDS` (`90`). |
 | `MRA_CODEX_AUTH_FILE_TTL_SECONDS` | unset | Opt-in hard deletion deadline for the transient Codex auth copy. Unset (default), the copy lives for the invocation (Codex re-reads it on stream reconnects) and is removed as soon as the child exits. |
-| `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` | `900` | Watchdog for each Codex invocation: the child is killed (SIGALRM) after this many seconds so a hung provider can never block the review forever. `0` disables. |
+| `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` | unset | Fixed time budget for each Codex attempt, in seconds; the child and its process group are killed at the bound. `0` disables the watchdog. Unset, the budget scales with the diff: 900 s, plus 0.6 s for each changed line (added plus deleted) beyond 500, up to `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS`. A 2000-line diff gets 1800 s. The scaling is provisional: it rests on one large calibration review and the durations of 509 recorded reviews. |
+| `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS` | `2700` | Cap on the scaled budget. Raise it when a large review ends "out of time". Ignored when `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` is set. |
+| `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` | `60` | How recently a Codex attempt must have written output for its timeout to count as out of time, which is not retried, instead of a hang, which is retried once. |
 
 ---
 

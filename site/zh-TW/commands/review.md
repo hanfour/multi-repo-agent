@@ -40,6 +40,25 @@ Claude rules 與 skills 只會作為 untrusted review context。
 Protocol v1 只宣告 Codex，因為目前只有 Codex 具備強制 sanitized execution。
 Claude、fallback 與 dual 仍可用於一般 review，但不能作為 approve 授權證據。
 
+### 時間預算
+
+每次 Codex 呼叫都有時間預算，時間到就終止該次呼叫與它啟動的所有行程。
+設定 `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` 時使用該固定秒數（`0` 停用）。
+未設定時，預算隨 diff 大小調整：900 秒，超過 500 行後每多一行變更（新增加
+刪除）加 0.6 秒，上限為 `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS`（預設
+2700）。2000 行的 diff 得到 1800 秒。這組數字是暫定值，依據一次大型 review
+的校正結果與 509 筆 review 的耗時分布。
+
+時間到時，如果 provider 在最近
+`MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS`（預設 60）秒內仍有輸出，視為
+時間不足，不重試，錯誤訊息會列出預算、變更行數與可調整的兩個設定。如果
+沒有輸出，視為卡住，重試一次。
+
+`mra integration describe --json` 提供
+`"limits": {"reviewMaxRunSeconds": N}`，是呼叫端應允許單次 review 執行的
+最長時間（預設 5709，停用 watchdog 時為 `null`）。時間不足的 review 回報
+`errors[0].code` 為 `"out_of_time"`、`retryable: false`。
+
 ## --personas（選擇性啟用）
 
 把兩位通用 debate agent 換成 5 位具名領域專家：

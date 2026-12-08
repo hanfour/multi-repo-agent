@@ -36,9 +36,11 @@ _review_protocol_write_atomic() {
 }
 
 review_protocol_describe() {
-  local build
+  local build max_run
   build=$(git -C "$MRA_DIR" rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
-  jq -cn --arg build "$build" '{
+  # Read when asked: the limit follows the environment this mra runs reviews in.
+  max_run=$(_review_max_run_seconds)
+  jq -cn --arg build "$build" --arg maxRun "$max_run" '{
     schema:"io.mra.integration.capabilities/v1",
     protocolVersion:"1.0",
     product:"multi-repo-agent",
@@ -52,7 +54,8 @@ review_protocol_describe() {
       eventsJsonl:true
     },
     providers:["codex"],
-    strategies:["standard"]
+    strategies:["standard"],
+    limits:{reviewMaxRunSeconds:(if $maxRun == "" then null else ($maxRun | tonumber) end)}
   }'
 }
 
@@ -115,6 +118,14 @@ _review_protocol_failure() {
   line=$(grep -aiE 'INSUFFICIENT_BALANCE|GROUP_NOT_ALLOWED|API_KEY_REQUIRED|insufficient_quota|invalid.?api.?key|401 Unauthorized|403 Forbidden' "$err_file" 2>/dev/null | tail -1)
   if [[ -n "$line" ]]; then
     jq -cn --arg m "$line" '{code:"provider_account",retryable:false,message:$m}'; return
+  fi
+  # mra's own verdict on a watchdog kill (lib/review-provider.sh): the provider
+  # was working when its time ended, and the same limit would end the same way.
+  # Asked before the transient matcher, which reads any "timed out" as retryable.
+  line=$(grep -a 'codex ran out of time: ' "$err_file" 2>/dev/null | tail -1)
+  if [[ -n "$line" ]]; then
+    line="codex ran out of time: ${line##*codex ran out of time: }"
+    jq -cn --arg m "${line%%$'\033'*}" '{code:"out_of_time",retryable:false,message:$m}'; return
   fi
   line=$(grep -aiE 'overloaded|rate.?limit|internal server|service unavailable|unexpected status 5[0-9][0-9]|tim(e|ed).?out|connection (reset|refused|closed|error)|econnreset|temporarily' "$err_file" 2>/dev/null | tail -1)
   if [[ -n "$line" ]]; then

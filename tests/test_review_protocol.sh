@@ -331,6 +331,85 @@ OUT'
 [[ "$(jq -c '[.analysis.status,.analysis.verdict,(.blockerLedger|length)]' "$TMP/result-mentions.json")" == '["complete","block",1]' ]] \
   && pass "a complete review quoting the marker still blocks" || fail "mentions: $(jq -c .analysis "$TMP/result-mentions.json")"
 
+# --- A review's time limit (issue #104) ---------------------------------------
+# describe tells the caller how long one run may take: two attempts at the
+# largest per-attempt budget (one retry of a hang), the retry backoffs, and the
+# allowance for preparing the diff and context.
+describe_limit() {
+  env -u MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS -u MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS \
+    -u MRA_CODEX_MAX_RETRIES -u MRA_CLAUDE_MAX_RETRIES -u MRA_CLAUDE_RETRY_DELAY "$@" \
+    MRA_CONFIG="$TMP/config.json" "$ROOT/bin/mra.sh" integration describe --json | jq -c '.limits.reviewMaxRunSeconds'
+}
+constants=$(
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/review-provider.sh"
+  printf '%s %s' "$_MRA_REVIEW_BUDGET_MAX_SECONDS" "$_MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS"
+) || constants=""
+read -r budget_max prep_allowance <<<"$constants" || true
+got=$(describe_limit)
+[[ "$got" == 5709 && "$got" == "$(( ${budget_max:-0} * 2 + 3 + 6 + ${prep_allowance:-0} ))" ]] \
+  && pass "describe: limits.reviewMaxRunSeconds is 2 x cap + backoffs + allowance ($got)" \
+  || fail "describe: reviewMaxRunSeconds '$got' (constants: '$constants')"
+got=$(describe_limit MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS=1000)
+[[ "$got" == "$(( 1000 * 2 + 9 + ${prep_allowance:-0} ))" ]] && pass "describe: the limit follows a configured cap ($got)" || fail "describe: configured cap gave '$got'"
+got=$(describe_limit MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=600 MRA_CODEX_MAX_RETRIES=1 MRA_CLAUDE_RETRY_DELAY=5)
+[[ "$got" == "$(( 600 * 2 + 5 + ${prep_allowance:-0} ))" ]] && pass "describe: the limit follows an explicit budget and retry settings ($got)" || fail "describe: explicit budget gave '$got'"
+got=$(describe_limit MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0)
+[[ "$got" == null ]] && pass "describe: a disabled watchdog has no limit to state" || fail "describe: disabled watchdog gave '$got'"
+[[ "$(jq -r '[.schema,.protocolVersion]|join(" ")' <<<"$describe")" == "io.mra.integration.capabilities/v1 1.0" ]] \
+  && pass "describe: schema and protocolVersion are unchanged" || fail "describe: schema/protocolVersion changed"
+
+# One review of a 2000-line diff: the changed-line count reaches the provider
+# call, which sizes and logs its budget from it.
+mkdir -p "$TMP/bigwork/project"
+git -C "$TMP/bigwork/project" init -q
+git -C "$TMP/bigwork/project" config user.email test@example.com
+git -C "$TMP/bigwork/project" config user.name Test
+printf 'base\n' > "$TMP/bigwork/project/app.txt"
+git -C "$TMP/bigwork/project" add . && git -C "$TMP/bigwork/project" commit -qm base
+big_base=$(git -C "$TMP/bigwork/project" rev-parse HEAD)
+seq 1 2000 > "$TMP/bigwork/project/big.txt"
+git -C "$TMP/bigwork/project" add . && git -C "$TMP/bigwork/project" commit -qm head
+big_head=$(git -C "$TMP/bigwork/project" rev-parse HEAD)
+jq --arg c "$TMP/bigwork/project" --arg b "$big_base" --arg h "$big_head" \
+  '.subject.checkout=$c | .subject.baseSha=$b | .subject.headSha=$h' "$TMP/request.json" > "$TMP/big-request.json"
+env -u MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS -u MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS \
+  HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex" \
+  "$ROOT/bin/mra.sh" integration review --request "$TMP/big-request.json" --result "$TMP/result-big.json" >/dev/null 2>"$TMP/stderr-big" || true
+[[ "$(jq -r '.analysis.status' "$TMP/result-big.json" 2>/dev/null)" == complete ]] \
+  && grep -q '1800s.*2000 changed lines.*scaled' "$TMP/stderr-big" \
+  && pass "a 2000-line diff is reviewed under a budget scaled from its changed lines" \
+  || fail "scaled budget not applied: $(grep -i 'budget' "$TMP/stderr-big" | tail -2)"
+env -u MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS -u MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS \
+  HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex" \
+  "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-small.json" >/dev/null 2>"$TMP/stderr-small" || true
+grep -q 'scaled' "$TMP/stderr-small" && fail "a one-line diff must keep the base budget: $(grep scaled "$TMP/stderr-small")" \
+  || pass "a small diff keeps the base budget and logs no scaling"
+
+# Out of time versus hung. The stubs append a line per start to count attempts.
+run_bounded() {
+  local name="$1" body="$2"
+  printf '#!/usr/bin/env bash\necho start >> "%s"\n%s\n' "$TMP/attempts-$name" "$body" > "$TMP/bin/codex-$name"
+  chmod +x "$TMP/bin/codex-$name"
+  : > "$TMP/attempts-$name"
+  env -u MRA_CODEX_MAX_RETRIES -u MRA_CLAUDE_MAX_RETRIES HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 \
+    MRA_CLAUDE_RETRY_DELAY=0 MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=2 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=1 \
+    MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-$name" \
+    "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-$name.json" >/dev/null 2>&1 || true
+}
+run_bounded busy 'while :; do echo "exec: reading another file" >&2; sleep 0.2; done'
+expect_error busy out_of_time false
+[[ "$(wc -l < "$TMP/attempts-busy" | tr -d '[:space:]')" == 1 ]] && pass "a provider out of time is run exactly once" \
+  || fail "busy: $(wc -l < "$TMP/attempts-busy") attempts"
+busy_message=$(jq -r '.errors[0].message' "$TMP/result-busy.json")
+[[ "$busy_message" == "codex ran out of time"* && "$busy_message" == *"2s"* && "$busy_message" == *"changed lines"* \
+   && "$busy_message" == *MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS* && "$busy_message" != *$'\033'* ]] \
+  && pass "out_of_time carries a reason the caller can show" || fail "out_of_time message: $busy_message"
+run_bounded silent 'sleep 60'
+expect_error silent provider_unavailable true
+[[ "$(wc -l < "$TMP/attempts-silent" | tr -d '[:space:]')" == 2 ]] && pass "a silent hang is retried once and stays retryable" \
+  || fail "silent: $(wc -l < "$TMP/attempts-silent") attempts"
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: review protocol tests passed"
 else

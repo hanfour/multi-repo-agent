@@ -7,6 +7,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **A review's time budget scales with its diff, and a review out of time
+  says so and is not retried (#104).** A 29-file review of about 2000 changed
+  lines hit the fixed 900-second watchdog on each of three attempts, about 45
+  minutes for `REVIEW_INCOMPLETE`, while Codex was reading code the whole
+  time; with a longer limit the same review finished in 860 and 1116 seconds.
+  With `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` unset, each Codex attempt now
+  gets 900 seconds plus 0.6 seconds for each changed line (added plus
+  deleted, generated files that are only summarised excluded) beyond 500, up
+  to `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS` (2700). The count is taken
+  once per review and a scaled budget is logged. Set, the variable is a fixed
+  budget as before and `0` still disables the watchdog. The numbers are
+  provisional: one calibration review and the durations of 509 recorded
+  reviews. An attempt killed at its bound that wrote output in the last
+  `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` (60) is out of time: it is
+  not retried and the error names the budget, the changed-line count and the
+  two settings. An attempt that had gone silent is a hang and is retried
+  once, where it used to be retried up to `MRA_CODEX_MAX_RETRIES` times.
+  Through `mra integration review` an out-of-time review reports
+  `errors[0]` as `code: "out_of_time"`, `retryable: false`, and
+  `mra integration describe --json` adds
+  `limits.reviewMaxRunSeconds` (5709 with the defaults, `null` with the
+  watchdog disabled): two attempts at the largest budget, the retry backoffs
+  and 300 seconds for preparing the diff and context. Schema and
+  `protocolVersion` are unchanged. The Claude path keeps its own bound,
+  `MRA_CLAUDE_TIMEOUT_SECONDS`.
 - **`MRA_REVIEW_WHY=1`: a review reads why the lines it changes are the way
   they are.** For each hunk's lines the diff modifies or deletes, `mra why`
   runs at the commit the diff starts from (the merge base for `base...head`,

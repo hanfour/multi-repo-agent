@@ -12,6 +12,17 @@
       "required": ["analysisOnly", "shaBinding", "sanitizedContext", "blockerUnion", "resultArtifact"]
     },
     "providers": { "type": "array", "items": { "const": "codex" }, "minItems": 1, "maxItems": 1 },
-    "strategies": { "type": "array", "items": { "const": "standard" } }
+    "strategies": { "type": "array", "items": { "const": "standard" } },
+    "limits": {
+      "type": "object",
+      "description": "Optional. Bounds a caller should allow for.",
+      "properties": {
+        "reviewMaxRunSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Longest wall time of one `integration review` run, in seconds. null when the provider watchdog is disabled and there is no bound."
+        }
+      }
+    }
   }
 }
