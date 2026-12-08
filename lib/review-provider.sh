@@ -508,13 +508,39 @@ _MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS=300
 # not finish, and would only push the run past its deadline.
 _MRA_REVIEW_RUN_MIN_CALL_SECONDS=30
 
-_review_time_budget_max_secs() {
-  local max="${MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS:-$_MRA_REVIEW_BUDGET_MAX_SECONDS}"
-  if [[ ! "$max" =~ ^[1-9][0-9]*$ ]]; then
-    log_warn "invalid MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS='$max' — using $_MRA_REVIEW_BUDGET_MAX_SECONDS" "review" >&2
-    max=$_MRA_REVIEW_BUDGET_MAX_SECONDS
+# _review_decimal <text>: prints <text> as a decimal count, or fails when it is
+# not one. Every number this file takes from the environment and does arithmetic
+# on comes through here: bash reads a leading 0 as octal, so 08 is an error
+# inside $(( )) and 010 is 8. Up to nine significant digits, which bash
+# arithmetic cannot overflow.
+_review_decimal() {
+  [[ "${1:-}" =~ ^0*([0-9]{1,9})$ ]] || return 1
+  printf '%s' "$((10#${BASH_REMATCH[1]}))"
+}
+
+# _review_decimal_setting <name> <default> [<min>] [<fallback label>]: the
+# environment setting <name> as a decimal count. Unset or empty is the default.
+# Anything that is not a count of at least <min> (default 0) is the default too,
+# with a warning that names the setting.
+_review_decimal_setting() {
+  local name="$1" default="$2" min="${3:-0}" label="${4:-$2}" value
+  [[ -n "${!name:-}" ]] || { printf '%s' "$default"; return 0; }
+  if value=$(_review_decimal "${!name}") && [[ "$value" -ge "$min" ]]; then
+    printf '%s' "$value"
+    return 0
   fi
-  printf '%s' "$max"
+  log_warn "invalid $name='${!name}' — using $label" "review" >&2
+  printf '%s' "$default"
+}
+
+_review_time_budget_max_secs() {
+  _review_decimal_setting MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS "$_MRA_REVIEW_BUDGET_MAX_SECONDS" 1
+}
+
+# MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS as a count of seconds, 0 for a disabled
+# watchdog; nothing when it is unset or not a count.
+_review_explicit_budget_secs() {
+  _review_decimal_setting MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS "" 0 "the default budget"
 }
 
 # Prints "<seconds> <basis>" for one provider attempt. The basis says where the
@@ -522,13 +548,11 @@ _review_time_budget_max_secs() {
 # the watchdog), base, scaled, or capped. The changed-line count is the one
 # review_project exported; without it the budget is the base.
 _review_time_budget() {
-  local secs="${MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS:-}"
+  local secs
+  secs=$(_review_explicit_budget_secs)
   if [[ -n "$secs" ]]; then
-    if [[ "$secs" == "0" || "$secs" =~ ^[1-9][0-9]*$ ]]; then
-      printf '%s explicit' "$secs"
-      return 0
-    fi
-    log_warn "invalid MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS='$secs' — using the default budget" "review" >&2
+    printf '%s explicit' "$secs"
+    return 0
   fi
   local lines="${MRA_REVIEW_CHANGED_LINES:-}" max basis=base
   max=$(_review_time_budget_max_secs)
@@ -563,8 +587,8 @@ _review_changed_lines_label() {
 # as it started is not activity at the end of a short one. At least 1 s, the
 # resolution of the timestamps compared.
 _review_activity_window_secs() {
-  local bound="$1" window="${MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS:-$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS}"
-  [[ "$window" =~ ^[0-9]+$ ]] || window=$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS
+  local bound="$1" window
+  window=$(_review_decimal_setting MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS "$_MRA_REVIEW_ACTIVITY_WINDOW_SECONDS")
   if [[ "$bound" =~ ^[1-9][0-9]*$ && $((bound / 4)) -lt "$window" ]]; then window=$((bound / 4)); fi
   [[ "$window" -ge 1 ]] || window=1
   printf '%s' "$window"
@@ -610,9 +634,10 @@ _review_run_limit_seconds() {
 # nothing when the watchdog is disabled, because then there is no bound to
 # state.
 _review_max_run_seconds() {
-  local attempt="${MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS:-}"
+  local attempt
+  attempt=$(_review_explicit_budget_secs)
   [[ "$attempt" != "0" ]] || return 0
-  [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || attempt=$(_review_time_budget_max_secs)
+  [[ -n "$attempt" ]] || attempt=$(_review_time_budget_max_secs)
   _review_run_limit_seconds "$attempt"
 }
 
@@ -648,17 +673,16 @@ _review_run_seconds_left() {
 }
 
 _review_run_min_call_secs() {
-  local floor="${MRA_REVIEW_RUN_MIN_CALL_SECONDS:-}"
-  [[ "$floor" =~ ^[1-9][0-9]*$ ]] || floor=$_MRA_REVIEW_RUN_MIN_CALL_SECONDS
-  printf '%s' "$floor"
+  _review_decimal_setting MRA_REVIEW_RUN_MIN_CALL_SECONDS "$_MRA_REVIEW_RUN_MIN_CALL_SECONDS" 1
 }
 
 # Whether the run would have too little time left to start another provider
-# call after waiting <seconds> (default 0).
+# call after waiting <seconds> (default 0). The wait is the retry delay, which
+# sleep also takes as a fraction: anything but a whole count is no wait here.
 _review_run_out_of_time() {
   local wait="${1:-0}" left
   left=$(_review_run_seconds_left) || return 1
-  [[ "$wait" =~ ^[0-9]+$ ]] || wait=0
+  wait=$(_review_decimal "$wait") || wait=0
   [[ $((left - wait)) -lt "$(_review_run_min_call_secs)" ]]
 }
 
@@ -718,6 +742,11 @@ _review_out_of_time_message() {
 # path, and no model process inherits the descriptors
 # (_review_run_records_detach): only mra's own code can write it. The stages run
 # in subshells, which is why this is a file and not a variable.
+#
+# The descriptors are 7 and 8, fixed, because bash 3.2 cannot allocate one
+# ({var}<file needs 4.1). Opening them replaces whatever the calling shell had
+# on 7 and 8, and closing does not bring it back: a caller that sources this
+# library with either one open loses it. bin/mra.sh opens neither.
 _review_run_records_open() {
   local file
   file=$(mktemp "${TMPDIR:-/tmp}/mra-review-records.XXXXXX") || return 1

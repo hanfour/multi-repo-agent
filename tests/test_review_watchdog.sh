@@ -110,6 +110,24 @@ expect_budget 1000 "the cap is MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS" MRA_REVI
 expect_budget 1234 "an explicit bound wins over scaling" MRA_REVIEW_CHANGED_LINES=10000 MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=1234
 expect_budget 0 "an explicit 0 still disables" MRA_REVIEW_CHANGED_LINES=10000 MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0
 expect_budget 900 "a changed-line count that is not a number" MRA_REVIEW_CHANGED_LINES=many
+# A setting with leading zeros is a decimal number, never bash octal.
+expect_budget 8 "an explicit 08 is 8" MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=08
+expect_budget 9 "an explicit 009 is 9" MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=009
+expect_budget 0 "an explicit 00 disables like 0" MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=00
+expect_budget 8 "a cap of 08 is 8" MRA_REVIEW_CHANGED_LINES=10000 MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS=08
+expect_budget 9 "a cap of 009 is 9" MRA_REVIEW_CHANGED_LINES=10000 MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS=009
+expect_budget 2700 "a cap of 0 is refused" MRA_REVIEW_CHANGED_LINES=10000 MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS=0
+expect_budget 900 "an explicit bound that is not a number" MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=8s
+max_run_for() { ( unset MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS MRA_REVIEW_EXEC_VERIFY
+  for kv in "$@"; do export "${kv?}"; done; _review_max_run_seconds 2>/dev/null ); }
+[[ "$(max_run_for MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=08)" == 316 && "$(max_run_for MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS=009)" == 318 ]] \
+  && pass "budget: the advertised limit reads 08 and 009 as the review does (2 x 8 + 300, 2 x 9 + 300)" \
+  || fail "budget: advertised limit for 08 / 009: '$(max_run_for MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=08)' / '$(max_run_for MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS=009)'"
+[[ -z "$(max_run_for MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=00)" ]] \
+  && pass "budget: no limit is advertised for an explicit 00" || fail "budget: advertised limit for 00: '$(max_run_for MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=00)'"
+( MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=2m _review_activity_window_secs 900 2>&1 >/dev/null ) \
+  | grep -q "invalid MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS='2m'" \
+  && pass "budget: a setting that is not a number is named in a warning" || fail "budget: no warning for a setting that is not a number"
 
 # The stub from section 2 answers at once; a scaled budget is logged once.
 (
@@ -198,6 +216,9 @@ expect_window 25 "a 100s budget gets a quarter of it" 100
 expect_window 1 "a 2s budget gets the 1s minimum" 2
 expect_window 60 "a configured 60s window under a 900s budget" 900 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=60
 expect_window 225 "a configured 500s window is still capped at a quarter of 900s" 900 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=500
+expect_window 8 "a configured 08 is 8" 900 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=08
+expect_window 9 "a configured 009 is 9" 900 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=009
+expect_window 120 "a window that is not a number falls back to the default" 900 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=2m
 
 # --- 6. One deadline for the whole review run (issue #104) ---
 # Every provider call of a run shares MRA_REVIEW_RUN_DEADLINE (epoch seconds):
@@ -271,6 +292,18 @@ chmod +x "$BIN/codex"
 run_until 0 0 ""
 [[ "$(attempts)" == 1 && "$rc" -eq 0 ]] && pass "deadline: MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0 disables it too" \
   || fail "deadline: disabled watchdog: $(attempts) attempts, rc=$rc"
+
+# The floor and a retry's wait are decimal too: 08 and 009 are 8 and 9.
+floor_for() { ( MRA_REVIEW_RUN_MIN_CALL_SECONDS="$1" _review_run_min_call_secs 2>/dev/null ); }
+[[ "$(floor_for 08)" == 8 && "$(floor_for 009)" == 9 && "$(floor_for 0)" == 30 && "$(floor_for soon)" == 30 ]] \
+  && pass "deadline: a floor of 08 or 009 is 8 or 9, and 0 or a non-number is the default" \
+  || fail "deadline: floor for 08/009/0/soon: '$(floor_for 08)' '$(floor_for 009)' '$(floor_for 0)' '$(floor_for soon)'"
+# 20 s left and a 15 s floor: an 8 s or 9 s wait leaves too little, a 2 s wait does not.
+out_of_time_after() { ( MRA_REVIEW_RUN_DEADLINE=$(( $(date +%s) + 20 )) MRA_REVIEW_RUN_MIN_CALL_SECONDS=15
+  _review_run_out_of_time "$1" 2>/dev/null ); }
+out_of_time_after 08 && out_of_time_after 009 && ! out_of_time_after 02 \
+  && pass "deadline: a retry wait of 08 or 009 is counted as 8 or 9 seconds" \
+  || fail "deadline: a retry wait with leading zeros is not counted in decimal"
 
 # Where a run's deadline comes from: now + this review's budget for each of the
 # two model calls a standard review makes (three with exec-verify) + 300 s.
