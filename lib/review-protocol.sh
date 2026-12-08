@@ -36,9 +36,11 @@ _review_protocol_write_atomic() {
 }
 
 review_protocol_describe() {
-  local build
+  local build max_run
   build=$(git -C "$MRA_DIR" rev-parse --short=12 HEAD 2>/dev/null || printf unknown)
-  jq -cn --arg build "$build" '{
+  # Read when asked: the limit follows the environment this mra runs reviews in.
+  max_run=$(_review_max_run_seconds)
+  jq -cn --arg build "$build" --arg maxRun "$max_run" '{
     schema:"io.mra.integration.capabilities/v1",
     protocolVersion:"1.0",
     product:"multi-repo-agent",
@@ -52,7 +54,8 @@ review_protocol_describe() {
       eventsJsonl:true
     },
     providers:["codex"],
-    strategies:["standard"]
+    strategies:["standard"],
+    limits:{reviewMaxRunSeconds:(if $maxRun == "" then null else ($maxRun | tonumber) end)}
   }'
 }
 
@@ -104,10 +107,20 @@ _review_protocol_event() {
 # asked: every failure used to arrive as "analysis_incomplete, retryable", so an
 # exhausted account balance was retried and reported like a transient hiccup.
 #
-# The order matters: a size or account error can mention a 4xx/5xx status that
-# the transient matcher would otherwise claim.
+# Out of time is decided first, and only from the run's record
+# (_review_run_record): mra's own verdict on its own watchdog, worded from its
+# own numbers. stderr is never asked, because it carries the diff and every
+# tool's output, and a pull request can write any sentence into either.
+#
+# The matchers below do read stderr, since the provider reports those failures
+# nowhere else. Their order matters: a size or account error can mention a
+# 4xx/5xx status that the transient matcher would otherwise claim.
 _review_protocol_failure() {
-  local err_file="$1" provider_output_valid="$2" analysis_rc="${3:-0}" line
+  local err_file="$1" provider_output_valid="$2" analysis_rc="${3:-0}" records="${4:-}" line
+  line=$(_review_protocol_out_of_time_message "$records")
+  if [[ -n "$line" ]]; then
+    jq -cn --arg m "$line" '{code:"out_of_time",retryable:false,message:$m}'; return
+  fi
   line=$(grep -aiE 'input exceeds the maximum length|context.?length.?exceeded|maximum context length|prompt is too long' "$err_file" 2>/dev/null | tail -1)
   if [[ -n "$line" ]]; then
     jq -cn --arg m "$line" '{code:"input_too_large",retryable:false,message:$m}'; return
@@ -127,6 +140,28 @@ _review_protocol_failure() {
     jq -cn '{code:"invalid_output",retryable:true,message:"provider output was not a valid structured review"}'; return
   fi
   jq -cn '{code:"analysis_incomplete",retryable:true,message:"provider did not produce a complete review"}'
+}
+
+# The message for a main review pass that ran out of time, from the run's
+# record; nothing when it did not. The same limit would end the same way, so
+# the caller is told not to retry. Every field is checked against what the
+# provider layer writes before it reaches the template.
+_review_protocol_out_of_time_message() {
+  local records="$1" fields
+  fields=$(jq -r '
+    select(type == "object" and .kind == "provider" and .call == "review" and .outcome == "out_of_time")
+    | select((.reason == "budget" or .reason == "stopped" or .reason == "not-started")
+        and (.basis == "explicit" or .basis == "base" or .basis == "scaled" or .basis == "capped")
+        and ([.watchdogSeconds, .budgetSeconds, .budgetCapSeconds] | all(type == "string" and test("^[0-9]+$")))
+        and ([.changedLines, .runLimitSeconds] | all(type == "string" and test("^[0-9]*$"))))
+    | [.reason, .call, .watchdogSeconds, .budgetSeconds, .basis,
+       (if .changedLines == "" then "-" else .changedLines end),
+       (if .runLimitSeconds == "" then "-" else .runLimitSeconds end), .budgetCapSeconds]
+    | join(" ")' <<<"$records" 2>/dev/null | tail -1) || fields=""
+  [[ -n "$fields" ]] || return 0
+  local reason call watchdog budget basis lines limit cap
+  read -r reason call watchdog budget basis lines limit cap <<<"$fields"
+  _review_out_of_time_message "$reason" "$call" "$watchdog" "$budget" "$basis" "${lines#-}" "${limit#-}" "$cap"
 }
 
 # Why mra itself refuses this request before any model runs, as a failure
@@ -221,16 +256,22 @@ review_protocol_review() {
   # can be named instead of reported as a generic incomplete analysis.
   # A failed review_project must reach the artifact below: as a plain pipeline
   # under bin/mra.sh's `set -e` it ended this command with no result file.
-  local err_file analysis_rc=0
+  local err_file analysis_rc=0 records=""
   err_file=$(mktemp "${TMPDIR:-/tmp}/mra-review-stderr.XXXXXX") || { rm -f "$raw_file"; return 1; }
+  _review_run_records_open || { rm -f "$raw_file" "$err_file"; return 1; }
   # MRA_WHY_OFFLINE: with MRA_REVIEW_WHY=1 the history section reads only
   # evidence captured earlier; gh's own login would otherwise still answer.
+  # MRA_REVIEW_RUN_BOUNDED: this is the one path whose caller is told a time
+  # limit (describe), so the one path held to a run deadline.
   MRA_WHY_OFFLINE=1 MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
       MRA_REVIEW_POST_MODE=none MRA_REVIEW_RESULT_FILE="$raw_file" \
+      MRA_REVIEW_RUN_BOUNDED=1 MRA_REVIEW_RUN_RECORDS=1 \
       MRA_REVIEW_SUPPLIED_CONTEXT="$supplied_context" \
       MRA_REVIEW_SUPPLIED_DISCUSSION="$supplied_discussion" \
       review_project "$workspace" "$project" --provider "$provider" --strategy standard --range "$base...$head" \
       2>&1 >/dev/null | tee "$err_file" >&2 || analysis_rc=${PIPESTATUS[0]}
+  records=$(_review_run_records_read) || records=""
+  _review_run_records_close
   if [[ "$analysis_rc" -ne 0 ]]; then
     review_incomplete_json provider_failed "analysis command failed (exit $analysis_rc)" > "$raw_file"
   fi
@@ -254,7 +295,7 @@ review_protocol_review() {
       || raw='{"status":"COMMENT","summary":"provider output failed strict validation","comments":[],"outcome":"incomplete","incompleteReason":"invalid_output"}'
   fi
   local failure='null'
-  [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid" "$analysis_rc")
+  [[ "$analysis_status" == "complete" ]] || failure=$(_review_protocol_failure "$err_file" "$provider_output_valid" "$analysis_rc" "$records")
   rm -f "$err_file" "$raw_file"
   _review_protocol_emit "$request_file" "$result_file" "$events_file" "$request_id" "$head" "$base" "$provider" \
     "$analysis_status" "$verdict" "$raw" "$failure"

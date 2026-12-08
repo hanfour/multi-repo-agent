@@ -7,6 +7,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **A review's time budget scales with its diff, and a review out of time
+  says so and is not retried (#104).** A 29-file review of about 2000 changed
+  lines hit the fixed 900-second watchdog on each of three attempts, about 45
+  minutes for `REVIEW_INCOMPLETE`, while Codex was reading code the whole
+  time; with a longer limit the same review finished in 860 and 1116 seconds.
+  With `MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS` unset, each Codex attempt now
+  gets 900 seconds plus 0.6 seconds for each changed line (added plus
+  deleted, generated files that are only summarised excluded) beyond 500, up
+  to `MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS` (2700). The count is taken
+  once per review and a scaled budget is logged. Set, the variable is a fixed
+  budget as before and `0` still disables the watchdog. The numbers are
+  provisional: one calibration review and the durations of 509 recorded
+  reviews. An attempt killed at its bound that wrote output in the last
+  `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS` (120, and never more than a
+  quarter of the attempt's budget) is out of time: it is not retried and the
+  error names the budget, the changed-line count and the two settings. An
+  attempt that had gone silent is a hang and is retried once, where it used
+  to be retried up to `MRA_CODEX_MAX_RETRIES` times. Recent output is a
+  heuristic: a provider that prints and then hangs inside the window is read
+  as out of time, and one that works silently for longer than the window is
+  read as hung.
+  Through `mra integration review` an out-of-time review reports
+  `errors[0]` as `code: "out_of_time"`, `retryable: false`, and
+  `mra integration describe --json` adds
+  `limits.reviewMaxRunSeconds` (5700 with the defaults, `null` with the
+  watchdog disabled). Schema and `protocolVersion` are unchanged. The Claude
+  path keeps its own bound, `MRA_CLAUDE_TIMEOUT_SECONDS`.
+- **One deadline for all the Codex calls of an `mra integration review`
+  (#104).** Each call of a review (the review pass, the adversarial pass over
+  its findings, exec-verify) gets a budget and retry loop of its own, so a
+  run could take the sum of them, past the limit `describe` stated. An
+  integration review now sets one deadline once its diff is sized: its
+  attempt budget for each of its model calls (two, or three with
+  `MRA_REVIEW_EXEC_VERIFY=1`) plus 300 seconds for preparation (2100 for a
+  small review, 5700 at the default cap), so a review whose calls each fit
+  their budget is never cut short. A call gets its budget or what is left of
+  the run, whichever is less, and so does a retry after a hang; a call is not
+  started with less than `MRA_REVIEW_RUN_MIN_CALL_SECONDS` (30) left, and a
+  retry whose wait would leave less than that is not waited for. A review
+  pass stopped or not started for that reason is `out_of_time`, and the
+  message names the run's limit, the changed-line count and the settings.
+  `out_of_time` and its message come from mra's own record of the run, not
+  from the provider's output, which carries the diff. An adversarial pass
+  stopped by the deadline leaves the verdict and every finding in place,
+  unrefuted, as a failed adversarial pass always has, and the log says so.
+  The result artifact has no new field: it validates against the v1 result
+  schema as published. The time settings are read as decimal seconds, so a
+  value with leading zeros (`08`) is 8, and one that is not a whole number
+  falls back to its default with a warning.
+  `limits.reviewMaxRunSeconds` is this deadline at the largest budget, a
+  bound mra enforces for the model calls; local work before the diff is sized
+  and after the last call is outside it. No deadline with the watchdog
+  disabled. `mra review`, `mra dev` and `mra sync` have no run deadline in
+  any strategy: their calls each keep their own budget.
 - **`MRA_REVIEW_WHY=1`: a review reads why the lines it changes are the way
   they are.** For each hunk's lines the diff modifies or deletes, `mra why`
   runs at the commit the diff starts from (the merge base for `base...head`,

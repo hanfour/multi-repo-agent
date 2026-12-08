@@ -12,6 +12,17 @@
       "required": ["analysisOnly", "shaBinding", "sanitizedContext", "blockerUnion", "resultArtifact"]
     },
     "providers": { "type": "array", "items": { "const": "codex" }, "minItems": 1, "maxItems": 1 },
-    "strategies": { "type": "array", "items": { "const": "standard" } }
+    "strategies": { "type": "array", "items": { "const": "standard" } },
+    "limits": {
+      "type": "object",
+      "description": "Optional. Bounds a caller should allow for.",
+      "properties": {
+        "reviewMaxRunSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Time one `integration review` run has for all of its model calls, in seconds, counted from when the diff has been sized. mra starts no model call past it, stops one that reaches it, and does not wait for a retry that would pass it. It is the largest per-attempt budget for each model call of a review (two, or three where this mra has exec-verify enabled) plus a 300 s allowance for local preparation, which is not enforced separately; local work before the diff is sized and after the last model call is outside it. Only `integration review` is held to it. null when the provider watchdog is disabled and there is no bound."
+        }
+      }
+    }
   }
 }

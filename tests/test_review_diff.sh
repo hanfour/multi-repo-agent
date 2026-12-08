@@ -141,6 +141,30 @@ range|no-such-ref..$H1|unplaced:
 range|$H0..$H1..$MERGE|unplaced:
 CASES
 
+# --- changed lines: what the review's time budget is sized from ---------------
+# Added plus deleted lines of the quoted diff. A generated file's content is not
+# quoted, so its lines do not count; a binary file has no lines to count.
+git -C "$TEST_DIR" init -b main sized &>/dev/null
+S="$TEST_DIR/sized"
+git -C "$S" config user.email t@t.t; git -C "$S" config user.name t
+printf 'one\ntwo\nthree\n' > "$S/src.txt"; printf 'lock-1\n' > "$S/package-lock.json"
+git -C "$S" add .; git -C "$S" commit -m base &>/dev/null
+S0=$(git -C "$S" rev-parse HEAD)
+printf 'one\nTWO\nthree\nfour\n' > "$S/src.txt"
+seq 1 400 > "$S/package-lock.json"
+printf '\000\001\002' > "$S/blob.bin"
+git -C "$S" add .; git -C "$S" commit -m head &>/dev/null
+got=$(review_diff_changed_lines "$S" range "$S0..HEAD")
+[[ "$got" == 3 ]] || { echo "FAIL: changed lines should be 3 (2 added + 1 deleted): [$got]"; errors=$((errors+1)); }
+got=$(MRA_REVIEW_QUOTE_GENERATED=1 review_diff_changed_lines "$S" range "$S0..HEAD")
+[[ "$got" == 404 ]] || { echo "FAIL: a quoted generated file's lines count: [$got]"; errors=$((errors+1)); }
+printf 'five\n' >> "$S/src.txt"
+got=$(review_diff_changed_lines "$S" working "")
+[[ "$got" == 1 ]] || { echo "FAIL: working-tree changed lines should be 1: [$got]"; errors=$((errors+1)); }
+if review_diff_changed_lines "$S" range "no-such-ref..HEAD" >/dev/null 2>&1; then
+  echo "FAIL: a range git cannot diff must fail, not count 0"; errors=$((errors+1))
+fi
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: review-diff range/working tests passed"
 else

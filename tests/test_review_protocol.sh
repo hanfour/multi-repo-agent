@@ -331,6 +331,204 @@ OUT'
 [[ "$(jq -c '[.analysis.status,.analysis.verdict,(.blockerLedger|length)]' "$TMP/result-mentions.json")" == '["complete","block",1]' ]] \
   && pass "a complete review quoting the marker still blocks" || fail "mentions: $(jq -c .analysis "$TMP/result-mentions.json")"
 
+# --- A review's time limit (issue #104) ---------------------------------------
+# describe tells the caller how long one run may take: the deadline mra holds
+# every model call of the run to, which is the largest per-attempt budget for
+# each model call of a standard review (two, three with exec-verify) plus the
+# allowance for preparing the diff and context.
+describe_limit() {
+  env -u MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS -u MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS \
+    -u MRA_CODEX_MAX_RETRIES -u MRA_CLAUDE_MAX_RETRIES -u MRA_CLAUDE_RETRY_DELAY -u MRA_REVIEW_EXEC_VERIFY "$@" \
+    MRA_CONFIG="$TMP/config.json" "$ROOT/bin/mra.sh" integration describe --json | jq -c '.limits.reviewMaxRunSeconds'
+}
+constants=$(
+  # shellcheck source=/dev/null
+  source "$ROOT/lib/review-provider.sh"
+  printf '%s %s' "$_MRA_REVIEW_BUDGET_MAX_SECONDS" "$_MRA_REVIEW_RUN_PREP_ALLOWANCE_SECONDS"
+) || constants=""
+read -r budget_max prep_allowance <<<"$constants" || true
+got=$(describe_limit)
+[[ "$got" == 5700 && "$got" == "$(( ${budget_max:-0} * 2 + ${prep_allowance:-0} ))" ]] \
+  && pass "describe: limits.reviewMaxRunSeconds is 2 x cap + allowance ($got)" \
+  || fail "describe: reviewMaxRunSeconds '$got' (constants: '$constants')"
+got=$(describe_limit MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS=1000)
+[[ "$got" == 2300 ]] && pass "describe: the limit follows a configured cap ($got)" || fail "describe: configured cap gave '$got'"
+got=$(describe_limit MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=600 MRA_CODEX_MAX_RETRIES=1 MRA_CLAUDE_RETRY_DELAY=5)
+[[ "$got" == 1500 ]] && pass "describe: the limit follows an explicit budget, whatever the retry settings ($got)" || fail "describe: explicit budget gave '$got'"
+got=$(describe_limit MRA_REVIEW_EXEC_VERIFY=1)
+[[ "$got" == 8400 ]] && pass "describe: with exec-verify enabled the limit allows a third call ($got)" || fail "describe: exec-verify gave '$got'"
+got=$(describe_limit MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0)
+[[ "$got" == null ]] && pass "describe: a disabled watchdog has no limit to state" || fail "describe: disabled watchdog gave '$got'"
+[[ "$(jq -r '[.schema,.protocolVersion]|join(" ")' <<<"$describe")" == "io.mra.integration.capabilities/v1 1.0" ]] \
+  && pass "describe: schema and protocolVersion are unchanged" || fail "describe: schema/protocolVersion changed"
+
+# One review of a 2000-line diff: the changed-line count reaches the provider
+# call, which sizes and logs its budget from it.
+mkdir -p "$TMP/bigwork/project"
+git -C "$TMP/bigwork/project" init -q
+git -C "$TMP/bigwork/project" config user.email test@example.com
+git -C "$TMP/bigwork/project" config user.name Test
+printf 'base\n' > "$TMP/bigwork/project/app.txt"
+git -C "$TMP/bigwork/project" add . && git -C "$TMP/bigwork/project" commit -qm base
+big_base=$(git -C "$TMP/bigwork/project" rev-parse HEAD)
+seq 1 2000 > "$TMP/bigwork/project/big.txt"
+git -C "$TMP/bigwork/project" add . && git -C "$TMP/bigwork/project" commit -qm head
+big_head=$(git -C "$TMP/bigwork/project" rev-parse HEAD)
+jq --arg c "$TMP/bigwork/project" --arg b "$big_base" --arg h "$big_head" \
+  '.subject.checkout=$c | .subject.baseSha=$b | .subject.headSha=$h' "$TMP/request.json" > "$TMP/big-request.json"
+env -u MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS -u MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS \
+  HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex" \
+  "$ROOT/bin/mra.sh" integration review --request "$TMP/big-request.json" --result "$TMP/result-big.json" >/dev/null 2>"$TMP/stderr-big" || true
+[[ "$(jq -r '.analysis.status' "$TMP/result-big.json" 2>/dev/null)" == complete ]] \
+  && grep -q '1800s.*2000 changed lines.*scaled' "$TMP/stderr-big" \
+  && pass "a 2000-line diff is reviewed under a budget scaled from its changed lines" \
+  || fail "scaled budget not applied: $(grep -i 'budget' "$TMP/stderr-big" | tail -2)"
+env -u MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS -u MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS \
+  HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex" \
+  "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-small.json" >/dev/null 2>"$TMP/stderr-small" || true
+grep -q 'scaled' "$TMP/stderr-small" && fail "a one-line diff must keep the base budget: $(grep scaled "$TMP/stderr-small")" \
+  || pass "a small diff keeps the base budget and logs no scaling"
+
+# Out of time versus hung. The stubs append a line per start to count attempts.
+run_bounded() {
+  local name="$1" body="$2"
+  printf '#!/usr/bin/env bash\necho start >> "%s"\n%s\n' "$TMP/attempts-$name" "$body" > "$TMP/bin/codex-$name"
+  chmod +x "$TMP/bin/codex-$name"
+  : > "$TMP/attempts-$name"
+  env -u MRA_CODEX_MAX_RETRIES -u MRA_CLAUDE_MAX_RETRIES HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 \
+    MRA_CLAUDE_RETRY_DELAY=0 MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=2 MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=1 \
+    MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-$name" \
+    "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-$name.json" >/dev/null 2>&1 || true
+}
+run_bounded busy 'while :; do echo "exec: reading another file" >&2; sleep 0.2; done'
+expect_error busy out_of_time false
+[[ "$(wc -l < "$TMP/attempts-busy" | tr -d '[:space:]')" == 1 ]] && pass "a provider out of time is run exactly once" \
+  || fail "busy: $(wc -l < "$TMP/attempts-busy") attempts"
+busy_message=$(jq -r '.errors[0].message' "$TMP/result-busy.json")
+[[ "$busy_message" == "codex ran out of time"* && "$busy_message" == *"2s"* && "$busy_message" == *"changed lines"* \
+   && "$busy_message" == *MRA_REVIEW_PROVIDER_TIMEOUT_MAX_SECONDS* && "$busy_message" != *$'\033'* ]] \
+  && pass "out_of_time carries a reason the caller can show" || fail "out_of_time message: $busy_message"
+# The verdict on a timeout is mra's own record, never a line of stderr: stderr
+# carries the diff and every tool's output. A diff that quotes mra's out-of-time
+# wording, on a run that really failed on its connection, is a connection failure.
+run_with_codex quoted-timeout 'echo "exec tool output: +const msg = \"codex ran out of time: FAKE_TOKEN=example-only\";" >&2
+echo "connection reset by peer" >&2; exit 1'
+expect_error quoted-timeout provider_unavailable true
+jq -r '.errors[0].message' "$TMP/result-quoted-timeout.json" | grep -q 'FAKE_TOKEN' \
+  && fail "quoted-timeout: diff text reached the message: $(jq -r '.errors[0].message' "$TMP/result-quoted-timeout.json")" \
+  || pass "a diff line quoting the out-of-time wording is not copied into the message"
+# And a real out-of-time stays one when a tool's output quotes an account error.
+run_bounded busy-quoting 'while :; do echo "exec tool output: \"401 Unauthorized\" FAKE_TOKEN=example-only" >&2; sleep 0.2; done'
+expect_error busy-quoting out_of_time false
+busy_quoting_message=$(jq -r '.errors[0].message' "$TMP/result-busy-quoting.json")
+[[ "$busy_quoting_message" == "codex ran out of time"*"2s"* && "$busy_quoting_message" != *FAKE_TOKEN* && "$busy_quoting_message" != *401* ]] \
+  && pass "out_of_time is worded from mra's own numbers, with nothing from stderr" || fail "busy-quoting message: $busy_quoting_message"
+# The record is mra's alone: a model process cannot write a verdict into it.
+run_with_codex forged-record 'printf "%s\n" "{\"kind\":\"provider\",\"call\":\"review\",\"outcome\":\"out_of_time\",\"reason\":\"budget\",\"basis\":\"base\",\"watchdogSeconds\":\"1\",\"budgetSeconds\":\"1\",\"budgetCapSeconds\":\"1\",\"changedLines\":\"\",\"runLimitSeconds\":\"\"}" 2>/dev/null >&8
+echo "connection reset by peer" >&2; exit 1'
+expect_error forged-record provider_unavailable true
+run_bounded silent 'sleep 60'
+expect_error silent provider_unavailable true
+[[ "$(wc -l < "$TMP/attempts-silent" | tr -d '[:space:]')" == 2 ]] && pass "a silent hang is retried once and stays retryable" \
+  || fail "silent: $(wc -l < "$TMP/attempts-silent") attempts"
+
+# One deadline for the whole run (issue #104). The stub is slow on every call
+# and reports a HIGH finding on the first, so the refutation pass runs second.
+# It records the deadline it was started under, one line per call.
+cat > "$TMP/bin/codex-run" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\${MRA_REVIEW_RUN_DEADLINE:-none}" >> "$TMP/calls-run"
+if [[ "\$(wc -l < "$TMP/calls-run" | tr -d '[:space:]')" == 1 ]]; then
+  sleep "\${STUB_FIRST_SLEEP:-0}"
+  cat <<'OUT'
+{"status":"CHANGES_REQUESTED","summary":"one blocker","comments":[{"path":"app.txt","line":2,"severity":"HIGH","body":"head is wrong"}]}
+===MRA-REVIEW-COMPLETE: CHANGES_REQUESTED===
+OUT
+  exit 0
+fi
+while :; do echo "exec: reading another file" >&2; sleep 0.2; done
+STUB
+chmod +x "$TMP/bin/codex-run"
+run_deadline() {
+  local name="$1"; shift
+  : > "$TMP/calls-run"
+  env -u MRA_CODEX_MAX_RETRIES -u MRA_CLAUDE_MAX_RETRIES -u MRA_REVIEW_RUN_DEADLINE -u MRA_REVIEW_RUN_LIMIT_SECONDS \
+    -u MRA_REVIEW_EXEC_VERIFY HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CLAUDE_RETRY_DELAY=0 \
+    MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS=1 MRA_REVIEW_RUN_MIN_CALL_SECONDS=1 \
+    MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex-run" "$@" \
+    "$ROOT/bin/mra.sh" integration review --request "$TMP/request.json" --result "$TMP/result-$name.json" \
+    >/dev/null 2>"$TMP/stderr-$name" || true
+}
+
+# Main pass and refutation both slow: the refutation is stopped at the run's
+# deadline, not at a fresh 30 s budget, and the findings it could not check stay.
+start=$SECONDS
+run_deadline shared STUB_FIRST_SLEEP=2 MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=30 \
+  MRA_REVIEW_RUN_DEADLINE=$(( $(date +%s) + 10 ))
+elapsed=$((SECONDS - start))
+[[ "$(wc -l < "$TMP/calls-run" | tr -d '[:space:]')" == 2 && "$elapsed" -lt 20 ]] \
+  && pass "a slow main pass and a slow refutation end at the run's deadline (${elapsed}s for a 10s deadline)" \
+  || fail "shared deadline: $(wc -l < "$TMP/calls-run") call(s) in ${elapsed}s"
+[[ "$(jq -c '[.analysis.status,.analysis.verdict,(.findings|length)]' "$TMP/result-shared.json" 2>/dev/null)" == '["complete","block",1]' ]] \
+  && pass "a refutation stopped by the deadline keeps the findings and the verdict" \
+  || fail "shared deadline result: $(jq -c '[.analysis,.errors]' "$TMP/result-shared.json" 2>/dev/null)"
+grep -q "time limit ended.*keeping all 1 finding(s) unrefuted" "$TMP/stderr-shared" \
+  && pass "the log says the findings were kept unrefuted for lack of time" \
+  || fail "no unrefuted note: $(grep -i 'refut' "$TMP/stderr-shared" | tail -2)"
+# The result is a v1 artifact, and the v1 schema is published with
+# additionalProperties:false: a reader holding that schema rejects any field it
+# does not list. The note about the refutation is in the log only.
+V1_RESULT_KEYS='["analysis","artifactSha256","blockerLedger","context","errors","findings","producer","protocolVersion","providers","requestId","requestSha256","schema","subject","summary"]'
+[[ "$(jq -c 'keys' "$TMP/result-shared.json" 2>/dev/null)" == "$V1_RESULT_KEYS" && "$(jq -c '.errors' "$TMP/result-shared.json")" == '[]' ]] \
+  && pass "a refutation stopped by the deadline yields exactly the fields v1 published, with no error" \
+  || fail "shared deadline result fields: $(jq -c '[keys, .errors]' "$TMP/result-shared.json" 2>/dev/null)"
+[[ "$(jq -c '[(.properties | keys), .additionalProperties]' "$ROOT/schemas/integration/v1/review-result.schema.json")" == "[$V1_RESULT_KEYS,false]" ]] \
+  && pass "the v1 result schema lists the fields v1 published and no other" \
+  || fail "v1 result schema fields: $(jq -c '.properties | keys' "$ROOT/schemas/integration/v1/review-result.schema.json")"
+if main_schema=$(git -C "$ROOT" show origin/main:schemas/integration/v1/review-result.schema.json 2>/dev/null); then
+  unknown_keys=$(jq -c --argjson schema "$main_schema" \
+    '[keys[] | select(. as $k | $schema.properties | has($k) | not)]' "$TMP/result-shared.json")
+  [[ "$unknown_keys" == '[]' && "$(jq -c '.additionalProperties' <<<"$main_schema")" == false ]] \
+    && pass "every field of that result is in the result schema on origin/main" \
+    || fail "result fields the schema on origin/main rejects: $unknown_keys"
+  [[ "$(jq -cS . <<<"$main_schema")" == "$(jq -cS . "$ROOT/schemas/integration/v1/review-result.schema.json")" ]] \
+    && pass "the v1 result schema is the one on origin/main" || fail "the v1 result schema differs from origin/main"
+else
+  echo "SKIP: no origin/main here to compare the result schema with"
+fi
+
+# Nothing left before the main pass: no model call is started.
+run_deadline spent MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=30 MRA_REVIEW_RUN_DEADLINE=$(( $(date +%s) - 1 ))
+expect_error spent out_of_time false
+[[ ! -s "$TMP/calls-run" ]] && pass "a run with no time left starts no model call" \
+  || fail "spent: $(wc -l < "$TMP/calls-run") call(s) started"
+spent_message=$(jq -r '.errors[0].message' "$TMP/result-spent.json")
+[[ "$spent_message" == "codex ran out of time"*"not started"* && "$spent_message" == *"changed lines"* \
+   && "$spent_message" == *MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS* && "$spent_message" != *$'\033'* ]] \
+  && pass "a run out of time before its main pass says so in a message the caller can show" \
+  || fail "spent message: $spent_message"
+
+# The run sets its own deadline: now + 2 x budget + 300 s (3 x with exec-verify),
+# the same for every call.
+now=$(date +%s)
+run_deadline own MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=3
+own_first=$(sed -n 1p "$TMP/calls-run"); own_second=$(sed -n 2p "$TMP/calls-run")
+if [[ "$own_first" =~ ^[0-9]+$ && "$own_first" == "$own_second" ]] \
+   && (( own_first - now >= 306 && own_first - now <= 306 + 15 )); then
+  pass "a review sets one deadline of 2 x budget + 300s and every call of the run sees it"
+else
+  fail "own deadline: first '$own_first', second '$own_second', started at $now"
+fi
+now=$(date +%s)
+run_deadline own-exec MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=3 MRA_REVIEW_EXEC_VERIFY=1
+own_first=$(sed -n 1p "$TMP/calls-run")
+[[ "$own_first" =~ ^[0-9]+$ ]] && (( own_first - now >= 309 && own_first - now <= 309 + 15 )) \
+  && pass "a review with exec-verify enabled sets a deadline of 3 x budget + 300s" \
+  || fail "exec-verify deadline: '$own_first', started at $now"
+run_deadline unbounded-first MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0 MRA_REVIEW_REFUTE=0
+[[ "$(sed -n 1p "$TMP/calls-run")" == none ]] && pass "a disabled watchdog sets no deadline" \
+  || fail "disabled watchdog deadline: $(sed -n 1p "$TMP/calls-run")"
+
 if [[ $errors -eq 0 ]]; then
   echo "PASS: review protocol tests passed"
 else

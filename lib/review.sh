@@ -279,6 +279,22 @@ review_project() {
     return 0
   fi
 
+  # The size every provider call of this review is given its time from
+  # (_review_time_budget), counted once here. Unknown leaves the base budget.
+  # Scoped to this call: whatever the process does next (another review, a plan)
+  # must not be timed by this diff.
+  local -x MRA_REVIEW_CHANGED_LINES=""
+  MRA_REVIEW_CHANGED_LINES=$(review_diff_changed_lines "$project_dir" "$mode" "$range_expr") || MRA_REVIEW_CHANGED_LINES=""
+  # One deadline for every provider call, for `mra integration review` only
+  # (_review_run_deadline_begin). Any other review has none, whatever the
+  # environment says.
+  local run_deadline="" run_limit=""
+  if [[ "${MRA_REVIEW_RUN_BOUNDED:-}" == "1" ]]; then
+    run_deadline="${MRA_REVIEW_RUN_DEADLINE:-}" run_limit="${MRA_REVIEW_RUN_LIMIT_SECONDS:-}"
+  fi
+  local -x MRA_REVIEW_RUN_DEADLINE="$run_deadline" MRA_REVIEW_RUN_LIMIT_SECONDS="$run_limit"
+  [[ "${MRA_REVIEW_RUN_BOUNDED:-}" != "1" ]] || _review_run_deadline_begin
+
   local strategy=""
   if [[ -n "$force_strategy" ]]; then
     strategy="$force_strategy"
