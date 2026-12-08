@@ -26,7 +26,9 @@ _MRA_CODEX_TRANSCRIPT_OUTPUT_LINES=20
 # reading codex's stderr, which carries tool output too, and says so once.
 # The question runs codex outside the review's isolation, so it gets no
 # environment, an empty home, and not the run record's descriptors 7 and 8
-# (_review_run_records_open): printing help needs none of them.
+# (_review_run_records_open): printing help needs none of them. Its 5 s bound
+# comes from perl (_mra_bounded_runner); without perl it is unbounded, as every
+# other bounded call is, and _codex_events_active needs perl as well.
 _codex_json_supported() {
   local bin="${MRA_CODEX_BIN:-codex}" help="" empty_home
   if [[ "${_MRA_CODEX_JSON_BIN:-}" != "$bin" ]]; then
@@ -52,7 +54,7 @@ _codex_json_supported() {
 _CODEX_REASON_JQ='
 def codex_reason:
   if test("^Reconnecting\\.\\.\\. waiting for network") then "network"
-  else ((capture("^Reconnecting\\.\\.\\. [^(]*\\((?<r>.*)\\)$") | .r) // .)
+  else ((capture("^Reconnecting\\.\\.\\. [^(]*\\((?<r>.*)\\)$"; "p") | .r) // .)
     | if test("^Codex ran out of room in the model.s context window|input exceeds the maximum length|context_length_exceeded"; "i") then "context_window"
       elif test("^Quota exceeded\\.|insufficient_quota|INSUFFICIENT_BALANCE") then "quota"
       elif test("^unexpected status (401|403) |GROUP_NOT_ALLOWED|API_KEY_REQUIRED|INVALID_API_KEY") then "account"
@@ -138,20 +140,34 @@ _codex_reason_retried() {
 # was still working. Its last event must be work (a turn or an item, other than
 # an error item) written within <window> seconds. A provider that is only
 # reconnecting writes top-level `error` events, and that is waiting, not work:
-# it is a hang, and a hang is retried once. A last line that is not complete
-# JSON was still being written, which is work.
+# it is a hang, and a hang is retried once. A last line without its newline
+# was still being written, which is work. The last complete line is read whole,
+# however long: a fixed tail window would cut a long event and misread it.
 _codex_events_active() {
   perl -MJSON::PP -e '
     my ($window, $file) = @ARGV;
     my @st = stat($file) or exit 1;
-    exit 1 unless $st[7] > 0 && time - $st[9] <= $window;
+    my $size = $st[7];
+    exit 1 unless $size > 0 && time - $st[9] <= $window;
     open(my $fh, "<", $file) or exit 1;
-    seek($fh, $st[7] > 65536 ? $st[7] - 65536 : 0, 0);
-    my $tail = do { local $/; <$fh> };
-    my @lines = grep { /\S/ } split /\n/, $tail;
-    exit 1 unless @lines;
-    my $ev = eval { JSON::PP::decode_json($lines[-1]) };
-    exit 0 unless ref $ev eq "HASH";
+    binmode $fh;
+    my $end = $size;
+    seek($fh, $end - 1, 0); read($fh, my $c, 1);
+    exit 0 unless $c eq "\n";
+    # Skip trailing blank lines, then find where the last line starts.
+    while ($end > 0) { seek($fh, $end - 1, 0); read($fh, $c, 1); last unless $c =~ /\s/; $end--; }
+    exit 1 if $end == 0;
+    my ($start, $chunk) = ($end, 65536);
+    FIND: while ($start > 0) {
+      my $from = $start > $chunk ? $start - $chunk : 0;
+      seek($fh, $from, 0); read($fh, my $buf, $start - $from);
+      my $nl = rindex($buf, "\n");
+      if ($nl >= 0) { $start = $from + $nl + 1; last FIND; }
+      $start = $from;
+    }
+    seek($fh, $start, 0); read($fh, my $line, $end - $start);
+    my $ev = eval { JSON::PP::decode_json($line) };
+    exit 1 unless ref $ev eq "HASH";
     my $item = ref $ev->{item} eq "HASH" ? ($ev->{item}{type} // "") : "";
     exit 1 if $item eq "error";
     exit(($ev->{type} // "") =~ /^(turn\.started|turn\.completed|item\.(started|updated|completed))$/ ? 0 : 1);

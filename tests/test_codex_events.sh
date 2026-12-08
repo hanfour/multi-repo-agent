@@ -37,6 +37,9 @@ expect_class() {
   [[ "$got" == "$want" ]] && pass "classify $name -> $want" || fail "classify $name: expected '$want', got '$got'"
 }
 expect_class "401 from a relay" "$FIX/relay401.jsonl" 1 'account ["provider_account",false]'
+# A reconnect reason carries the provider's body, which can span lines.
+jq -cn --arg m $'Reconnecting... 2/5 (unexpected status 401 Unauthorized: {\n"error":"invalid_api_key"\n})' '{type:"error",message:$m}' > "$TMP/reconnect-multiline.jsonl"
+expect_class "a 401 inside a multi-line reconnect notice" "$TMP/reconnect-multiline.jsonl" 142 'account ["provider_account",false]'
 expect_class "401 invalid_api_key" "$FIX/s401.jsonl" 1 'account ["provider_account",false]'
 expect_class "429 insufficient_quota" "$FIX/quota429.jsonl" 1 'quota ["provider_account",false]'
 expect_class "quota in the stream" "$FIX/quotasse.jsonl" 1 'quota ["provider_account",false]'
@@ -108,6 +111,12 @@ printf '%s\n' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"
 [[ "$(active 5 "$TMP/warn.jsonl")" == idle ]] && pass "an error item is not work" || fail "error item counted as work"
 printf '%s\n%s' '{"type":"turn.started"}' '{"type":"item.completed","item":{"id":"x","type":"command_exec' > "$TMP/partial.jsonl"
 [[ "$(active 5 "$TMP/partial.jsonl")" == active ]] && pass "a line still being written is work" || fail "partial line not counted"
+# A complete event longer than any fixed tail window is still read whole.
+{ printf '%s\n' '{"type":"turn.started"}'
+  jq -cn --arg m "Reconnecting... 2/5 (unexpected status 503 $(head -c 70000 /dev/zero | tr '\0' x))" '{type:"error",message:$m}'; } > "$TMP/long-reconnect.jsonl"
+[[ "$(active 5 "$TMP/long-reconnect.jsonl")" == idle ]] && pass "a long complete reconnect event is not work" || fail "a long reconnect event counted as work"
+{ jq -cn --arg t "$(head -c 70000 /dev/zero | tr '\0' y)" '{type:"item.completed",item:{id:"a",type:"agent_message",text:$t}}'; } > "$TMP/long-work.jsonl"
+[[ "$(active 5 "$TMP/long-work.jsonl")" == active ]] && pass "a long complete work event is work" || fail "a long work event not counted"
 
 # --- End to end: `mra integration review` -----------------------------------
 mkdir -p "$TMP/work/project" "$TMP/bin" "$TMP/home/.codex"
