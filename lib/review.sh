@@ -311,6 +311,9 @@ review_project() {
   if [[ "$review_provider" == "codex" && "$review_personas_flag" != "true" && "$strategy" != "debate" ]]; then
     _review_snapshot_prefetch_start snapshot_job snapshot_holder "$project_dir"
   fi
+  # Asked here, before any provider call forks, so every codex call of this
+  # review shares one answer and a codex without --json is reported once.
+  [[ "$review_provider" == "claude" ]] || _codex_json_supported || true
 
   # --- Log context ---
   _review_maybe_stderr_log log_progress "reviewing $project (type: $project_type, base: $base_ref, strategy: $strategy, provider: $(review_provider_label "$review_provider" "$model"))" "review"

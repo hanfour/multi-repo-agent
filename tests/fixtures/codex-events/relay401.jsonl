@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"01a25402-8066-7820-ae5a-83dde59c5a0c"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5 (unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://relay.example.invalid/responses, request id: 7305f660-a4e9-41d6-b157-049a2ed166ad)"}
+{"type":"error","message":"Reconnecting... 2/5 (unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://relay.example.invalid/responses, request id: 149b04ba-d2d2-4a0f-8864-f37256cc20b7)"}
+{"type":"error","message":"Reconnecting... 3/5 (unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://relay.example.invalid/responses, request id: 852bf13f-5af6-4569-9b10-9320efb6a057)"}
+{"type":"error","message":"Reconnecting... 4/5 (unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://relay.example.invalid/responses, request id: 7db9bf7c-1dc6-45ab-8373-e79f2dbaa2d4)"}
+{"type":"error","message":"Reconnecting... 5/5 (unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://relay.example.invalid/responses, request id: 23255e97-2780-4a74-a0e2-4d6816cb25e4)"}
+{"type":"error","message":"unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://relay.example.invalid/responses, request id: faa8cc27-4f6d-4ca8-abf4-ee6c364e0ae2"}
+{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://relay.example.invalid/responses, request id: faa8cc27-4f6d-4ca8-abf4-ee6c364e0ae2"}}

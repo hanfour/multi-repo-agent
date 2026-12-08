@@ -71,6 +71,10 @@ What happens at the bound depends on whether the provider was still working:
   that raise it.
 - It wrote nothing in that window. The attempt **hung**. It is retried once.
 
+Output means work: Codex's events for the turn and for the commands and
+messages in it. A provider Codex cannot reach reports only `Reconnecting...`
+until the watchdog stops it, and that is a hang, not work.
+
 The window is `MRA_REVIEW_PROVIDER_ACTIVITY_WINDOW_SECONDS`, and never more
 than a quarter of the attempt's budget, so what a provider printed as it
 started does not count at the end of a short budget. Recent output is a
@@ -135,6 +139,24 @@ For a caller of `mra integration review`:
   record of the run and words the message from its own numbers, never from
   the provider's output, which contains the diff. A hang stays
   `"provider_unavailable"` with `retryable: true`.
+- Any other failure is the reason Codex reported in its own `--json` events
+  (`turn.failed`, or the last top-level `error` when the watchdog stopped it).
+  What the model said and what its tools printed is in other events and is
+  never read for this, so a diff that quotes an error cannot change the
+  code. Each code has a fixed `message`:
+
+  | Codex reported | `code` | `retryable` |
+  |---|---|---|
+  | its context window is full, or the input exceeds the maximum length | `input_too_large` | `false` |
+  | 401 or 403, `Quota exceeded.`, or a relay account code | `provider_account` | `false` |
+  | a 5xx status, high demand, a stream that disconnected, an exhausted 429 retry, or no network | `provider_unavailable` | `true` |
+  | nothing before it exited (it did not start), or it stopped making progress | `provider_unavailable` | `true` |
+  | anything else | `analysis_incomplete` | `true` |
+
+  mra retries a call itself only for the provider errors in the third row.
+  A Codex whose `exec --help` lists no `--json` runs as before and is
+  classified from its stderr, which carries tool output too; mra warns once
+  that the classification is degraded.
 - The result artifact is unchanged: it validates against the v1 result
   schema, which allows no other field. `limits` is the one addition to the
   `describe` output, whose v1 schema allows additional fields.

@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"01a253fd-6385-7571-a214-da42c9349a62"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5 (unexpected status 503 Service Unavailable: Service Unavailable, url: http://127.0.0.1:18765/s503/v1/responses)"}
+{"type":"error","message":"Reconnecting... 2/5 (unexpected status 503 Service Unavailable: Service Unavailable, url: http://127.0.0.1:18765/s503/v1/responses)"}
+{"type":"error","message":"Reconnecting... 3/5 (unexpected status 503 Service Unavailable: Service Unavailable, url: http://127.0.0.1:18765/s503/v1/responses)"}
+{"type":"error","message":"Reconnecting... 4/5 (unexpected status 503 Service Unavailable: Service Unavailable, url: http://127.0.0.1:18765/s503/v1/responses)"}
+{"type":"error","message":"Reconnecting... 5/5 (unexpected status 503 Service Unavailable: Service Unavailable, url: http://127.0.0.1:18765/s503/v1/responses)"}
+{"type":"error","message":"unexpected status 503 Service Unavailable: Service Unavailable, url: http://127.0.0.1:18765/s503/v1/responses"}
+{"type":"turn.failed","error":{"message":"unexpected status 503 Service Unavailable: Service Unavailable, url: http://127.0.0.1:18765/s503/v1/responses"}}

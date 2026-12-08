@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **A failed Codex review is classified from Codex's own reports, never from
+  text the diff or a tool printed (#106).** mra read Codex's stderr, where a
+  tool's output line `ERROR: unexpected status 401 Unauthorized` is identical
+  to Codex's own error line. A pull request that quoted it turned an outage
+  into `provider_account` with `retryable: false`, and the quoted line became
+  the result message. Codex now runs with `--json`, and a failure is read
+  only from its top-level `turn.failed` event, or from its last top-level
+  `error` event when the watchdog stopped it first. Text from the model and
+  from tools arrives only inside `item.*` events, which are never read for
+  this. Through `mra integration review`, `errors[0].message` is a fixed
+  sentence per reason, with no provider response, URL or diff text. The
+  measured Codex messages are matched: a context-window overflow is
+  `input_too_large`, `Quota exceeded.` and 401/403 are `provider_account`,
+  and 5xx, "high demand", "stream disconnected" and an exhausted 429 retry are
+  `provider_unavailable`. Before, the first three of those fell to a
+  retryable `analysis_incomplete` and a Codex 500 was not retried. A message
+  nothing matches is `analysis_incomplete`, retryable, never an account
+  error. A Codex that exits before its first event is `provider_unavailable`
+  ("codex did not start"), and its stderr is not read. mra retries a Codex
+  call itself only for a provider error that may clear (5xx, high demand,
+  dropped stream, rate limit, network). For #104's out-of-time rule only work
+  events count as recent output, so an unreachable provider, which reports
+  only `Reconnecting...` until the watchdog stops it, is a hang retried once
+  and no longer `out_of_time`. The transcript printed after each attempt, and
+  in stream mode, is rendered from the events (model messages, each command
+  with its exit code and first 20 lines of output, Codex's errors and
+  warnings, token usage) under a header of the model, provider, sandbox and
+  reasoning effort mra passed. A Codex whose `exec --help` lists no `--json`
+  runs as before, classified from its stderr, and mra warns that this is
+  degraded.
+
 ### Added
 - **A review's time budget scales with its diff, and a review out of time
   says so and is not retried (#104).** A 29-file review of about 2000 changed

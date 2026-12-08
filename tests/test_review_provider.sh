@@ -35,6 +35,8 @@ source "$SCRIPT_DIR/lib/review-post.sh"
 source "$SCRIPT_DIR/lib/review-pr-discussion.sh"
 source "$SCRIPT_DIR/lib/review-strategy.sh"
 source "$SCRIPT_DIR/lib/review-json.sh"
+# shellcheck source=tests/codex-stub.sh
+source "$SCRIPT_DIR/tests/codex-stub.sh"
 
 errors=0
 pass(){ echo "PASS: $1"; }
@@ -90,8 +92,7 @@ if find "$snapshot" -type l | grep -q .; then fail "sanitized snapshot retained 
 chmod -R u+w "$snapshot" && rm -rf "$snapshot"
 REC="$TMP/rec"; export REC
 
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
+codex_stub "$BIN/codex" plain "$(cat <<'STUB'
 sleep "${CODEX_STUB_AUTH_CHECK_DELAY:-0}"
 auth_state=$([[ -e "$HOME/.codex/auth.json" ]] && echo present || echo absent)
 proxy_token_state=$([[ -n "${MRA_CODEX_PROXY_TOKEN:-}" ]] && echo set || echo unset)
@@ -117,7 +118,7 @@ prompt_payload=$(cat)
 echo "codex: $* | prompt=$prompt_payload | cwd=$(pwd) | gh=${GH_TOKEN-unset} | github=${GITHUB_TOKEN-unset} | openai=${OPENAI_API_KEY-unset} | proxy-token=$proxy_token_state | real-key=$real_key_state | proc-env=$proc_env | sysctl=$sysctl_exec | home=$HOME | auth=$auth_state | orig-auth=$orig_auth | gh-config=$(cat "$HOME/.config/gh/hosts.yml" 2>/dev/null || true)" >> "$REC"
 echo "<codex-output>"
 STUB
-chmod +x "$BIN/codex"
+)"
 
 add_dirs=$(build_add_dir_string "$TMP/dep")
 printf 'CANONICAL-REVIEW-POLICY\n' > "$TMP/reviewer.md"
@@ -362,13 +363,14 @@ case "$out" in *"MRA-REVIEW-COMPLETE: APPROVED"*) fail "dual incomplete output m
 # five codex-internal reconnects, then REVIEW_INCOMPLETE.
 CX_REC="$TMP/cx-retry-rec"; : > "$CX_REC"; export CX_REC
 CX_BIN="$TMP/codex-flaky"
-cat > "$CX_BIN" <<'STUB'
-#!/usr/bin/env bash
-echo "call" >> "$CX_REC"
-if [[ "$(wc -l < "$CX_REC" | tr -d ' ')" -lt 2 ]]; then
-  echo "unexpected status 503 Service Unavailable: Service temporarily unavailable" >&2
+codex_stub "$CX_BIN" json "$(cat <<STUB
+echo "call" >> "\$CX_REC"
+if [[ "\$(wc -l < "\$CX_REC" | tr -d ' ')" -lt 2 ]]; then
+  cat "$SCRIPT_DIR/tests/fixtures/codex-events/s503.jsonl"
   exit 1
 fi
+STUB
+)"$'\n'"$(cat <<'STUB'
 last=""; want=0
 for a in "$@"; do
   if [[ "$want" == 1 ]]; then last="$a"; want=0; fi
@@ -377,7 +379,7 @@ done
 printf '{"status":"APPROVED","summary":"ok","comments":[]}\n===%s: APPROVED===\n' "$MRA_REVIEW_SENTINEL_TOKEN" > "$last"
 exit 0
 STUB
-chmod +x "$CX_BIN"
+)"
 cx_out=$(HOME="$TMP/home" MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1 MRA_CLAUDE_RETRY_DELAY=0          MRA_CODEX_BIN="$CX_BIN"          review_call_model review codex "PROMPT-R" "" "$TMP/project" "" 6 "" 2>/dev/null || true)
 cx_calls=$(wc -l < "$CX_REC" | tr -d ' ')
 [[ "$cx_calls" -ge 2 ]] \

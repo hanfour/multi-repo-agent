@@ -4,6 +4,8 @@
 # Review defaults to Codex, while Claude remains available as an explicit
 # provider or fallback. The helpers here keep provider selection separate from
 # review prompt construction and PR posting.
+# shellcheck source=lib/codex-events.sh
+source "$(dirname "${BASH_SOURCE[0]}")/codex-events.sh"
 
 _review_config_value() {
   local key="$1" val
@@ -896,6 +898,18 @@ _review_call_one_provider() {
       local reasoning_effort
       reasoning_effort=$(review_provider_codex_reasoning_effort)
       [[ -n "$reasoning_effort" ]] && args+=(-c "model_reasoning_effort=\"$reasoning_effort\"")
+      # With --json codex reports its own failures as events, apart from
+      # anything the model or a tool wrote (lib/codex-events.sh). The transcript
+      # it printed on stderr is rendered from the same events, under a header of
+      # what mra asked for, which no event carries.
+      local codex_mode=plain codex_provider_name codex_sandbox_label=read-only
+      if _codex_json_supported; then
+        codex_mode=json
+        args+=(--json)
+      fi
+      codex_provider_name="${_provider_overrides[1]#model_provider=\"}"
+      codex_provider_name="${codex_provider_name%\"}"
+      [[ "${codex_sandbox_args[0]}" == "--sandbox" ]] || codex_sandbox_label="mra sandbox-exec"
       # The prompt embeds the whole diff, and argv has a hard ceiling: ARG_MAX is
       # 1 MB on macOS and counts the environment too. acme/nest-monorepo-2.0#892
       # (578 files, pnpm-lock.yaml regenerated) produced a 1,009,880-byte diff —
@@ -940,15 +954,16 @@ _review_call_one_provider() {
       # Observed live — "unexpected status 503 Service Unavailable", five
       # codex-internal reconnects, then REVIEW_INCOMPLETE with no retry.
       #
-      # Classification is shared with claude (_claude_is_transient), so the two
-      # providers cannot disagree about what "transient" means. A non-transient
-      # exit is never retried.
+      # What failed is codex's own report (_codex_failure_report): only a
+      # provider that may answer next time is retried (_codex_reason_retried),
+      # never an account, size or unrecognised failure.
       #
       # The watchdog's 142 is two different failures (issue #104). A provider
       # that was still writing output is out of time: the same bound would end
       # the same way, and three such attempts cost 45 minutes for no verdict, so
       # it is not retried. A provider that had gone silent hung, and a hang is
-      # retried once.
+      # retried once. With --json only work counts as output: a provider that
+      # can only report "Reconnecting..." is waiting, and that is a hang.
       #
       # In an integration review every attempt is also held to the run's
       # deadline: it gets what is left of the run when that is less than its
@@ -957,6 +972,7 @@ _review_call_one_provider() {
       # backoff would leave too little of the run is not retried, and is
       # reported as the failure it was.
       local codex_err codex_attempt=0 codex_hang_retried=false codex_out_of_time=false codex_run_ended=""
+      local codex_report='{"reason":"unknown","said":null}' activity_window
       local codex_max_retries="${MRA_CODEX_MAX_RETRIES:-${MRA_CLAUDE_MAX_RETRIES:-2}}"
       local codex_delay="${MRA_CLAUDE_RETRY_DELAY:-3}"
       codex_err=$(mktemp) || return 1
@@ -971,11 +987,21 @@ _review_call_one_provider() {
         MRA_REVIEW_SANDBOX_WRITABLE_ROOTS="$trusted_cwd"$'\n'"$snapshot"$'\n'"$(dirname "$codex_last")" \
         MRA_REVIEW_AUTH_PROVIDER=codex _review_without_github_credentials "${codex_cmd[@]}" "${args[@]}" \
           >"$codex_stdout" 2>"$codex_err" <"$codex_prompt_file" || rc=$?
-        if [[ "$rc" -eq 142 ]] && _review_attempt_was_active "$(_review_activity_window_secs "$watchdog_secs")" "$codex_stdout" "$codex_err"; then
-          codex_out_of_time=true
+        if [[ "$rc" -eq 142 ]]; then
+          activity_window=$(_review_activity_window_secs "$watchdog_secs")
+          if [[ "$codex_mode" == "json" ]]; then
+            if _codex_events_active "$activity_window" "$codex_stdout"; then codex_out_of_time=true; fi
+          elif _review_attempt_was_active "$activity_window" "$codex_stdout" "$codex_err"; then
+            codex_out_of_time=true
+          fi
+        fi
+        if [[ "$codex_mode" == "json" ]]; then
+          _codex_events_render "$codex_stdout" "$model" "$codex_provider_name" "$codex_sandbox_label" "$reasoning_effort" >&2 || true
         fi
         cat "$codex_err" >&2
         [[ "$rc" -eq 0 ]] && break
+        codex_report=$(_codex_failure_report "$codex_mode" "$rc" "$codex_stdout" "$codex_err") \
+          || codex_report='{"reason":"unknown","said":null}'
         if [[ "$rc" -eq 142 && "$watchdog_secs" != "$budget_secs" ]]; then
           codex_run_ended="stopped"
           break
@@ -983,9 +1009,10 @@ _review_call_one_provider() {
         if [[ "$rc" -eq 142 ]]; then
           [[ "$codex_out_of_time" == "false" && "$codex_hang_retried" == "false" ]] || break
           codex_hang_retried=true
+        else
+          _codex_reason_retried "$(jq -r '.reason' <<<"$codex_report")" || break
         fi
         [[ "$codex_attempt" -lt "$codex_max_retries" ]] || break
-        _claude_is_transient "$rc" "$(cat "$codex_err" 2>/dev/null)" || break
         if [[ "$budget_secs" != "0" ]] && _review_run_out_of_time "$codex_delay"; then
           log_warn "codex transient failure (ec=$rc) — not retried: after the ${codex_delay}s wait, less than the $(_review_run_min_call_secs)s a call needs would be left of $(_review_run_limit_label "${MRA_REVIEW_RUN_LIMIT_SECONDS:-}")" "$tag" >&2
           break
@@ -1010,18 +1037,36 @@ _review_call_one_provider() {
           --arg lines "$changed_lines" --arg limit "${MRA_REVIEW_RUN_LIMIT_SECONDS:-}" --arg cap "$budget_cap" \
           '{kind:"provider", call:$call, outcome:"out_of_time", reason:$reason, watchdogSeconds:$watchdog,
             budgetSeconds:$budget, basis:$basis, changedLines:$lines, runLimitSeconds:$limit, budgetCapSeconds:$cap}')"
-      elif [[ "$rc" -eq 142 ]]; then
-        log_error "codex timed out after ${watchdog_secs}s with no recent output and was killed (tune MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS; 0 disables the watchdog)" "review" >&2
+      elif [[ "$rc" -ne 0 ]]; then
+        if [[ "$rc" -eq 142 ]]; then
+          log_error "codex timed out after ${watchdog_secs}s with no recent output and was killed (tune MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS; 0 disables the watchdog)" "review" >&2
+        fi
+        # The log may quote codex's own report (a top-level event, never the
+        # diff or a tool's output); the record holds only the reason, for
+        # lib/review-protocol.sh to word from a fixed sentence.
+        local codex_reason codex_said codex_failure
+        codex_reason=$(jq -r '.reason' <<<"$codex_report")
+        codex_said=$(jq -r '.said // empty' <<<"$codex_report")
+        codex_failure=$(_codex_failure_json "$codex_reason")
+        log_error "codex failed ($(jq -r '.code' <<<"$codex_failure")): $(jq -r '.message' <<<"$codex_failure")${codex_said:+ [codex: $codex_said]}" "review" >&2
+        _review_run_record "$(jq -cn --arg call "$tag" --arg reason "$codex_reason" \
+          '{kind:"provider", call:$call, outcome:"failed", reason:$reason}')"
       fi
-      if [[ "$stream" == "true" && -s "$codex_stdout" ]]; then
-        cat "$codex_stdout" >&2
+      if [[ "$stream" == "true" ]]; then
+        if [[ "$codex_mode" == "json" ]]; then
+          _codex_events_last_message "$codex_stdout" >&2
+        elif [[ -s "$codex_stdout" ]]; then
+          cat "$codex_stdout" >&2
+        fi
       fi
       if [[ "$rc" -eq 0 ]]; then
         if [[ -s "$codex_last" ]]; then
           cat "$codex_last"
+        elif [[ "$codex_mode" == "json" ]]; then
+          # Test doubles may not write --output-last-message; the events
+          # carry the same message.
+          _codex_events_last_message "$codex_stdout"
         elif [[ -s "$codex_stdout" ]]; then
-          # Test doubles and older Codex builds may not implement
-          # --output-last-message; keep the stdout fallback isolated here.
           cat "$codex_stdout"
         fi
       fi

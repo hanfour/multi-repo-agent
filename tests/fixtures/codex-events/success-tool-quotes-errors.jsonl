@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a253fb-0be3-70a2-bd95-b52c5daa1b10"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the command once."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo \"ERROR: unexpected status 401 Unauthorized; context_length_exceeded\"'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo \"ERROR: unexpected status 401 Unauthorized; context_length_exceeded\"'","aggregated_output":"ERROR: unexpected status 401 Unauthorized; context_length_exceeded\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"DONE"}}
+{"type":"turn.completed","usage":{"input_tokens":38703,"cached_input_tokens":18944,"cache_write_input_tokens":0,"output_tokens":54,"reasoning_output_tokens":0}}

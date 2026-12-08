@@ -21,6 +21,8 @@ source "$SCRIPT_DIR/lib/review-post.sh"
 source "$SCRIPT_DIR/lib/review-pr-discussion.sh"
 source "$SCRIPT_DIR/lib/review-strategy.sh"
 source "$SCRIPT_DIR/lib/review-json.sh"
+# shellcheck source=tests/codex-stub.sh
+source "$SCRIPT_DIR/tests/codex-stub.sh"
 
 errors=0
 pass(){ echo "PASS: $1"; }
@@ -41,12 +43,8 @@ export MRA_REVIEW_ALLOW_UNSANDBOXED_CODEX=1
 add_dirs=$(build_add_dir_string "$TMP/dep")
 
 # --- 1. Hung codex child is killed by the watchdog and reported ---
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
-sleep 60
-echo "<codex-output>"
-STUB
-chmod +x "$BIN/codex"
+codex_stub "$BIN/codex" plain 'sleep 60
+echo "<codex-output>"'
 errlog="$TMP/errlog"
 start=$SECONDS
 rc=0
@@ -67,12 +65,8 @@ else
 fi
 
 # --- 2. Codex must not inherit a caller stdin that never closes ---
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
-cat >/dev/null
-echo "<codex-output>"
-STUB
-chmod +x "$BIN/codex"
+codex_stub "$BIN/codex" plain 'cat >/dev/null
+echo "<codex-output>"'
 start=$SECONDS
 rc=0
 out=$(MRA_REVIEW_MODEL_HOME="$TMP/model-home" MRA_CODEX_BIN="$BIN/codex" \
@@ -154,12 +148,8 @@ run_bounded() {
     review_call_model review codex "PROMPT" "" "$TMP/project" "$add_dirs" 6 "" >/dev/null 2>"$errlog" || rc=$?
 }
 
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
-echo start >> "$ATTEMPTS_FILE"
-while :; do echo "exec: reading another file" >&2; sleep 0.2; done
-STUB
-chmod +x "$BIN/codex"
+codex_stub "$BIN/codex" json 'echo start >> "$ATTEMPTS_FILE"
+while :; do echo "{\"type\":\"item.started\",\"item\":{\"id\":\"i\",\"type\":\"command_execution\",\"command\":\"cat another-file\"}}"; sleep 0.2; done'
 run_bounded 2 1
 [[ "$(attempts)" == 1 ]] && pass "out of time: a provider still working at the bound is not retried" \
   || fail "out of time: expected 1 attempt, got $(attempts)"
@@ -173,25 +163,17 @@ else
   fail "out of time: message incomplete: ${out_of_time_line:-$(tail -3 "$errlog")}"
 fi
 
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
-echo start >> "$ATTEMPTS_FILE"
-sleep 60
-STUB
-chmod +x "$BIN/codex"
+codex_stub "$BIN/codex" json 'echo start >> "$ATTEMPTS_FILE"
+sleep 60'
 run_bounded 2 1
 [[ "$(attempts)" == 2 ]] && pass "hang: a silent provider is retried once, not twice" \
   || fail "hang: expected 2 attempts, got $(attempts)"
 grep -qi "timed out" "$errlog" && ! grep -q 'ran out of time' "$errlog" \
   && pass "hang: reported as a timeout, not as out of time" || fail "hang: wrong report: $(tail -3 "$errlog")"
 
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
-echo start >> "$ATTEMPTS_FILE"
-echo "banner printed before the hang" >&2
-sleep 60
-STUB
-chmod +x "$BIN/codex"
+codex_stub "$BIN/codex" json 'echo start >> "$ATTEMPTS_FILE"
+echo "{\"type\":\"turn.started\"}"
+sleep 60'
 run_bounded 4 1
 [[ "$(attempts)" == 2 ]] && pass "hang: output that stopped before the activity window is still a hang" \
   || fail "hang after early output: expected 2 attempts, got $(attempts)"
@@ -234,12 +216,8 @@ run_until() {
     review_call_model review codex "PROMPT" "" "$TMP/project" "$add_dirs" 6 "" >/dev/null 2>"$errlog" || rc=$?
 }
 
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
-echo start >> "$ATTEMPTS_FILE"
-sleep 60
-STUB
-chmod +x "$BIN/codex"
+codex_stub "$BIN/codex" json 'echo start >> "$ATTEMPTS_FILE"
+sleep 60'
 start=$SECONDS
 run_until 3 10 1
 elapsed=$((SECONDS - start))
@@ -283,12 +261,8 @@ grep -q 'codex ran out of time: .*not started' "$errlog" \
   && pass "deadline: a call that was not started reports out of time" || fail "deadline: no not-started report: $(tail -3 "$errlog")"
 
 # A disabled watchdog has no bound, deadline or not.
-cat > "$BIN/codex" <<'STUB'
-#!/usr/bin/env bash
-echo start >> "$ATTEMPTS_FILE"
-echo "<codex-output>"
-STUB
-chmod +x "$BIN/codex"
+codex_stub "$BIN/codex" plain 'echo start >> "$ATTEMPTS_FILE"
+echo "<codex-output>"'
 run_until 0 0 ""
 [[ "$(attempts)" == 1 && "$rc" -eq 0 ]] && pass "deadline: MRA_REVIEW_PROVIDER_TIMEOUT_SECONDS=0 disables it too" \
   || fail "deadline: disabled watchdog: $(attempts) attempts, rc=$rc"
@@ -386,8 +360,7 @@ plain_review() {
 count() { wc -l < "$1" 2>/dev/null | tr -d '[:space:]'; }
 
 # Main pass, refutation and exec-verify, 4.5 s each: 13.5 s of model calls.
-cat > "$BIN/codex-seq" <<'STUB'
-#!/usr/bin/env bash
+codex_stub "$BIN/codex-seq" plain "$(cat <<'STUB'
 printf '%s\n' "${MRA_REVIEW_RUN_DEADLINE:-none}" >> "$SEQ_CALLS"
 n=$(wc -l < "$SEQ_CALLS" | tr -d '[:space:]')
 sleep 4.5
@@ -402,7 +375,7 @@ OUT
 esac
 echo done >> "$SEQ_DONE"
 STUB
-chmod +x "$BIN/codex-seq"
+)"
 plain_review standard standard MRA_REVIEW_EXEC_VERIFY=1
 [[ "$(count "$TMP/done-standard")" == 3 ]] \
   && pass "plain review: main pass, refutation and exec-verify each run to the end of their own budget" \
@@ -417,8 +390,7 @@ plain_review standard standard MRA_REVIEW_EXEC_VERIFY=1
 
 # Debate: the first call hangs for its whole budget, its retry and the
 # verification pass take 4.5 s each: 15 s in all.
-cat > "$BIN/codex-seq" <<'STUB'
-#!/usr/bin/env bash
+codex_stub "$BIN/codex-seq" plain "$(cat <<'STUB'
 printf '%s\n' "${MRA_REVIEW_RUN_DEADLINE:-none}" >> "$SEQ_CALLS"
 n=$(wc -l < "$SEQ_CALLS" | tr -d '[:space:]')
 [[ "$n" != 1 ]] || sleep 60
@@ -429,6 +401,7 @@ cat <<'OUT'
 OUT
 echo done >> "$SEQ_DONE"
 STUB
+)"
 plain_review debate debate
 [[ "$(count "$TMP/calls-debate")" == 3 && "$(count "$TMP/done-debate")" == 2 ]] \
   && pass "plain review: a debate whose first call hung still gets its retry and its verification pass" \

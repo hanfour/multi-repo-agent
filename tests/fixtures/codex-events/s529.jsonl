@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"01a253fe-3b96-78d0-b595-2eec9264d9aa"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5 (unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:18765/s529/v1/responses)"}
+{"type":"error","message":"Reconnecting... 2/5 (unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:18765/s529/v1/responses)"}
+{"type":"error","message":"Reconnecting... 3/5 (unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:18765/s529/v1/responses)"}
+{"type":"error","message":"Reconnecting... 4/5 (unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:18765/s529/v1/responses)"}
+{"type":"error","message":"Reconnecting... 5/5 (unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:18765/s529/v1/responses)"}
+{"type":"error","message":"unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:18765/s529/v1/responses"}
+{"type":"turn.failed","error":{"message":"unexpected status 529 <unknown status code>: Overloaded, url: http://127.0.0.1:18765/s529/v1/responses"}}
