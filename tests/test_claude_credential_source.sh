@@ -132,11 +132,13 @@ grep -q "Claude Code-credentials-$PIN_SUM" "$ARGS_LOG" && ! grep -q "Claude Code
 
 # ~ and a trailing slash name the same dir.
 DEST7="$TMP/model-g"; mkdir -p "$DEST7/.claude"
+# A literal ~ on purpose: the variable comes from the environment unexpanded.
+# shellcheck disable=SC2088
 MRA_CLAUDE_CONFIG_DIR="~/.claude-pro/" MRA_SECURITY_KEYCHAIN_READER="$PIN_READER" \
   _review_provision_claude_credential "$TMP/pinned-home" "$DEST7"
 grep -q 'pinned-login' "$DEST7/.claude/.credentials.json" 2>/dev/null \
   && ok "~ and a trailing slash resolve to the same login" \
-  || fail "~/.claude-pro/ did not resolve"
+  || fail "a literal ~/.claude-pro/ did not resolve"
 
 # A pinned login that exists nowhere fails loudly: no fallback to the default
 # file, the unsuffixed keychain item, or an API key.

@@ -393,6 +393,9 @@ _review_keychain_account() {
 _review_pinned_claude_config_dir() {
   local original_home="$1" dir="${MRA_CLAUDE_CONFIG_DIR:-}"
   [[ -n "$dir" ]] || return 0
+  # The value arrives from the environment, so a literal ~ is never expanded by
+  # the shell and has to be matched here.
+  # shellcheck disable=SC2088
   case "$dir" in
     "~") dir="$original_home" ;;
     "~/"*) dir="$original_home/${dir#\~/}" ;;
