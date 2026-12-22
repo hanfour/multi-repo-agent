@@ -378,6 +378,13 @@ _review_keychain_reader() {
   printf '%s' "$reader"
 }
 
+# The Keychain account the login is stored under: the OS user. Another item
+# shares the service name with account "unknown" and holds only MCP tokens, so a
+# lookup without -a can return it and the review then fails with "Not logged in".
+_review_keychain_account() {
+  printf '%s' "${USER:-$(id -un)}"
+}
+
 # _review_pinned_claude_config_dir <original-home>
 # The claude config dir named by MRA_CLAUDE_CONFIG_DIR, as claude itself spells
 # it (absolute, no trailing slash), or nothing when it is not set. `~` is
@@ -394,21 +401,26 @@ _review_pinned_claude_config_dir() {
   printf '%s' "$dir"
 }
 
-# _review_claude_keychain_service <config-dir>
+# _review_claude_keychain_service <config-dir> <original-home>
 # claude stores a non-default login under "Claude Code-credentials-<h>", where h
 # is the first 8 hex characters of sha256(<config dir path>). Checked on this
 # machine against ~/.claude-pro and ~/.claude-max.
 _review_claude_keychain_service() {
-  local sum
+  local dir="$1" original_home="$2" sum
+  # The default config dir keeps the plain name; only other dirs are suffixed.
+  if [[ "$dir" == "$original_home/.claude" ]]; then
+    printf 'Claude Code-credentials'
+    return
+  fi
   if command -v shasum >/dev/null 2>&1; then
-    sum=$(printf '%s' "$1" | shasum -a 256)
+    sum=$(printf '%s' "$dir" | shasum -a 256)
   else
-    sum=$(printf '%s' "$1" | sha256sum)
+    sum=$(printf '%s' "$dir" | sha256sum)
   fi
   printf 'Claude Code-credentials-%s' "${sum:0:8}"
 }
 
-# _review_provision_pinned_claude_credential <config-dir> <dest>
+# _review_provision_pinned_claude_credential <config-dir> <dest> <original-home>
 # Provision the login of ONE named config dir, from its credentials file or its
 # Keychain item, and nothing else. A Keychain can hold several logins on
 # different accounts; "first one that works" can send company diffs to a
@@ -417,18 +429,18 @@ _review_claude_keychain_service() {
 # tokens only) is not a login and is refused here instead of failing later with
 # "Not logged in" on stdout.
 _review_provision_pinned_claude_credential() {
-  local dir="$1" dest="$2" service reader
+  local dir="$1" dest="$2" original_home="$3" service reader
   _review_copy_auth_file "$dir/.credentials.json" "$dest"
   if [[ -s "$dest" ]] && jq -e '.claudeAiOauth' "$dest" >/dev/null 2>&1; then
     return 0
   fi
   rm -f "$dest"
 
-  service=$(_review_claude_keychain_service "$dir")
+  service=$(_review_claude_keychain_service "$dir" "$original_home")
   reader=$(_review_keychain_reader)
   if [[ -n "$reader" && -x "$(command -v "$reader" 2>/dev/null || echo "$reader")" ]]; then
     mkdir -p "$(dirname "$dest")"
-    "$reader" find-generic-password -s "$service" -w > "$dest" 2>/dev/null || true
+    "$reader" find-generic-password -s "$service" -a "$(_review_keychain_account)" -w > "$dest" 2>/dev/null || true
     chmod 600 "$dest" 2>/dev/null || true
     if [[ -s "$dest" ]] && jq -e '.claudeAiOauth' "$dest" >/dev/null 2>&1; then
       return 0
@@ -465,7 +477,7 @@ _review_provision_claude_credential() {
   local pinned
   pinned=$(_review_pinned_claude_config_dir "$original_home")
   if [[ -n "$pinned" ]]; then
-    _review_provision_pinned_claude_credential "$pinned" "$dest"
+    _review_provision_pinned_claude_credential "$pinned" "$dest" "$original_home"
     return
   fi
 
@@ -479,7 +491,7 @@ _review_provision_claude_credential() {
   reader=$(_review_keychain_reader)
   if [[ -n "$reader" && -x "$(command -v "$reader" 2>/dev/null || echo "$reader")" ]]; then
     mkdir -p "$(dirname "$dest")"
-    "$reader" find-generic-password -s "Claude Code-credentials" -w > "$dest" 2>/dev/null || true
+    "$reader" find-generic-password -s "Claude Code-credentials" -a "$(_review_keychain_account)" -w > "$dest" 2>/dev/null || true
     chmod 600 "$dest" 2>/dev/null || true
     if [[ -s "$dest" ]] && jq empty "$dest" >/dev/null 2>&1; then
       return 0

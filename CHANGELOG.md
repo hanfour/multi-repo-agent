@@ -17,6 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dir reads only its own file or item and never falls back to another login, the
   unsuffixed item or an API key; a missing login fails with the dir named.
   Unset keeps the previous lookup.
+- **The Keychain lookup for claude's login names the account.** Two items share
+  the service `Claude Code-credentials`: account `unknown` holds MCP tokens
+  only, and account `<os user>` holds the login. A lookup without `-a` returned
+  whichever came first, so even the default login failed with `Not logged in`.
+  The lookup now passes `-a <os user>`, for the plain item and the suffixed ones.
 - **`mra why <project> --capture-diff <base>...<head> [--json]` captures the
   history an offline review reads.** The integration review sets
   `MRA_WHY_OFFLINE`, so its `MRA_REVIEW_WHY` section quotes only evidence

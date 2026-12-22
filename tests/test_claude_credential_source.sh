@@ -164,6 +164,37 @@ MRA_CLAUDE_CONFIG_DIR="$PIN" MRA_SECURITY_KEYCHAIN_READER="$MCP_ONLY" \
   && ok "a keychain item with only mcpOAuth is rejected when pinned" \
   || fail "accepted a credential with no claudeAiOauth"
 
+
+# --- two items share the service name; the login is the one under $USER ----
+# Observed: "Claude Code-credentials" exists twice, acct "unknown" (MCP tokens
+# only) and acct <user> (the login). Without -a the lookup returns whichever
+# comes first, which was the MCP-only one, so even the default login failed.
+DUP_READER="$TMP/dup-security"
+cat > "$DUP_READER" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"-s Claude Code-credentials -a testuser "*) printf '{"claudeAiOauth":{"accessToken":"default-login"},"mcpOAuth":{}}\n' ;;
+  *"-s Claude Code-credentials "*) printf '{"mcpOAuth":{}}\n' ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$DUP_READER"
+DHOME="$TMP/dup-home"; mkdir -p "$DHOME/.claude"
+
+DEST10="$TMP/model-j"; mkdir -p "$DEST10/.claude"
+USER=testuser MRA_SECURITY_KEYCHAIN_READER="$DUP_READER" \
+  _review_provision_claude_credential "$DHOME" "$DEST10" >/dev/null 2>&1
+grep -q 'default-login' "$DEST10/.claude/.credentials.json" 2>/dev/null \
+  && ok "unpinned: the item under the user's account is read, not the MCP-only twin" \
+  || fail "unpinned lookup did not select the account's own item"
+
+DEST11="$TMP/model-k"; mkdir -p "$DEST11/.claude"
+USER=testuser MRA_CLAUDE_CONFIG_DIR="$DHOME/.claude" MRA_SECURITY_KEYCHAIN_READER="$DUP_READER" \
+  _review_provision_claude_credential "$DHOME" "$DEST11" >/dev/null 2>&1
+grep -q 'default-login' "$DEST11/.claude/.credentials.json" 2>/dev/null \
+  && ok "pinned to the default dir: its login is the unsuffixed item under the user" \
+  || fail "pinning the default config dir did not find its login"
+
 # Unset: behaviour is unchanged (covered by every test above).
 
 echo "---"; echo "Passed: $pass"; echo "Failed: $errors"
