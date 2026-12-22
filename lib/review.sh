@@ -647,7 +647,8 @@ ${prompt}"
     # reviews found nothing at all — for those this costs no call. The debate
     # strategy has its own refutation and must not pay twice.
     review_json=$(_review_refute_findings "$review_json" "$project_dir" "$review_provider" \
-      "$model" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file")
+      "$model" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file" \
+      "$(review_diff_text "$project_dir" "$mode" "$range_expr")")
     review_json=$(_review_exec_verify_findings "$review_json" "$project_dir" "$review_provider" \
       "$model" "$claude_add_dirs_str" "$strategy_turns" "$system_prompt_file")
     review_json=$(review_reconcile "$review_json")
