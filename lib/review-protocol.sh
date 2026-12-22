@@ -53,7 +53,7 @@ review_protocol_describe() {
       resultArtifact:true,
       eventsJsonl:true
     },
-    providers:["codex"],
+    providers:["codex","claude"],
     strategies:["standard"],
     limits:{reviewMaxRunSeconds:(if $maxRun == "" then null else ($maxRun | tonumber) end)}
   }'
@@ -70,7 +70,7 @@ _review_protocol_validate_request() {
     (.subject.project | type == "string" and test("^[A-Za-z0-9._-]+$")) and
     (.subject.headSha | type == "string" and test("^[0-9a-fA-F]{40}$")) and
     (.subject.baseSha | type == "string" and test("^[0-9a-fA-F]{40}$")) and
-    (.review.provider == "codex") and
+    (.review.provider == "codex" or .review.provider == "claude") and
     (.review.strategy == "standard")
   ' "$request_file" >/dev/null
 }
@@ -86,7 +86,15 @@ review_protocol_doctor() {
   head=$(jq -r '.subject.headSha' "$request_file")
   [[ -d "$checkout/.git" ]] || problems=$(jq -c '. + ["checkout is not a git worktree"]' <<<"$problems")
   [[ "$(git -C "$checkout" rev-parse HEAD 2>/dev/null || true)" == "$head" ]] || problems=$(jq -c '. + ["checkout HEAD does not match requested headSha"]' <<<"$problems")
-  command -v "${MRA_CODEX_BIN:-codex}" >/dev/null 2>&1 || problems=$(jq -c '. + ["codex binary unavailable"]' <<<"$problems")
+  case "$provider" in
+    codex)
+      command -v "${MRA_CODEX_BIN:-codex}" >/dev/null 2>&1 || problems=$(jq -c '. + ["codex binary unavailable"]' <<<"$problems")
+      ;;
+    claude)
+      command -v "${MRA_CLAUDE_BIN:-claude}" >/dev/null 2>&1 || problems=$(jq -c '. + ["claude binary unavailable"]' <<<"$problems")
+      _review_protocol_claude_auth_ready || problems=$(jq -c '. + ["no claude login available"]' <<<"$problems")
+      ;;
+  esac
   jq -cn --argjson problems "$problems" '{
     schema:"io.mra.integration.doctor/v1",
     ready:($problems|length==0),
@@ -180,6 +188,25 @@ _review_protocol_preflight() {
     jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
       message:"codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY"}'
   fi
+  if [[ "$provider" == "claude" ]] && ! _review_protocol_claude_auth_ready; then
+    jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
+      message:"claude review requires a claude login (~/.claude/.credentials.json, the macOS Keychain item, or ANTHROPIC_API_KEY)"}'
+  fi
+}
+
+# Whether a claude review could find its login, by asking the same function the
+# review itself uses and throwing the copy away. A login it can read decides
+# nothing it can promise: the review still fails retryably if the token has
+# since expired. Where it cannot make the scratch directory it passes, as the
+# codex check does for a file it cannot read.
+_review_protocol_claude_auth_ready() {
+  local probe rc=0
+  probe=$(mktemp -d "${TMPDIR:-/tmp}/mra-claude-auth-probe.XXXXXX") || return 0
+  chmod 700 "$probe"
+  mkdir -p "$probe/.claude"
+  _review_provision_claude_credential "${HOME:-}" "$probe" >/dev/null 2>&1 || rc=$?
+  rm -rf "$probe"
+  [[ "$rc" -eq 0 ]]
 }
 
 # Whether a codex review could find its API key, read where it is: the check
@@ -253,7 +280,11 @@ review_protocol_review() {
   # evidence captured earlier; gh's own login would otherwise still answer.
   # MRA_REVIEW_RUN_BOUNDED: this is the one path whose caller is told a time
   # limit (describe), so the one path held to a run deadline.
+  # MRA_REVIEW_SANDBOXED_CONTEXT: the artifact below promises a sanitized
+  # snapshot and no repository instructions. codex always gets that; claude
+  # only when this is set (lib/review-provider.sh).
   ( MRA_WHY_OFFLINE=1 MRA_WORKSPACE="$workspace" MRA_REVIEW_PROVIDER="$provider" MRA_REVIEW_OUTPUT_MODE=inline \
+      MRA_REVIEW_SANDBOXED_CONTEXT=1 \
       MRA_REVIEW_POST_MODE=none MRA_REVIEW_RESULT_FILE="$raw_file" \
       MRA_REVIEW_RUN_BOUNDED=1 MRA_REVIEW_RUN_RECORDS=1 \
       MRA_REVIEW_SUPPLIED_CONTEXT="$supplied_context" \

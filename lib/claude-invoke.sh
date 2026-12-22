@@ -150,6 +150,12 @@ claude_invoke() {
   local -a runner=()
   local tsecs; tsecs=$(_claude_timeout_secs)
   _mra_bounded_runner runner "$tsecs" "$bin"
+  # A review that promises a sandboxed run hands over its sandbox-exec profile
+  # (_review_without_github_credentials). It goes outside the bound: the alarm
+  # survives execve, so the time limit still holds through the wrapper.
+  if [[ -n "${MRA_CLAUDE_SANDBOX_PROFILE:-}" ]]; then
+    runner=(sandbox-exec -f "$MRA_CLAUDE_SANDBOX_PROFILE" "${runner[@]}")
+  fi
 
   while :; do
     # Capture claude's exit code WITHOUT letting `set -e` abort us on a non-zero

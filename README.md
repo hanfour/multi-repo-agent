@@ -146,9 +146,19 @@ artifact has the v1 fields only.
 Protocol results are bound to the exact base/head SHA and request digest. Legacy
 unversioned configs preserve their previous Claude behavior; the shipped v2
 config defaults new installations to Codex.
-Protocol v1 approval evidence is intentionally Codex-only because only that
-path enforces the sanitized, commit-bound snapshot. Claude, fallback, and dual
+Protocol v1 takes only providers whose run is held to the sanitized,
+commit-bound snapshot: Codex and, since this release, Claude. A protocol Claude
+review runs in an empty working directory with the snapshot as its only other
+tree (HEAD only; symlinks, `CLAUDE.md`, `AGENTS.md`, `.claude` and `.mcp.json`
+removed), reads no project settings (`--setting-sources user`,
+`--strict-mcp-config`, `--disable-slash-commands`), may only use `Read`, `Grep`
+and `Glob`, runs under the same `sandbox-exec` profile as Codex (no reading
+`~/.ssh`, `~/.aws` and the other credential directories; writes only inside its
+own directories), and gets no GitHub token. Where `sandbox-exec` is missing it
+refuses to run unless `MRA_REVIEW_ALLOW_UNSANDBOXED_CLAUDE=1`. Fallback and dual
 remain available for normal review, but cannot authorize an external approval.
+A legacy (non-protocol) Claude review is unchanged and still reads the working
+tree.
 
 **Debate mode** uses adversarial multi-agent review:
 

@@ -47,7 +47,9 @@ JSON
 describe=$(MRA_CONFIG="$TMP/config.json" "$ROOT/bin/mra.sh" integration describe --json)
 [[ "$(jq -r '.capabilities.analysisOnly' <<<"$describe")" == true ]] && pass "describe advertises analysis-only" || fail "describe missing analysisOnly"
 [[ "$(jq -r '.capabilities.sanitizedContext' <<<"$describe")" == true ]] && pass "describe advertises sanitized context" || fail "describe missing sanitizedContext"
-[[ "$(jq -c '.providers' <<<"$describe")" == '["codex"]' ]] && pass "protocol approval artifact is Codex-only" || fail "protocol must not advertise unsanitized providers"
+# claude joined once its run was held to the same isolation as codex's
+# (tests/test_review_protocol_claude.sh); a provider with no sanitized execution still must not be listed.
+[[ "$(jq -c '.providers' <<<"$describe")" == '["codex","claude"]' ]] && pass "protocol advertises only providers with sanitized execution" || fail "protocol must not advertise unsanitized providers"
 
 doctor=$(MRA_CONFIG="$TMP/config.json" MRA_CODEX_BIN="$TMP/bin/codex" "$ROOT/bin/mra.sh" integration doctor --request "$TMP/request.json" --json)
 [[ "$(jq -r .ready <<<"$doctor")" == true ]] && pass "doctor validates request readiness" || fail "doctor should pass: $doctor"
@@ -74,9 +76,9 @@ else
   pass "head mismatch fails closed"
 fi
 
-jq '.review.provider="claude"' "$TMP/request.json" > "$TMP/claude.json"
+jq '.review.provider="gemini"' "$TMP/request.json" > "$TMP/claude.json"
 if MRA_CONFIG="$TMP/config.json" "$ROOT/bin/mra.sh" integration doctor --request "$TMP/claude.json" --json >/dev/null 2>&1; then
-  fail "Claude must not be approval-eligible under sanitized protocol v1"
+  fail "A provider with no sanitized execution must not be approval-eligible under protocol v1"
 else
   pass "protocol rejects providers without sanitized execution"
 fi

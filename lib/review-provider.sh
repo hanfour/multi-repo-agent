@@ -268,7 +268,7 @@ _review_write_codex_sandbox_profile() {
 _review_without_github_credentials() {
   (
     _review_run_records_detach
-    local original_home="${HOME:-}" model_home prefix codex_sandbox_profile="" codex_auth_file="" codex_auth_deleter=""
+    local original_home="${HOME:-}" model_home prefix codex_sandbox_profile="" codex_auth_file="" codex_auth_deleter="" claude_sandbox_profile=""
     prefix="${MRA_REVIEW_MODEL_HOME:-${TMPDIR:-/tmp}/mra-review-model-home-${UID:-user}}"
     model_home=$(mktemp -d "${prefix}.XXXXXX") || return 1
     trap 'chmod -R u+w "$model_home" 2>/dev/null || true; rm -rf "$model_home"' EXIT HUP INT TERM
@@ -293,6 +293,28 @@ _review_without_github_credentials() {
         "$model_home" "${_sandbox_roots[@]}" || return 1
     else
       _review_provision_claude_credential "$original_home" "$model_home" || return 1
+      # A claude review whose artifact promises a sandboxed run gets the same
+      # outer sandbox as codex: no reading the operator's credentials, no
+      # writing outside this review's own directories. The profile reaches
+      # claude_invoke, which wraps the binary itself (a shell function cannot be
+      # run by sandbox-exec).
+      if [[ "${MRA_REVIEW_SANDBOXED_CONTEXT:-}" == "1" ]]; then
+        if command -v sandbox-exec >/dev/null 2>&1; then
+          claude_sandbox_profile="$model_home/claude-sensitive.sb"
+          local -a _claude_sandbox_roots=()
+          if [[ -n "${MRA_REVIEW_SANDBOX_WRITABLE_ROOTS:-}" ]]; then
+            while IFS= read -r _root; do
+              [[ -n "$_root" ]] && _claude_sandbox_roots+=("$_root")
+            done <<< "$MRA_REVIEW_SANDBOX_WRITABLE_ROOTS"
+          fi
+          _review_write_codex_sandbox_profile "$claude_sandbox_profile" "$original_home" \
+            "$model_home" "${_claude_sandbox_roots[@]}" || return 1
+          export MRA_CLAUDE_SANDBOX_PROFILE="$claude_sandbox_profile"
+        elif [[ "${MRA_REVIEW_ALLOW_UNSANDBOXED_CLAUDE:-}" != "1" ]]; then
+          log_error "claude requires sandbox-exec to block access to local credentials; set MRA_REVIEW_ALLOW_UNSANDBOXED_CLAUDE=1 to run without it (the model can then read ~/.ssh, ~/.aws and other credentials)" "review" >&2
+          return 1
+        fi
+      fi
     fi
     unset GH_TOKEN GITHUB_TOKEN
     # Auth-file lifetime (issue #17): the codex CLI re-reads auth.json on
@@ -910,12 +932,59 @@ _review_provider_codex_prompt() {
   fi
 }
 
+# _review_call_claude_sanitized <stream> <tag> <prompt> <model> <project_dir> <max_turns> <system_prompt_file> <prepared_snapshot>
+# The claude call of an integration review. Its artifact says the model read a
+# sanitized snapshot with no repository instructions, so claude gets what codex
+# gets: an empty working directory, the snapshot as the only other tree it can
+# read (HEAD only, symlinks, CLAUDE.md, AGENTS.md, .claude and .mcp.json
+# removed), and nothing from the repository's own settings. A pull request can
+# write any of those files, and one that steers the model would otherwise turn
+# a clean verdict into an approval.
+#
+# --bare is not used: it skips the keychain read this login depends on.
+_review_call_claude_sanitized() {
+  local stream="$1" tag="$2" prompt="$3" model="$4" project_dir="$5" max_turns="${6:-6}" system_prompt_file="${7:-}" prepared_snapshot="${8:-}"
+  local trusted_cwd snapshot claude_prompt_file="" claude_rc=0
+  trusted_cwd=$(mktemp -d "${TMPDIR:-/tmp}/mra-review-trusted.XXXXXX") || {
+    [[ -z "$prepared_snapshot" ]] || { chmod -R u+w "$prepared_snapshot" 2>/dev/null || true; rm -rf "$prepared_snapshot"; }
+    return 1
+  }
+  chmod 700 "$trusted_cwd"
+  snapshot="$prepared_snapshot"
+  [[ -n "$snapshot" ]] || snapshot=$(_review_create_sanitized_snapshot "$project_dir") || { rm -rf "$trusted_cwd"; return 1; }
+  claude_prompt_file=$(mktemp "${TMPDIR:-/tmp}/mra-claude-prompt.XXXXXX") || {
+    chmod -R u+w "$snapshot" 2>/dev/null || true; rm -rf "$snapshot" "$trusted_cwd"; return 1
+  }
+  chmod 600 "$claude_prompt_file"
+  printf '%s' "$prompt" > "$claude_prompt_file"
+  [[ -n "$model" ]] || model=$(review_provider_effective_model claude "" false)
+  local args=(-p --add-dir "$snapshot" --setting-sources user --strict-mcp-config
+    --disable-slash-commands --no-session-persistence --tools "Read,Grep,Glob")
+  [[ -n "$system_prompt_file" && -f "$system_prompt_file" ]] && args+=(--append-system-prompt-file "$system_prompt_file")
+  [[ -n "$model" ]] && args+=(--model "$model")
+  args+=(--max-turns "$max_turns" --disallowedTools "$MRA_CLAUDE_DISALLOWED_TOOLS")
+  if [[ "$stream" == "true" ]]; then
+    ( cd "$trusted_cwd" && _review_without_github_credentials claude_invoke --stream "$tag" "${args[@]}" <"$claude_prompt_file" ) || claude_rc=$?
+  else
+    ( cd "$trusted_cwd" && _review_without_github_credentials claude_invoke "$tag" "${args[@]}" <"$claude_prompt_file" ) || claude_rc=$?
+  fi
+  # The prompt holds the diff under review and the snapshot holds the code; both leave with the call.
+  rm -f "$claude_prompt_file"
+  chmod -R u+w "$snapshot" 2>/dev/null || true
+  rm -rf "$snapshot" "$trusted_cwd"
+  return "$claude_rc"
+}
+
 _review_call_one_provider() {
   local stream="$1" tag="$2" provider="$3" prompt="$4" model="$5" project_dir="$6"
   local add_dirs="$7" max_turns="${8:-6}" system_prompt_file="${9:-}" prepared_snapshot="${10:-}"
   [[ -n "$model" ]] || model=$(review_provider_effective_model "$provider" "" false)
   case "$provider" in
     claude)
+      if [[ "${MRA_REVIEW_SANDBOXED_CONTEXT:-}" == "1" ]]; then
+        _review_call_claude_sanitized "$stream" "$tag" "$prompt" "$model" "$project_dir" "$max_turns" "$system_prompt_file" "$prepared_snapshot"
+        return
+      fi
       local _ad=()
       expand_add_dir_string _ad "$add_dirs" || return 1
       # `-p` with no prompt argument makes claude read it from stdin. Same

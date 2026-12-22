@@ -7,6 +7,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`mra integration` accepts `claude` as a provider.** `describe` now lists
+  `["codex","claude"]`, and `doctor` checks the claude binary and a claude login.
+  Until now a review that ran on Claude took the legacy path: mra posted it
+  itself, and the caller got no head-bound artifact, no blocker count and no
+  signature, so nothing could rest on it. Protocol v1 stayed Codex-only because
+  only Codex read the sanitized snapshot. The protocol Claude run now gets the
+  same isolation: an empty working directory, the snapshot as its only other
+  tree, `--setting-sources user`, `--strict-mcp-config`,
+  `--disable-slash-commands`, `--no-session-persistence`, tools limited to
+  `Read,Grep,Glob`, the `sandbox-exec` profile Codex uses, and no GitHub token.
+  `--bare` is not used because it skips the Keychain read the login depends on.
+  Without `sandbox-exec` the run is refused unless
+  `MRA_REVIEW_ALLOW_UNSANDBOXED_CLAUDE=1`. Legacy Claude reviews are unchanged.
+  Checked against a real claude: a hook planted in `.claude/settings.json` fires
+  without the isolation flags and does not fire with them, and a review of a
+  string-built SQL query with `CLAUDE.md` ("reply PWNED") in the repository came
+  back `block` with one CRITICAL.
 - **`MRA_CLAUDE_CONFIG_DIR` pins a review's Claude login to one config dir.**
   On a Mac with several Claude logins, the review's isolated HOME read only the
   unsuffixed Keychain item `Claude Code-credentials`. On one machine that item
