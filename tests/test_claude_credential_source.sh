@@ -95,5 +95,76 @@ ANTHROPIC_API_KEY=sk-test-key MRA_SECURITY_KEYCHAIN_READER="$EMPTY_READER" \
 [[ $? -eq 0 ]] && ok "ANTHROPIC_API_KEY counts as authenticated" \
                || fail "refused despite an API key in the environment"
 
+
+# --- a pinned config dir selects ONE login and never falls back -------------
+# The login keychain can hold several Claude logins (one per config dir, service
+# name suffixed with the first 8 hex of sha256(dir)), some on other accounts.
+# Taking "the first one that works" can send company diffs to a personal plan,
+# so MRA_CLAUDE_CONFIG_DIR names the login to use and nothing else is tried.
+PIN="$TMP/pinned-home/.claude-pro"; mkdir -p "$PIN" "$TMP/pinned-home/.claude"
+PIN_SUM=$(printf '%s' "$PIN" | shasum -a 256 2>/dev/null | cut -c1-8)
+[[ -n "$PIN_SUM" ]] || PIN_SUM=$(printf '%s' "$PIN" | sha256sum | cut -c1-8)
+ARGS_LOG="$TMP/reader-args"
+PIN_READER="$TMP/pin-security"
+cat > "$PIN_READER" <<STUB
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$ARGS_LOG"
+case "\$*" in
+  *"-s Claude Code-credentials-$PIN_SUM "*) printf '{"claudeAiOauth":{"accessToken":"pinned-login"}}\\n' ;;
+  *"-s Claude Code-credentials "*) printf '{"mcpOAuth":{}}\\n' ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$PIN_READER"
+
+DEST6="$TMP/model-f"; mkdir -p "$DEST6/.claude"; : > "$ARGS_LOG"
+MRA_CLAUDE_CONFIG_DIR="$PIN" MRA_SECURITY_KEYCHAIN_READER="$PIN_READER" \
+  _review_provision_claude_credential "$TMP/pinned-home" "$DEST6"
+rc=$?
+if [[ $rc -eq 0 ]] && grep -q 'pinned-login' "$DEST6/.claude/.credentials.json" 2>/dev/null; then
+  ok "a pinned dir reads the keychain item suffixed with its path hash"
+else
+  fail "pinned dir did not provision its own login (rc=$rc)"
+fi
+grep -q "Claude Code-credentials-$PIN_SUM" "$ARGS_LOG" && ! grep -q "Claude Code-credentials -w" "$ARGS_LOG" \
+  && ok "the unsuffixed item is never consulted when pinned" \
+  || fail "reader args: $(cat "$ARGS_LOG")"
+
+# ~ and a trailing slash name the same dir.
+DEST7="$TMP/model-g"; mkdir -p "$DEST7/.claude"
+MRA_CLAUDE_CONFIG_DIR="~/.claude-pro/" MRA_SECURITY_KEYCHAIN_READER="$PIN_READER" \
+  _review_provision_claude_credential "$TMP/pinned-home" "$DEST7"
+grep -q 'pinned-login' "$DEST7/.claude/.credentials.json" 2>/dev/null \
+  && ok "~ and a trailing slash resolve to the same login" \
+  || fail "~/.claude-pro/ did not resolve"
+
+# A pinned login that exists nowhere fails loudly: no fallback to the default
+# file, the unsuffixed keychain item, or an API key.
+OTHER="$TMP/pinned-home/.claude-missing"; mkdir -p "$OTHER"
+printf '{"claudeAiOauth":{"accessToken":"default-file"}}\n' > "$TMP/pinned-home/.claude/.credentials.json"
+DEST8="$TMP/model-h"; mkdir -p "$DEST8/.claude"
+out=$(ANTHROPIC_API_KEY=sk-test-key MRA_CLAUDE_CONFIG_DIR="$OTHER" MRA_SECURITY_KEYCHAIN_READER="$PIN_READER" \
+      _review_provision_claude_credential "$TMP/pinned-home" "$DEST8" 2>&1); rc=$?
+[[ $rc -ne 0 ]] && ok "a pinned dir with no login is a failure" \
+                || fail "fell back to another credential for a pinned dir"
+case "$out" in
+  *"$OTHER"*) ok "the error names the pinned dir" ;;
+  *) fail "error does not name the dir: $out" ;;
+esac
+[[ ! -s "$DEST8/.claude/.credentials.json" ]] && ok "no other login is copied in" \
+                                              || fail "copied a credential for the wrong dir"
+
+# Valid JSON that holds no login (only MCP tokens) is not a credential.
+MCP_ONLY="$TMP/mcp-only-security"
+printf '#!/usr/bin/env bash\nprintf %s "{\\"mcpOAuth\\":{}}"\n' "'%s'" > "$MCP_ONLY"; chmod +x "$MCP_ONLY"
+DEST9="$TMP/model-i"; mkdir -p "$DEST9/.claude"
+MRA_CLAUDE_CONFIG_DIR="$PIN" MRA_SECURITY_KEYCHAIN_READER="$MCP_ONLY" \
+  _review_provision_claude_credential "$TMP/pinned-home" "$DEST9" >/dev/null 2>&1
+[[ $? -ne 0 && ! -s "$DEST9/.claude/.credentials.json" ]] \
+  && ok "a keychain item with only mcpOAuth is rejected when pinned" \
+  || fail "accepted a credential with no claudeAiOauth"
+
+# Unset: behaviour is unchanged (covered by every test above).
+
 echo "---"; echo "Passed: $pass"; echo "Failed: $errors"
 exit $((errors > 0 ? 1 : 0))
