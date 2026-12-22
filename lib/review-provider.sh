@@ -369,6 +369,92 @@ _review_copy_auth_file() {
   chmod 600 "$target"
 }
 
+# The command that reads a Keychain item: the test seam, else macOS `security`.
+_review_keychain_reader() {
+  local reader="${MRA_SECURITY_KEYCHAIN_READER:-}"
+  if [[ -z "$reader" ]] && command -v security >/dev/null 2>&1; then
+    reader=security
+  fi
+  printf '%s' "$reader"
+}
+
+# The Keychain account the login is stored under: the OS user. Another item
+# shares the service name with account "unknown" and holds only MCP tokens, so a
+# lookup without -a can return it and the review then fails with "Not logged in".
+_review_keychain_account() {
+  printf '%s' "${USER:-$(id -un)}"
+}
+
+# _review_pinned_claude_config_dir <original-home>
+# The claude config dir named by MRA_CLAUDE_CONFIG_DIR, as claude itself spells
+# it (absolute, no trailing slash), or nothing when it is not set. `~` is
+# expanded against the operator's real home, which is no longer $HOME by the
+# time the review runs.
+_review_pinned_claude_config_dir() {
+  local original_home="$1" dir="${MRA_CLAUDE_CONFIG_DIR:-}"
+  [[ -n "$dir" ]] || return 0
+  # The value arrives from the environment, so a literal ~ is never expanded by
+  # the shell and has to be matched here.
+  # shellcheck disable=SC2088
+  case "$dir" in
+    "~") dir="$original_home" ;;
+    "~/"*) dir="$original_home/${dir#\~/}" ;;
+  esac
+  while [[ "$dir" == */ && "$dir" != "/" ]]; do dir="${dir%/}"; done
+  printf '%s' "$dir"
+}
+
+# _review_claude_keychain_service <config-dir> <original-home>
+# claude stores a non-default login under "Claude Code-credentials-<h>", where h
+# is the first 8 hex characters of sha256(<config dir path>). Checked on this
+# machine against ~/.claude-pro and ~/.claude-max.
+_review_claude_keychain_service() {
+  local dir="$1" original_home="$2" sum
+  # The default config dir keeps the plain name; only other dirs are suffixed.
+  if [[ "$dir" == "$original_home/.claude" ]]; then
+    printf 'Claude Code-credentials'
+    return
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    sum=$(printf '%s' "$dir" | shasum -a 256)
+  else
+    sum=$(printf '%s' "$dir" | sha256sum)
+  fi
+  printf 'Claude Code-credentials-%s' "${sum:0:8}"
+}
+
+# _review_provision_pinned_claude_credential <config-dir> <dest> <original-home>
+# Provision the login of ONE named config dir, from its credentials file or its
+# Keychain item, and nothing else. A Keychain can hold several logins on
+# different accounts; "first one that works" can send company diffs to a
+# personal plan, so a pinned dir never falls back to the default file, the
+# unsuffixed item, or ANTHROPIC_API_KEY. An item without claudeAiOauth (MCP
+# tokens only) is not a login and is refused here instead of failing later with
+# "Not logged in" on stdout.
+_review_provision_pinned_claude_credential() {
+  local dir="$1" dest="$2" original_home="$3" service reader
+  _review_copy_auth_file "$dir/.credentials.json" "$dest"
+  if [[ -s "$dest" ]] && jq -e '.claudeAiOauth' "$dest" >/dev/null 2>&1; then
+    return 0
+  fi
+  rm -f "$dest"
+
+  service=$(_review_claude_keychain_service "$dir" "$original_home")
+  reader=$(_review_keychain_reader)
+  if [[ -n "$reader" && -x "$(command -v "$reader" 2>/dev/null || echo "$reader")" ]]; then
+    mkdir -p "$(dirname "$dest")"
+    "$reader" find-generic-password -s "$service" -a "$(_review_keychain_account)" -w > "$dest" 2>/dev/null || true
+    chmod 600 "$dest" 2>/dev/null || true
+    if [[ -s "$dest" ]] && jq -e '.claudeAiOauth' "$dest" >/dev/null 2>&1; then
+      return 0
+    fi
+    rm -f "$dest"
+  fi
+
+  log_error "no claude login for MRA_CLAUDE_CONFIG_DIR=$dir: neither $dir/.credentials.json nor the Keychain item '$service' holds a claudeAiOauth credential. Log in with CLAUDE_CONFIG_DIR=$dir claude, or unset MRA_CLAUDE_CONFIG_DIR." "review" >&2
+  return 1
+}
+
 # _review_provision_claude_credential <original-home> <model-home>
 # Put the one credential claude needs into the isolated HOME.
 #
@@ -391,19 +477,24 @@ _review_provision_claude_credential() {
   local original_home="$1" model_home="$2"
   local dest="$model_home/.claude/.credentials.json"
 
+  local pinned
+  pinned=$(_review_pinned_claude_config_dir "$original_home")
+  if [[ -n "$pinned" ]]; then
+    _review_provision_pinned_claude_credential "$pinned" "$dest" "$original_home"
+    return
+  fi
+
   _review_copy_auth_file "$original_home/.claude/.credentials.json" "$dest"
   [[ -s "$dest" ]] && return 0
 
   # An API key in the environment authenticates on its own; nothing to copy.
   [[ -n "${ANTHROPIC_API_KEY:-}" ]] && return 0
 
-  local reader="${MRA_SECURITY_KEYCHAIN_READER:-}"
-  if [[ -z "$reader" ]] && command -v security >/dev/null 2>&1; then
-    reader=security
-  fi
+  local reader
+  reader=$(_review_keychain_reader)
   if [[ -n "$reader" && -x "$(command -v "$reader" 2>/dev/null || echo "$reader")" ]]; then
     mkdir -p "$(dirname "$dest")"
-    "$reader" find-generic-password -s "Claude Code-credentials" -w > "$dest" 2>/dev/null || true
+    "$reader" find-generic-password -s "Claude Code-credentials" -a "$(_review_keychain_account)" -w > "$dest" 2>/dev/null || true
     chmod 600 "$dest" 2>/dev/null || true
     if [[ -s "$dest" ]] && jq empty "$dest" >/dev/null 2>&1; then
       return 0

@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **`MRA_CLAUDE_CONFIG_DIR` pins a review's Claude login to one config dir.**
+  On a Mac with several Claude logins, the review's isolated HOME read only the
+  unsuffixed Keychain item `Claude Code-credentials`. On one machine that item
+  held MCP tokens and no login, so every Claude review ended in `Not logged in`
+  on stdout, and the Claude fallback never worked. The logins sit under
+  `Claude Code-credentials-<h>`, `<h>` being the first 8 hex of
+  `sha256(<config dir path>)`, and they belong to different accounts. A pinned
+  dir reads only its own file or item and never falls back to another login, the
+  unsuffixed item or an API key; a missing login fails with the dir named.
+  Unset keeps the previous lookup.
+- **The Keychain lookup for claude's login names the account.** Two items share
+  the service `Claude Code-credentials`: account `unknown` holds MCP tokens
+  only, and account `<os user>` holds the login. A lookup without `-a` returned
+  whichever came first, so even the default login failed with `Not logged in`.
+  The lookup now passes `-a <os user>`, for the plain item and the suffixed ones.
 - **`mra why <project> --capture-diff <base>...<head> [--json]` captures the
   history an offline review reads.** The integration review sets
   `MRA_WHY_OFFLINE`, so its `MRA_REVIEW_WHY` section quotes only evidence

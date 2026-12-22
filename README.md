@@ -623,6 +623,7 @@ are tunable:
 | `MRA_CLAUDE_MAX_RETRIES` | `2` | Extra attempts after the first when a claude call fails transiently or returns empty. |
 | `MRA_CLAUDE_RETRY_DELAY` | `3` | Initial backoff seconds between retries (doubles each attempt). |
 | `MRA_CLAUDE_BIN` | `claude` | Binary invoked by the wrapper (override / test-mock seam). |
+| `MRA_CLAUDE_CONFIG_DIR` | unset | Pin the Claude login a review uses to one config dir (for example `~/.claude-pro`). mra reads that dir's `.credentials.json`, or the Keychain item `Claude Code-credentials-<h>` where `<h>` is the first 8 hex of `sha256(<dir path>)`, and tries nothing else: no default file, no unsuffixed item, no `ANTHROPIC_API_KEY`. A Keychain can hold logins on several accounts, so set this wherever a review must not run on the wrong one. An item with no `claudeAiOauth` (MCP tokens only) is refused. The default dir (`~/.claude`) uses the plain item name. Unset keeps the previous lookup, which now also reads the item under the OS user's account (see CHANGELOG). |
 | `MRA_CODEX_BIN` | `codex` | Binary invoked for Codex review (override / test-mock seam). |
 | `MRA_REVIEW_PROVIDER` | config `review.providerMode` | Admin/CI provider override (`codex`, `claude`, `fallback`, `dual`). |
 | `MRA_REVIEW_ADMIN_OVERRIDE` | unset | Set `1` to allow a one-shot CLI `--provider` override even when config blocks user overrides. |
