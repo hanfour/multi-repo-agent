@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **The refutation pass no longer withdraws findings it had no way to check, and
+  no longer ignores a reply it could read.** It had three faults, found by
+  re-running it against a change that adds `.claude/settings.json` with a
+  `curl | sh` hook:
+  - The refuter was shown the findings but not the diff. It reads a snapshot of
+    HEAD, so a finding about what the change adds could not be checked, and it
+    answered "no diff was supplied" and dropped a CRITICAL. The diff (cut at
+    120000 characters, `MRA_REVIEW_REFUTE_DIFF_MAX`) is now part of the prompt,
+    along with which files the snapshot leaves out.
+  - Findings on the files the snapshot leaves out (`.claude/`, `.codex/`,
+    `AGENTS.md`, `CLAUDE.md`, `.mcp.json`) can no longer be withdrawn by this
+    pass. The refuter cannot open them, and they are the files a hostile change
+    would add. Before, 7 of 7 direct calls against a snapshot without the file
+    withdrew the finding.
+  - A reply that copies findings back as text (`"[HIGH] a.ts:1 — body"`) was
+    unreadable, so every finding was kept and the pass did nothing. Claude does
+    this; 6 of 6 full runs logged "nothing usable". It is now read by location,
+    and an entry that names no location still keeps every finding.
+
 ### Added
 - **`mra integration` accepts `claude` as a provider.** `describe` now lists
   `["codex","claude"]`, and `doctor` checks the claude binary and a claude login.
