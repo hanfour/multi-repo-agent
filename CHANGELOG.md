@@ -33,8 +33,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `RUN_INVALID` and exit 3. When a provider's quota ends, every review comes
     back "inconclusive" with no findings and no error; two batches like that
     were nearly read as results.
-  - It reads `result.json` artifacts only. Nothing in it calls a model or
-    GitHub; the runner that produces the artifacts is not part of this change.
+  - `run` produces the artifacts: it replays each pull request through
+    `mra integration review` at the commit its labelled comment was written
+    against (the final head usually already holds the fix), from a throwaway
+    `--shared` clone, with the title and description as the only context (the
+    discussion holds the earlier review's answers). It reads from GitHub and
+    posts nothing, moves no ref in the source clone, skips pull requests that
+    already have an artifact, and removes each checkout when its review ends
+    (325 left in place once filled a disk). `--ws-root` puts the checkouts on
+    another volume.
+  - The other commands read `result.json` artifacts only and call neither a
+    model nor GitHub.
 
 ### Fixed
 - **The refutation pass no longer withdraws findings it had no way to check, and
