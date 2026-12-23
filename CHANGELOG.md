@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **`scripts/review-eval.sh`: judge a change to the reviewer against findings a
+  person answered, and refuse it unless the gain shows on pull requests it was
+  not tuned against.** The backtest measures what a later fix commit repaired;
+  it cannot tell a real extra finding from a false one. This uses the answered
+  review comments instead: one a person accepted is a blocker to find again,
+  one they rejected is a false positive not to repeat.
+  - `sample` builds the labelled set from the feedback stores. A comment that
+    appears in several stores counts once, and one whose label differs between
+    them is dropped (measured: 358 labelled rows for 127 comments). Each pull
+    request is assigned to `tune` or `holdout` by a function of its repository
+    and number, so it never changes sides as the set grows.
+  - `score` reports, per label, whether a blocker landed on the line, in the
+    file, at the location but below HIGH, or nowhere.
+  - `stability` compares two passes of one arm: verdicts that changed, blockers
+    that came back.
+  - `gate` takes two passes of a baseline and two of a candidate and accepts the
+    candidate only if its worse pass beats the baseline's better one on both
+    sets, with no more repeats of rejected findings and no more changed
+    verdicts. Measured on four prompt variants: one reached 10 of 25 on the
+    tuning set against a baseline of 6 and scored the baseline's 3 of 16 on the
+    holdout set.
+  - A batch with a missing result, or with more than a fifth of its reviews
+    lacking a verdict (`MRA_REVIEW_EVAL_MAX_INCONCLUSIVE`), is refused with
+    `RUN_INVALID` and exit 3. When a provider's quota ends, every review comes
+    back "inconclusive" with no findings and no error; two batches like that
+    were nearly read as results.
+  - It reads `result.json` artifacts only. Nothing in it calls a model or
+    GitHub; the runner that produces the artifacts is not part of this change.
+
 ### Fixed
 - **The refutation pass no longer withdraws findings it had no way to check, and
   no longer ignores a reply it could read.** It had three faults, found by
