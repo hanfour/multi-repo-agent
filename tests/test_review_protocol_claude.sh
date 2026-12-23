@@ -59,6 +59,17 @@ ls -A . > "$rec/cwd-listing"
 if [[ -n "${STUB_PROBE_FILE:-}" ]]; then
   if cat "$STUB_PROBE_FILE" >/dev/null 2>&1; then echo readable > "$rec/probe"; else echo denied > "$rec/probe"; fi
 fi
+# claude reports these on STDOUT and exits 1; the sentences are the ones it printed.
+case "${STUB_MODE:-ok}" in
+  auth)     echo "Failed to authenticate: OAuth session expired and could not be refreshed"; exit 1 ;;
+  revoked)  echo "Failed to authenticate: OAuth token revoked. Log in again."; exit 1 ;;
+  nologin)  echo "Not logged in · Please run /login"; exit 1 ;;
+  limit)    echo "You've hit your 5-hour limit · resets 7pm (Asia/Taipei)"; exit 1 ;;
+  lookalike)
+    printf '{"status":"CHANGES_REQUESTED","summary":"the handler logs: Failed to authenticate: OAuth token revoked","comments":[]}\n'
+    printf 'Failed to authenticate: OAuth token revoked. Log in again.\n%.0s' 1
+    head -c 600 /dev/zero | tr '\0' 'x'; echo; exit 1 ;;
+esac
 if [[ "${STUB_MODE:-ok}" == "fail" ]]; then
   echo "SECRET-PROVIDER-WORDS rate limited" >&2
   exit 1
@@ -167,6 +178,29 @@ if grep -q "SECRET-PROVIDER-WORDS" "$TMP/result-fail.json" 2>/dev/null; then
 else
   pass "the artifact carries a fixed sentence, not provider output"
 fi
+
+# --- Why claude failed: a login that stopped working, or a usage limit ---
+# Measured: 55 reviews in a row failed with "OAuth session expired and could not
+# be refreshed", and 94 with "You've hit your 5-hour limit". Every artifact said
+# invalid_output, "provider output was not a valid structured review": claude
+# had no failure reasons at all, so each one fell through to the last default.
+# The caller could not tell a login to renew from a review to retry.
+fail_code() { # <mode> → "code retryable"
+  rm -f "$TMP/result-why.json"
+  run_review "$TMP/home" "$TMP/result-why.json" STUB_MODE="$1" MRA_CLAUDE_MAX_RETRIES=0 >/dev/null 2>&1 || true
+  jq -r '.errors[0] | "\(.code) \(.retryable)"' "$TMP/result-why.json" 2>/dev/null
+}
+[[ "$(fail_code auth)" == "provider_account false" ]] && pass "an expired login is an account failure, not to be retried" || fail "expired login: $(fail_code auth)"
+grep -qi "log in" "$TMP/result-why.json" && pass "the artifact says to log in again" || fail "no instruction to log in: $(jq -c '.errors' "$TMP/result-why.json")"
+grep -q "could not be refreshed" "$TMP/result-why.json" && fail "the artifact copied claude's own words" || pass "the login failure is a fixed sentence too"
+[[ "$(fail_code revoked)" == "provider_account false" ]] && pass "a revoked token is an account failure" || fail "revoked token: $(fail_code revoked)"
+[[ "$(fail_code nologin)" == "provider_account false" ]] && pass "not logged in is an account failure" || fail "not logged in: $(fail_code nologin)"
+[[ "$(fail_code limit)" == "provider_unavailable true" ]] && pass "a usage limit is the provider being unavailable; a later retry may work" || fail "usage limit: $(fail_code limit)"
+grep -q "7pm" "$TMP/result-why.json" && fail "the artifact copied claude's own words" || pass "the usage-limit failure is a fixed sentence too"
+[[ "$(jq -r '.analysis.verdict' "$TMP/result-why.json")" == inconclusive ]] && pass "a usage limit is still an inconclusive review" || fail "verdict after a usage limit: $(jq -c '.analysis' "$TMP/result-why.json")"
+# Long output that merely contains the sentence is a review that broke, not a login report.
+case "$(fail_code lookalike)" in provider_account*|provider_unavailable*) fail "review output quoting the sentence was read as a login failure: $(fail_code lookalike)" ;; *) pass "review output that quotes the sentence is not a login failure" ;; esac
+case "$(fail_code fail)" in provider_account*) fail "an unrelated failure was called an account failure" ;; *) pass "an unrelated failure keeps its own reason" ;; esac
 
 # --- Without a sandbox, claude does not run unless the operator says so ---
 if command -v sandbox-exec >/dev/null 2>&1; then

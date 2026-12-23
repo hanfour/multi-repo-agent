@@ -224,3 +224,40 @@ claude_invoke() {
     return "$ec"
   done
 }
+
+# _claude_failure_reason <output of a failed call> → account | usage_limit | nothing.
+#
+# claude says why it could not run in one short line on STDOUT and exits
+# non-zero. Without this every such failure reached the review artifact as
+# invalid_output ("not a valid structured review"): measured, 55 reviews that
+# failed on an expired login and 94 on a usage limit all said so, and the caller
+# could not tell a login to renew from a review to retry.
+#
+# Only a short message that BEGINS with one of claude's own sentences counts.
+# A review that broke off can quote the same words from the code under review;
+# it is long, and it does not start with them.
+_claude_failure_reason() {
+  local text="$1"
+  text="${text#"${text%%[![:space:]]*}"}"
+  [[ ${#text} -le 400 ]] || return 0
+  case "$text" in
+    "Failed to authenticate"*|"Not logged in"*|"Invalid API key"*|"OAuth token"*) echo account ;;
+    "You've hit your "*limit*|"Claude usage limit reached"*|"Claude AI usage limit reached"*) echo usage_limit ;;
+  esac
+  return 0
+}
+
+# _claude_failure_json <reason>: {code, retryable, message}, as _codex_failure_json
+# does for codex. Fixed sentences: nothing claude printed reaches the artifact.
+_claude_failure_json() {
+  local code retryable message
+  case "$1" in
+    claude_account) code=provider_account retryable=false
+      message="the claude login is missing, expired or revoked; log in again (claude, then /login) on the machine that runs the review, or give it a long-lived token" ;;
+    claude_usage_limit) code=provider_unavailable retryable=true
+      message="the claude account has reached its usage limit; a retry after the limit resets may succeed" ;;
+    *) return 0 ;;
+  esac
+  jq -cn --arg code "$code" --argjson retryable "$retryable" --arg message "$message" \
+    '{code: $code, retryable: $retryable, message: $message}'
+}

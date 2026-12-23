@@ -7,6 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- **A claude review that fails on its login or on a usage limit now says so.**
+  claude had no failure reasons at all, so every failure reached the artifact
+  as `invalid_output`, "provider output was not a valid structured review".
+  Measured: 55 reviews in a row that failed with "OAuth session expired and
+  could not be refreshed" and 94 with "You've hit your 5-hour limit" all carried
+  that code, and the caller could not tell a login to renew from a review to
+  retry. An expired, revoked or missing login is now `provider_account`
+  (not retryable, with an instruction to log in again) and a usage limit is
+  `provider_unavailable` (retryable). The artifact carries a fixed sentence,
+  never claude's own words; only a short message that begins with one of
+  claude's sentences is recognised, so review output quoting them is not.
 - **`review-eval.sh` evaluates one review per commit, not one per pull
   request.** A pull request is reviewed on every push, so its labelled comments
   were written against different commits. The replay reviewed one commit and

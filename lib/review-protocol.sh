@@ -129,6 +129,7 @@ _review_protocol_failure() {
   reason=$(jq -r 'select(type == "object" and .kind == "provider" and .call == "review" and .outcome == "failed")
     | .reason | strings' <<<"$records" 2>/dev/null | tail -1) || reason=""
   failure=$(_codex_failure_json "$reason")
+  [[ -n "$failure" ]] || failure=$(_claude_failure_json "$reason")
   if [[ -n "$failure" ]]; then
     printf '%s\n' "$failure"; return
   fi
