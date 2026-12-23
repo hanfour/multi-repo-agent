@@ -191,7 +191,7 @@ _review_protocol_preflight() {
   fi
   if [[ "$provider" == "claude" ]] && ! _review_protocol_claude_auth_ready; then
     jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
-      message:"claude review requires a claude login (~/.claude/.credentials.json, the macOS Keychain item, or ANTHROPIC_API_KEY)"}'
+      message:"claude review requires a claude login that has not expired (~/.claude/.credentials.json, the macOS Keychain item, or ANTHROPIC_API_KEY) or a long-lived token (CLAUDE_CODE_OAUTH_TOKEN, from claude setup-token); an expired login is renewed by opening claude on the machine that runs the review"}'
   fi
 }
 
