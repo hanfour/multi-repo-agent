@@ -966,7 +966,15 @@ _review_call_claude_sanitized() {
   if [[ "$stream" == "true" ]]; then
     ( cd "$trusted_cwd" && _review_without_github_credentials claude_invoke --stream "$tag" "${args[@]}" <"$claude_prompt_file" ) || claude_rc=$?
   else
-    ( cd "$trusted_cwd" && _review_without_github_credentials claude_invoke "$tag" "${args[@]}" <"$claude_prompt_file" ) || claude_rc=$?
+    local claude_out claude_reason
+    claude_out=$( cd "$trusted_cwd" && _review_without_github_credentials claude_invoke "$tag" "${args[@]}" <"$claude_prompt_file" ) || claude_rc=$?
+    if [[ "$claude_rc" -ne 0 ]]; then
+      # Recorded here, in mra's own process: the model's process has no access to the record.
+      claude_reason=$(_claude_failure_reason "$claude_out")
+      [[ -z "$claude_reason" ]] || _review_run_record "$(jq -cn --arg call "$tag" --arg reason "claude_$claude_reason" \
+        '{kind:"provider", call:$call, outcome:"failed", reason:$reason}')"
+    fi
+    printf '%s' "$claude_out"
   fi
   # The prompt holds the diff under review and the snapshot holds the code; both leave with the call.
   rm -f "$claude_prompt_file"
