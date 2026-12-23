@@ -88,6 +88,59 @@ if grep -q "1 comment.* conflicting" "$TMP/cli-both.out"; then ok "cli: says how
 n_hold=0; for i in $(seq 1 300); do [[ "$(review_eval_split acme/app "$i")" == "holdout" ]] && n_hold=$((n_hold+1)); done
 if (( n_hold > 70 && n_hold < 130 )); then ok "sample: about a third goes to holdout ($n_hold of 300)"; else fail "sample: holdout share off ($n_hold of 300)"; fi
 
+# ---------- pin: one review per commit ----------
+# A pull request is reviewed again on every push, so its labelled comments were
+# written against different commits. Measured: 7 of 46 pull requests, and 9 of
+# 41 accepted labels belonged to a commit other than the one replayed. The
+# reviewer was being marked down for code it was never shown.
+PBIN="$TMP/pinbin"; mkdir -p "$PBIN"; PIN_LOG="$TMP/pin-gh.log"; : > "$PIN_LOG"
+C1=1111111111111111111111111111111111111111; C2=2222222222222222222222222222222222222222
+cat > "$PBIN/gh" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> "$PIN_LOG"
+case "\$*" in
+  "api repos/acme/app/pulls/comments/1"|"api repos/acme/app/pulls/comments/3") printf '{"original_commit_id":"$C1"}' ;;
+  "api repos/acme/app/pulls/comments/2") printf '{"original_commit_id":"$C2"}' ;;
+  "api repos/acme/app/pulls/comments/4") printf '{"original_commit_id":"$C1"}' ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$PBIN/gh"
+cat > "$TMP/unpinned.json" <<'J'
+[{"repo":"acme/app","pr":1,"split":"holdout","items":[
+   {"path":"a.rb","line":10,"sev":"HIGH","label":"accepted","comment_id":1},
+   {"path":"b.rb","line":50,"sev":"HIGH","label":"accepted","comment_id":2},
+   {"path":"c.rb","line":5,"sev":"HIGH","label":"rejected","comment_id":3}]},
+ {"repo":"acme/app","pr":2,"split":"tune","items":[
+   {"path":"d.rb","line":7,"sev":"CRITICAL","label":"accepted","comment_id":4}]}]
+J
+pinned=$(PATH="$PBIN:$PATH" review_eval_pin "$TMP/unpinned.json")
+eq "pin: a pull request with labels on two commits becomes two reviews" "$(jq 'length' <<<"$pinned")" "3"
+eq "pin: each review carries its commit" "$(jq -c '[.[] | select(.pr==1) | .commit] | sort' <<<"$pinned")" "[\"$C1\",\"$C2\"]"
+eq "pin: each label goes with the commit it was written against" \
+  "$(jq -c '[.[] | select(.commit=="'$C1'" and .pr==1) | .items[].comment_id]' <<<"$pinned")" "[1,3]"
+eq "pin: both reviews of one pull request stay on the same side of the split" \
+  "$(jq -c '[.[] | select(.pr==1) | .split] | unique' <<<"$pinned")" '["holdout"]'
+if PATH="$PBIN:$PATH" "$EVAL" pin --sample "$TMP/unpinned.json" --out "$TMP/pinned.json" >/dev/null 2>&1 && [[ "$(jq 'length' "$TMP/pinned.json")" == "3" ]]; then ok "cli: pin writes the pinned sample"; else fail "cli: pin did not write the pinned sample"; fi
+jq '.[1].items[0].comment_id = 99' "$TMP/unpinned.json" > "$TMP/unpinned-bad.json"; echo keep > "$TMP/pin-out.json"
+PATH="$PBIN:$PATH" "$EVAL" pin --sample "$TMP/unpinned-bad.json" --out "$TMP/pin-out.json" > "$TMP/pin-bad.out" 2>&1
+eq "pin: a comment whose commit cannot be found stops the pin; the output file is untouched" "$?-$(cat "$TMP/pin-out.json")" "1-keep"
+if grep -q "acme/app#2" "$TMP/pin-bad.out" && grep -q "99" "$TMP/pin-bad.out"; then ok "pin: names the pull request and the comment"; else fail "pin: does not say which comment ($(cat "$TMP/pin-bad.out"))"; fi
+
+# Scored per commit: a finding in one commit's review says nothing about the other's label.
+RP="$TMP/rpin"
+mkpin() { local d="$RP/acme__app-$1-${2:0:12}"; mkdir -p "$d"; jq -n --arg v "$3" --argjson f "$4" '{analysis:{status:"complete",verdict:$v},findings:$f}' > "$d/result.json"; }
+mkpin 1 "$C1" block '[{"path":"b.rb","line":50,"severity":"HIGH","body":"the other commit'"'"'s label, reported here"}]'
+mkpin 1 "$C2" pass '[]'
+mkpin 2 "$C1" pass '[]'
+sp=$(review_eval_score "$TMP/pinned.json" "$RP" all 15)
+eq "pinned score: one row per reviewed commit" "$(jq '.prs' <<<"$sp")" "3"
+eq "pinned score: a label is only matched in its own commit's review" "$(jq -c '[.accepted.line,.accepted.miss]' <<<"$sp")" "[0,3]"
+eq "pinned score: that blocker is unlabelled in the review it appeared in" "$(jq '.unlabelled_blockers' <<<"$sp")" "1"
+rm -rf "$RP/acme__app-1-${C2:0:12}"
+out=$(review_eval_score "$TMP/pinned.json" "$RP" all 15 2>&1)
+if [[ "$out" == *"acme/app#1@${C2:0:12}"* ]]; then ok "pinned score: a missing result is named with its commit"; else fail "pinned score: missing result not named with commit ($out)"; fi
+
 # ---------- score ----------
 SAMPLE="$TMP/sample.json"
 cat > "$SAMPLE" <<'J'

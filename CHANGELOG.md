@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- **`review-eval.sh` evaluates one review per commit, not one per pull
+  request.** A pull request is reviewed on every push, so its labelled comments
+  were written against different commits. The replay reviewed one commit and
+  scored every label against it: on the first sample, 7 of 46 pull requests had
+  labels on more than one commit, and 9 of 41 accepted labels belonged to a
+  commit other than the one replayed. The reviewer was marked down for code it
+  had not been shown. `pin` now reads each comment's commit from GitHub and
+  splits the sample into one entry per (pull request, commit); `run` replays
+  each entry at its commit, refuses a sample that was not pinned, and no longer
+  looks comments up itself; `score` matches a label only in its own commit's
+  review. Run directories are named `<owner>__<repo>-<N>-<commit>`. Results
+  measured before this change understate recall.
 - **`review-eval.sh run` keeps an "inconclusive" artifact instead of deleting
   it.** `mra integration review` exits non-zero and still writes a signed
   artifact when the provider did not finish. The runner treated the exit code
