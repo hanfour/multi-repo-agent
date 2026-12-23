@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **`review-eval.sh run` keeps an "inconclusive" artifact instead of deleting
+  it.** `mra integration review` exits non-zero and still writes a signed
+  artifact when the provider did not finish. The runner treated the exit code
+  as failure and removed the artifact, so one unfinished review out of 46 made
+  the whole batch unscorable and discarded the artifact's own reason. The
+  artifact now decides; a pull request fails only when no usable artifact was
+  written. An inconclusive result is not retried on resume.
+
 ### Added
 - **`scripts/review-eval.sh`: judge a change to the reviewer against findings a
   person answered, and refuse it unless the gain shows on pull requests it was

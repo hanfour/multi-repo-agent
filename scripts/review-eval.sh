@@ -72,7 +72,10 @@ run_one() {
   rm -f "$d/result.json" "$d/events.jsonl"
   ( cd "$d" && env -u MRA_REVIEW_WHY perl -e 'alarm shift; exec @ARGV' "$_EVAL_TIMEOUT" "$_EVAL_MRA" integration review \
       --request "$d/request.json" --result "$d/result.json" --events "$d/events.jsonl" ) > "$d/out.log" 2>&1 || rc=$?
-  if [[ $rc -ne 0 ]] || ! jq -e '.analysis.verdict' "$d/result.json" >/dev/null 2>&1; then
+  # The artifact decides, not the exit code: mra exits non-zero with a signed
+  # "inconclusive" artifact when the provider did not finish, and that is this
+  # pull request's result. score refuses the batch if too many are like it.
+  if ! jq -e '.analysis.verdict' "$d/result.json" >/dev/null 2>&1; then
     rm -f "$d/result.json"
     echo "failed $repo#$pr: the review exited $rc without a usable artifact (see $d/out.log)"; return 1
   fi
