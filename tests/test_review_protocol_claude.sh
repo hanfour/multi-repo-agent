@@ -44,6 +44,8 @@ pwd -P > "$rec/cwd"
 printf '%s\n' "$@" > "$rec/args"
 printf '%s' "${GH_TOKEN:-unset}" > "$rec/gh_token"
 cat > "$rec/prompt"
+printf '%s' "${CLAUDE_CODE_OAUTH_TOKEN:-unset}" > "$rec/oauth_token"
+if [[ -f "$HOME/.claude/.credentials.json" ]]; then cat "$HOME/.claude/.credentials.json" > "$rec/creds"; else echo none > "$rec/creds"; fi
 # Look inside every --add-dir while it still exists.
 dirs=()
 while (($#)); do
@@ -201,6 +203,79 @@ grep -q "7pm" "$TMP/result-why.json" && fail "the artifact copied claude's own w
 # Long output that merely contains the sentence is a review that broke, not a login report.
 case "$(fail_code lookalike)" in provider_account*|provider_unavailable*) fail "review output quoting the sentence was read as a login failure: $(fail_code lookalike)" ;; *) pass "review output that quotes the sentence is not a login failure" ;; esac
 case "$(fail_code fail)" in provider_account*) fail "an unrelated failure was called an account failure" ;; *) pass "an unrelated failure keeps its own reason" ;; esac
+
+# --- The login the isolated run is given ---
+# Measured: the isolated run was handed a copy of the operator's rotating login.
+# When the access token ran out mid-batch, a review refreshed it inside its
+# throwaway HOME; the new tokens were deleted with that HOME, and the Keychain
+# kept a refresh token that had been used up. 55 reviews failed and the operator
+# had to log in again. So the copy carries no refresh token, an expired copy is
+# refused before claude runs, and a long-lived token is used when there is one.
+future=$(( ($(date +%s) + 3600) * 1000 )); past=$(( ($(date +%s) - 60) * 1000 ))
+mkdir -p "$TMP/home-rot/.claude" "$TMP/home-exp/.claude"
+printf '{"claudeAiOauth":{"accessToken":"acc-1","refreshToken":"REFRESH-SECRET","expiresAt":%s},"mcpOAuth":{"x":1}}\n' "$future" > "$TMP/home-rot/.claude/.credentials.json"
+printf '{"claudeAiOauth":{"accessToken":"acc-1","refreshToken":"REFRESH-SECRET","expiresAt":%s}}\n' "$past" > "$TMP/home-exp/.claude/.credentials.json"
+
+rm -f "$TMP/rec/creds" "$TMP/result-rot.json"
+run_review "$TMP/home-rot" "$TMP/result-rot.json" >/dev/null 2>&1 || true
+[[ "$(jq -r '.analysis.status' "$TMP/result-rot.json" 2>/dev/null)" == complete ]] && pass "a login that has not expired still reviews" || fail "rotating login: $(cat "$TMP/result-rot.json" 2>/dev/null | head -c 300)"
+[[ "$(jq -r '.claudeAiOauth.accessToken' "$TMP/rec/creds" 2>/dev/null)" == acc-1 ]] && pass "the copy keeps the access token" || fail "copy lost the access token: $(cat "$TMP/rec/creds" 2>/dev/null)"
+grep -q "REFRESH-SECRET" "$TMP/rec/creds" 2>/dev/null && fail "the isolated run was given the refresh token" || pass "the copy carries no refresh token"
+grep -q "REFRESH-SECRET" "$TMP/home-rot/.claude/.credentials.json" && pass "the operator's own file is untouched" || fail "the operator's credentials file was rewritten"
+
+rm -f "$TMP/rec/args" "$TMP/result-exp.json"
+run_review "$TMP/home-exp" "$TMP/result-exp.json" >/dev/null 2>&1 || true
+[[ ! -f "$TMP/rec/args" ]] && pass "an expired login never reaches claude" || fail "claude ran on an expired login"
+[[ "$(jq -r '.errors[0] | "\(.code) \(.retryable)"' "$TMP/result-exp.json" 2>/dev/null)" == "provider_auth_missing false" ]] && pass "an expired login is refused before the review" || fail "expired login: $(jq -c '.errors' "$TMP/result-exp.json" 2>/dev/null)"
+grep -qi "expired" "$TMP/result-exp.json" 2>/dev/null && pass "the refusal says the login expired" || fail "refusal does not say why: $(jq -c '.errors' "$TMP/result-exp.json" 2>/dev/null)"
+
+# A login read from the Keychain is a copy too.
+cat > "$TMP/bin/keychain-login" <<KC
+#!/usr/bin/env bash
+svc=""; while ((\$#)); do [[ "\$1" == "-s" ]] && svc="\$2"; shift; done
+[[ "\$svc" == "Claude Code-credentials" ]] || exit 44
+printf '{"claudeAiOauth":{"accessToken":"acc-kc","refreshToken":"REFRESH-SECRET","expiresAt":$future}}\n'
+KC
+chmod +x "$TMP/bin/keychain-login"
+rm -f "$TMP/rec/creds"
+run_review "$TMP/emptyhome" "$TMP/result-kc.json" MRA_SECURITY_KEYCHAIN_READER="$TMP/bin/keychain-login" >/dev/null 2>&1 || true
+[[ "$(jq -r '.claudeAiOauth.accessToken' "$TMP/rec/creds" 2>/dev/null)" == acc-kc ]] && ! grep -q "REFRESH-SECRET" "$TMP/rec/creds" \
+  && pass "a Keychain login is copied without its refresh token" || fail "keychain copy: $(cat "$TMP/rec/creds" 2>/dev/null)"
+
+# A long-lived token (claude setup-token) does not rotate: it is used as it is.
+rm -f "$TMP/rec/creds" "$TMP/rec/oauth_token" "$TMP/result-tok.json" "$TMP/events.jsonl"
+run_review "$TMP/home-rot" "$TMP/result-tok.json" CLAUDE_CODE_OAUTH_TOKEN=LONG-LIVED-TOKEN > "$TMP/tok.out" 2>&1 || true
+[[ "$(jq -r '.analysis.status' "$TMP/result-tok.json" 2>/dev/null)" == complete ]] && pass "a long-lived token reviews" || fail "token review: $(head -c 300 "$TMP/result-tok.json" 2>/dev/null)"
+[[ "$(cat "$TMP/rec/oauth_token" 2>/dev/null)" == LONG-LIVED-TOKEN ]] && pass "claude receives the long-lived token" || fail "token seen by claude: $(cat "$TMP/rec/oauth_token" 2>/dev/null)"
+[[ "$(cat "$TMP/rec/creds" 2>/dev/null)" == none ]] && pass "with a token, the rotating login is not copied at all" || fail "login copied next to the token"
+grep -q "LONG-LIVED-TOKEN" "$TMP/result-tok.json" "$TMP/events.jsonl" "$TMP/tok.out" 2>/dev/null && fail "the token was written to the artifact, the events or the log" || pass "the token appears in no output"
+
+cat > "$TMP/bin/keychain-token" <<'KC'
+#!/usr/bin/env bash
+svc=""; while (($#)); do [[ "$1" == "-s" ]] && svc="$2"; shift; done
+[[ "$svc" == "mra-claude-oauth-token" ]] || exit 44
+echo KEYCHAIN-TOKEN
+KC
+chmod +x "$TMP/bin/keychain-token"
+rm -f "$TMP/rec/oauth_token" "$TMP/rec/creds"
+run_review "$TMP/home-exp" "$TMP/result-kt.json" MRA_SECURITY_KEYCHAIN_READER="$TMP/bin/keychain-token" >/dev/null 2>&1 || true
+[[ "$(cat "$TMP/rec/oauth_token" 2>/dev/null)" == KEYCHAIN-TOKEN && "$(cat "$TMP/rec/creds" 2>/dev/null)" == none ]] \
+  && pass "a token stored in the Keychain is used, even next to an expired login" || fail "keychain token: $(cat "$TMP/rec/oauth_token" 2>/dev/null) / $(jq -c '.errors' "$TMP/result-kt.json" 2>/dev/null)"
+doctor=$(env -u ANTHROPIC_API_KEY HOME="$TMP/emptyhome" USER=tester MRA_SECURITY_KEYCHAIN_READER="$TMP/bin/keychain-token" MRA_CONFIG="$TMP/config.json" MRA_CLAUDE_BIN="$TMP/bin/claude" \
+  "$ROOT/bin/mra.sh" integration doctor --request "$TMP/request.json" --json 2>/dev/null) || true
+[[ "$(jq -r .ready <<<"$doctor" 2>/dev/null)" == true ]] && pass "doctor is ready with only a stored token" || fail "doctor with a token: $doctor"
+
+rm -f "$TMP/rec/args"
+run_review "$TMP/home-rot" "$TMP/result-bad.json" CLAUDE_CODE_OAUTH_TOKEN="two words" >/dev/null 2>&1 || true
+[[ ! -f "$TMP/rec/args" ]] && pass "a malformed token is refused, not silently replaced by the login" || fail "claude ran with a malformed token"
+
+# A pinned config dir names one account; a token from elsewhere must not override it.
+mkdir -p "$TMP/pinned"; cp "$TMP/home-rot/.claude/.credentials.json" "$TMP/pinned/.credentials.json"
+rm -f "$TMP/rec/oauth_token" "$TMP/rec/creds"
+run_review "$TMP/emptyhome" "$TMP/result-pin.json" MRA_CLAUDE_CONFIG_DIR="$TMP/pinned" CLAUDE_CODE_OAUTH_TOKEN=LONG-LIVED-TOKEN >/dev/null 2>&1 || true
+[[ "$(cat "$TMP/rec/oauth_token" 2>/dev/null)" == unset && "$(jq -r '.claudeAiOauth.accessToken' "$TMP/rec/creds" 2>/dev/null)" == acc-1 ]] \
+  && pass "a pinned config dir uses its own login, not the token" || fail "pinned: token=$(cat "$TMP/rec/oauth_token" 2>/dev/null) creds=$(cat "$TMP/rec/creds" 2>/dev/null)"
+grep -q "REFRESH-SECRET" "$TMP/rec/creds" 2>/dev/null && fail "the pinned copy kept the refresh token" || pass "the pinned copy carries no refresh token either"
 
 # --- Without a sandbox, claude does not run unless the operator says so ---
 if command -v sandbox-exec >/dev/null 2>&1; then

@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- **A claude review can no longer cost the operator their login.** The isolated
+  run was handed a full copy of the login. Measured: when the access token ran
+  out mid-batch, a review renewed it inside its throwaway HOME, the new tokens
+  were deleted with that HOME, and the Keychain kept a refresh token that had
+  been used up. The next 55 reviews failed and the operator had to log in
+  again. The copy now carries no refresh token, so only the operator's own
+  `claude` renews the login, and a copy that has already expired is refused
+  before the review (`provider_auth_missing`, with the reason).
 - **A claude review that fails on its login or on a usage limit now says so.**
   claude had no failure reasons at all, so every failure reached the artifact
   as `invalid_output`, "provider output was not a valid structured review".
@@ -39,6 +47,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   written. An inconclusive result is not retried on resume.
 
 ### Added
+- **Long-lived token for claude reviews.** `CLAUDE_CODE_OAUTH_TOKEN`, or the
+  Keychain item `mra-claude-oauth-token`, holds the token `claude setup-token`
+  prints. A review then uses it and copies no login, so an unattended reviewer
+  does not depend on someone having opened `claude` recently. A value that
+  cannot be a token is refused instead of falling back to the login.
 - **`scripts/review-eval.sh`: judge a change to the reviewer against findings a
   person answered, and refuse it unless the gain shows on pull requests it was
   not tuned against.** The backtest measures what a later fix commit repaired;

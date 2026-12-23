@@ -293,6 +293,17 @@ _review_without_github_credentials() {
         "$model_home" "${_sandbox_roots[@]}" || return 1
     else
       _review_provision_claude_credential "$original_home" "$model_home" || return 1
+      # The token reaches claude through its environment and nowhere else. With
+      # none provisioned (a pinned config dir, a copied login), one inherited
+      # from the caller must not override the login that was chosen.
+      local claude_token_file
+      claude_token_file=$(_review_claude_token_file "$model_home")
+      if [[ -s "$claude_token_file" ]]; then
+        CLAUDE_CODE_OAUTH_TOKEN=$(cat "$claude_token_file"); export CLAUDE_CODE_OAUTH_TOKEN
+      else
+        unset CLAUDE_CODE_OAUTH_TOKEN
+      fi
+      rm -f "$claude_token_file"
       # A claude review whose artifact promises a sandboxed run gets the same
       # outer sandbox as codex: no reading the operator's credentials, no
       # writing outside this review's own directories. The profile reaches
@@ -457,7 +468,7 @@ _review_provision_pinned_claude_credential() {
   local dir="$1" dest="$2" original_home="$3" service reader
   _review_copy_auth_file "$dir/.credentials.json" "$dest"
   if [[ -s "$dest" ]] && jq -e '.claudeAiOauth' "$dest" >/dev/null 2>&1; then
-    return 0
+    _review_isolate_claude_login "$dest"; return
   fi
   rm -f "$dest"
 
@@ -468,7 +479,7 @@ _review_provision_pinned_claude_credential() {
     "$reader" find-generic-password -s "$service" -a "$(_review_keychain_account)" -w > "$dest" 2>/dev/null || true
     chmod 600 "$dest" 2>/dev/null || true
     if [[ -s "$dest" ]] && jq -e '.claudeAiOauth' "$dest" >/dev/null 2>&1; then
-      return 0
+      _review_isolate_claude_login "$dest"; return
     fi
     rm -f "$dest"
   fi
@@ -476,6 +487,67 @@ _review_provision_pinned_claude_credential() {
   log_error "no claude login for MRA_CLAUDE_CONFIG_DIR=$dir: neither $dir/.credentials.json nor the Keychain item '$service' holds a claudeAiOauth credential. Log in with CLAUDE_CONFIG_DIR=$dir claude, or unset MRA_CLAUDE_CONFIG_DIR." "review" >&2
   return 1
 }
+
+# _review_isolate_claude_login <copied credentials file>
+# Make a copied login safe to hand to a run whose HOME is thrown away.
+#
+# The login is an access token that expires and a refresh token that renews it,
+# and renewing replaces both. Measured: a review whose access token ran out
+# renewed it inside its own HOME; the new pair was deleted with that HOME and
+# the operator's Keychain kept a refresh token that had been used up. The next
+# 55 reviews failed ("OAuth token revoked", then "OAuth session expired and
+# could not be refreshed") and the operator had to log in again.
+#
+# So the copy carries no refresh token: the isolated run can use the login but
+# cannot renew it, and only the operator's own claude ever does. A copy that has
+# already expired cannot work at all and is refused here, with a reason, before
+# a call that could only fail. A file with no claudeAiOauth is left as it is.
+_review_isolate_claude_login() {
+  local file="$1" expires now_ms tmp
+  jq -e '.claudeAiOauth | type == "object"' "$file" >/dev/null 2>&1 || return 0
+  expires=$(jq -r '.claudeAiOauth.expiresAt | if type == "number" then floor else empty end' "$file" 2>/dev/null) || expires=""
+  now_ms=$(( $(date +%s) * 1000 ))
+  if [[ "$expires" =~ ^[0-9]+$ && "$expires" -le "$now_ms" ]]; then
+    rm -f "$file"
+    log_error "the claude login has expired and an isolated review cannot renew it. Open claude once on this machine to renew it, or store a long-lived token (claude setup-token) for reviews." "review" >&2
+    return 1
+  fi
+  tmp="$file.isolated"
+  if ! ( umask 077; jq -c 'del(.claudeAiOauth.refreshToken)' "$file" > "$tmp" ) || ! mv "$tmp" "$file"; then
+    rm -f "$tmp" "$file"
+    log_error "could not prepare the claude login for an isolated review" "review" >&2
+    return 1
+  fi
+  chmod 600 "$file" 2>/dev/null || true
+}
+
+# The Keychain item a long-lived token for reviews is stored under.
+_review_claude_token_service() { printf 'mra-claude-oauth-token'; }
+
+# _review_claude_long_lived_token: the token `claude setup-token` prints, from
+# CLAUDE_CODE_OAUTH_TOKEN or from the Keychain item above; nothing when there is
+# none. It does not rotate, so a run that is thrown away can use it without
+# costing the operator their login. Returns 1 for a value that cannot be a
+# token: falling back to the login then would hide a broken setup.
+_review_claude_long_lived_token() {
+  local token="${CLAUDE_CODE_OAUTH_TOKEN:-}" reader
+  if [[ -z "$token" ]]; then
+    reader=$(_review_keychain_reader)
+    if [[ -n "$reader" && -x "$(command -v "$reader" 2>/dev/null || echo "$reader")" ]]; then
+      token=$("$reader" find-generic-password -s "$(_review_claude_token_service)" -a "$(_review_keychain_account)" -w 2>/dev/null) || token=""
+    fi
+  fi
+  [[ -n "$token" ]] || return 0
+  if [[ ! "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+    log_error "the long-lived claude token (CLAUDE_CODE_OAUTH_TOKEN or the Keychain item '$(_review_claude_token_service)') is not a token: it holds whitespace or other characters. Store the single line claude setup-token prints." "review" >&2
+    return 1
+  fi
+  printf '%s' "$token"
+}
+
+# Where _review_provision_claude_credential leaves a long-lived token for the
+# caller to export; the caller deletes it before claude starts.
+_review_claude_token_file() { printf '%s/.claude/.mra-oauth-token' "$1"; }
 
 # _review_provision_claude_credential <original-home> <model-home>
 # Put the one credential claude needs into the isolated HOME.
@@ -506,8 +578,20 @@ _review_provision_claude_credential() {
     return
   fi
 
+  # A long-lived token comes first: it is the only credential here that a
+  # throwaway run can hold without being able to spend the operator's login.
+  local token
+  token=$(_review_claude_long_lived_token) || return 1
+  if [[ -n "$token" ]]; then
+    mkdir -p "$(dirname "$dest")"
+    ( umask 077; printf '%s' "$token" > "$(_review_claude_token_file "$model_home")" ) || return 1
+    return 0
+  fi
+
   _review_copy_auth_file "$original_home/.claude/.credentials.json" "$dest"
-  [[ -s "$dest" ]] && return 0
+  if [[ -s "$dest" ]]; then
+    _review_isolate_claude_login "$dest"; return
+  fi
 
   # An API key in the environment authenticates on its own; nothing to copy.
   [[ -n "${ANTHROPIC_API_KEY:-}" ]] && return 0
@@ -519,7 +603,7 @@ _review_provision_claude_credential() {
     "$reader" find-generic-password -s "Claude Code-credentials" -a "$(_review_keychain_account)" -w > "$dest" 2>/dev/null || true
     chmod 600 "$dest" 2>/dev/null || true
     if [[ -s "$dest" ]] && jq empty "$dest" >/dev/null 2>&1; then
-      return 0
+      _review_isolate_claude_login "$dest"; return
     fi
     rm -f "$dest"
   fi

@@ -50,6 +50,9 @@ perms=$(stat -c '%a' "$DEST/.claude/.credentials.json" 2>/dev/null || stat -f '%
 READER="$TMP/fake-security"
 cat > "$READER" <<'STUB'
 #!/usr/bin/env bash
+# Like `security`: an item that is not there is an error, not another item.
+svc=""; while (($#)); do [[ "$1" == "-s" ]] && svc="$2"; shift; done
+[[ "$svc" == "Claude Code-credentials" ]] || exit 44
 printf '{"claudeAiOauth":{"accessToken":"from-keychain"}}\n'
 STUB
 chmod +x "$READER"
