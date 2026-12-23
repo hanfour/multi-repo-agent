@@ -62,17 +62,46 @@ review_eval_sample() {
   jq --argjson s "$splits" 'map(. + {split: $s[.repo + "#" + (.pr | tostring)]} | {repo, pr, split, items})' <<<"$grouped"
 }
 
-# _review_eval_load <sample-file> <run-dir> <split> → {"owner/repo#N": <result.json or null>}
-# A run directory holds one directory per pull request, named <owner>__<repo>-<N>,
-# with the integration review's result.json inside.
-_review_eval_load() {
-  local sample="$1" run="$2" split="$3" out="{}" repo pr f r
-  while IFS=$'\t' read -r repo pr; do
+# review_eval_pin <sample-file> → the sample with one entry per reviewed commit.
+#
+# A pull request is reviewed on every push, so its comments were written
+# against different commits. Replaying one commit and scoring every label
+# against it marks the reviewer down for code it was not shown (measured: 9 of
+# 41 accepted labels). Each label goes with its comment's original_commit_id,
+# and each (pull request, commit) becomes its own review. All commits of a pull
+# request keep the pull request's split, so none of it leaks across.
+#
+# Reads the comments from GitHub (one GET each). A comment whose commit cannot
+# be found stops the pin: leaving it under the wrong commit is the error this
+# exists to remove.
+review_eval_pin() {
+  local sample="$1" map="{}" repo pr cid sha
+  while IFS=$'\t' read -r repo pr cid; do
     [[ -n "$repo" ]] || continue
-    f="$run/${repo//\//__}-$pr/result.json"; r=null
+    sha=$(gh api "repos/$repo/pulls/comments/$cid" 2>/dev/null | jq -r '.original_commit_id // empty' 2>/dev/null) || sha=""
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || {
+      echo "review-eval: could not find the commit comment $cid on $repo#$pr was written against" >&2; return 1; }
+    map=$(jq -c --arg k "$cid" --arg v "$sha" '. + {($k): $v}' <<<"$map")
+  done < <(jq -r '.[] | . as $e | .items[] | [$e.repo, ($e.pr | tostring), (.comment_id | tostring)] | @tsv' "$sample")
+  jq --argjson m "$map" '
+    [ .[] | . as $e
+      | ($e.items | group_by($m[.comment_id | tostring]))[]
+      | {repo: $e.repo, pr: $e.pr, commit: $m[.[0].comment_id | tostring], split: $e.split, items: .} ]
+    | sort_by([.repo, .pr, .commit])' "$sample"
+}
+
+# _review_eval_load <sample-file> <run-dir> <split> → {"owner/repo#N@<commit>": <result.json or null>}
+# A run directory holds one directory per review, named <owner>__<repo>-<N>-<commit, 12 chars>,
+# with the integration review's result.json inside. (An entry with no commit, from a
+# sample that was never pinned, is <owner>__<repo>-<N> and "owner/repo#N".)
+_review_eval_load() {
+  local sample="$1" run="$2" split="$3" out="{}" repo pr commit f r
+  while IFS=$'\t' read -r repo pr commit; do
+    [[ -n "$repo" ]] || continue
+    f="$run/${repo//\//__}-$pr${commit:+-$commit}/result.json"; r=null
     if [[ -f "$f" ]] && jq -e 'type == "object"' "$f" >/dev/null 2>&1; then r=$(jq -c . "$f"); fi
-    out=$(jq -c --arg k "$repo#$pr" --argjson v "$r" '. + {($k): $v}' <<<"$out")
-  done < <(jq -r --arg sp "$split" '.[] | select($sp == "all" or .split == $sp) | [.repo, (.pr | tostring)] | @tsv' "$sample")
+    out=$(jq -c --arg k "$repo#$pr${commit:+@$commit}" --argjson v "$r" '. + {($k): $v}' <<<"$out")
+  done < <(jq -r --arg sp "$split" '.[] | select($sp == "all" or .split == $sp) | [.repo, (.pr | tostring), ((.commit // "")[0:12])] | @tsv' "$sample")
   printf '%s' "$out"
 }
 
@@ -101,7 +130,7 @@ review_eval_score() {
     def near($a; $b): $a != null and $b != null and (($a - $b) | fabs) <= $tol;
     def blk: .severity == "CRITICAL" or .severity == "HIGH";
     [ .[] | select($sp == "all" or .split == $sp)
-      | . as $pr | ($res[.repo + "#" + (.pr | tostring)]) as $r
+      | . as $pr | ($res[.repo + "#" + (.pr | tostring) + (if .commit then "@" + .commit[0:12] else "" end)]) as $r
       | ($r.findings // []) as $fs | ([$fs[] | select(blk)]) as $bs
       | { verdict: ($r.analysis.verdict // "unknown"), findings: ($fs | length), blockers: ($bs | length),
           unlabelled: ([$bs[] | select(.path as $p | [$pr.items[].path] | index($p) | not)] | length),
