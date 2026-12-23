@@ -59,6 +59,9 @@ co=\$(jq -r '.subject.checkout' "\$req"); proj=\$(jq -r '.subject.project' "\$re
 echo "project=\$proj why=\${MRA_REVIEW_WHY:-unset} head=\$(git -C "\$co" rev-parse HEAD 2>/dev/null) checkout=\$co" >> "$MRA_LOG"
 [[ "\$proj" == "\${STUB_FAIL:-}" ]] && exit 7
 [[ "\$proj" == "\${STUB_SILENT:-}" ]] && exit 0
+if [[ "\$proj" == "\${STUB_PARTIAL:-}" ]]; then
+  printf '{"analysis":{"status":"partial","verdict":"inconclusive"},"findings":[],"errors":[{"reason":"turns ran out"}]}' > "\$res"; exit 1
+fi
 printf '{"analysis":{"status":"complete","verdict":"pass"},"findings":[]}' > "\$res"
 STUB
 chmod +x "$BIN/gh" "$BIN/mra-stub"
@@ -108,6 +111,20 @@ if [[ -z "$(find "$WS" -mindepth 1 -maxdepth 3 -name app 2>/dev/null)" ]]; then 
 
 STUB_SILENT=app "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-silent" --clones-root "$CLONES" --ws-root "$WS" > "$TMP/silent.out" 2>&1; rc=$?
 eq "failure: exit 0 with no artifact is a failure" "$rc" "1"
+
+# mra writes a signed "inconclusive" artifact and exits non-zero when the
+# provider did not finish. That is the reviewer's real outcome on this pull
+# request, and score already allows a fifth of a batch to be like it. Deleting
+# it turned one unfinished review into a batch that could not be scored, and
+# threw away the artifact's own account of why.
+STUB_PARTIAL=app "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-partial" --clones-root "$CLONES" --ws-root "$WS" > "$TMP/partial.out" 2>&1; rc=$?
+eq "inconclusive: the artifact is kept" "$(jq -r '.analysis.verdict' "$TMP/out-partial/acme__app-7/result.json" 2>/dev/null)" "inconclusive"
+eq "inconclusive: its reason is kept with it" "$(jq -r '.errors[0].reason' "$TMP/out-partial/acme__app-7/result.json" 2>/dev/null)" "turns ran out"
+if grep -q "ok acme/app#7: inconclusive" "$TMP/partial.out"; then ok "inconclusive: reported as a result, with its verdict"; else fail "inconclusive: not reported ($(cat "$TMP/partial.out"))"; fi
+eq "inconclusive: the run itself succeeded" "$rc" "0"
+: > "$MRA_LOG"
+"$EVAL" run --sample "$SAMPLE" --out "$TMP/out-partial" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
+eq "inconclusive: not retried on resume (retrying until it passes would flatter the reviewer)" "$(grep -c '^project=' "$MRA_LOG")" "0"
 
 cat > "$TMP/gone.json" <<'J'
 [{"repo":"acme/gone","pr":1,"split":"tune","items":[{"path":"f.txt","line":2,"sev":"HIGH","label":"accepted","comment_id":null}]}]
