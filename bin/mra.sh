@@ -12,7 +12,7 @@ MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # tests/test_lib_loader.sh fails if a lib/*.sh exists that this list omits.
 MRA_LIBS=(
   colors agent-identity usage lock claude-invoke review-verdict args security-log backtest-hunks
-  backtest-groundtruth backtest-blame backtest-metrics
+  backtest-groundtruth backtest-blame backtest-metrics review-eval
   project-path url-policy validate config project-memory
   preflight detect-type sync branch branch-ops
   review-select pr-ops deps repos init
