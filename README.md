@@ -885,6 +885,8 @@ make lint         # shellcheck (warnings only) over lib/, bin/, scanners/, tests
 
 `bash test.sh` is the same entry point as `make test` and is what CI runs (see `.github/workflows/repo-tests.yml`).
 
+Test files run up to 4 at a time (fewer on a machine with fewer cores) and are reported in file order. `MRA_TEST_JOBS=1 bash test.sh` runs them one at a time; any whole number from 1 up is accepted. The summary lists the five slowest files.
+
 ## License
 
 MIT

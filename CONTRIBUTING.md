@@ -47,6 +47,10 @@ Conventional Commits: `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:`, 
 
 - Shell suites: `tests/test_*.sh` (a plain PASS/FAIL harness; no bats required).
 - `bash test.sh` runs every suite plus the `mcp-server` npm tests. PRs must keep it green.
+- Test files run up to 4 at a time, so a test file must not depend on another
+  one or on anything they share: make its own temp directory, and do not count
+  or clean files in the shared temp directory. `MRA_TEST_JOBS=1` runs one file
+  at a time when you need to rule that out.
 
 ## License
 

@@ -725,6 +725,8 @@ make clean        # mcp-server 빌드 산출물 제거
 
 `bash test.sh`와 `make test`는 동일한 진입점이며, CI에서도 이를 실행합니다 (`.github/workflows/repo-tests.yml`).
 
+테스트 파일은 최대 4개까지 동시에 실행되며(코어 수가 적은 머신에서는 그 이하), 결과는 파일 순서대로 출력됩니다. `MRA_TEST_JOBS=1 bash test.sh`로 하나씩 실행할 수 있습니다(1 이상의 정수 지정). 요약에는 가장 느린 파일 5개가 표시됩니다.
+
 ---
 
 ## 라이선스

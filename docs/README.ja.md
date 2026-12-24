@@ -725,6 +725,8 @@ make clean        # mcp-server のビルド成果物を削除
 
 `bash test.sh` と `make test` は同じエントリーポイントで、CI もこれを実行します（`.github/workflows/repo-tests.yml`）。
 
+テストファイルは最大 4 つまで同時に実行され（コア数が少ないマシンではそれ以下）、結果はファイル順に表示されます。`MRA_TEST_JOBS=1 bash test.sh` で 1 つずつ実行できます（1 以上の整数を指定）。サマリーには最も遅い 5 ファイルが表示されます。
+
 ---
 
 ## ライセンス

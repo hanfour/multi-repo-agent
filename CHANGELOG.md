@@ -6,7 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **The test suite runs its files 4 at a time.** `test.sh` ran 173 test files
+  one after another on machines with 4 to 8 cores: 12 minutes on CI and 25 on a
+  laptop. It now runs up to 4 at once (fewer when the machine has fewer cores;
+  `MRA_TEST_JOBS` sets the number, 1 for one at a time). Each file's output is
+  kept apart and reported in file order, so the report reads the same at any
+  setting, and the summary lists the five slowest files. Measured on a laptop:
+  1,536 s one at a time, 719 s and 702 s at 4, all 173 files passing both ways.
+
 ### Fixed
+- **`test_config.sh` no longer blames `config_set` for other processes' temp
+  files.** Its leak check counted `tmp.*` in the shared temp directory before
+  and after the call, so any file another process made in between failed it. It
+  now checks the files `config_set` itself made.
 - **mra says which bash it needs.** Under bash 3.2 (`/bin/bash` on macOS) mra
   died while loading its libraries with `lib/scan.sh: line 63: unexpected EOF
   while looking for matching` and exited 0. It needs bash 4.4 or newer
