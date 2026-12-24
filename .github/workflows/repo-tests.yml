@@ -38,6 +38,11 @@ jobs:
         run: npm --prefix mcp-server run build
 
       - name: Run shell + mcp-server tests
+        # The shellcheck job below runs the lint gate's command over the same
+        # files at the same time; tests/test_lint_gate.sh does not repeat it
+        # here (it still fails if the two stop matching).
+        env:
+          MRA_LINT_GATE_CLEAN_CHECKED_BY_CI_JOB: '1'
         run: bash test.sh
 
   shellcheck:
