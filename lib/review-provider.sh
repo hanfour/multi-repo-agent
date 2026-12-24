@@ -1224,13 +1224,17 @@ _review_call_one_provider() {
       # backoff would leave too little of the run is not retried, and is
       # reported as the failure it was.
       local codex_err codex_attempt=0 codex_hang_retried=false codex_out_of_time=false codex_run_ended=""
-      local codex_report='{"reason":"unknown","said":null}' activity_window
+      local codex_report='{"reason":"unknown","said":null}' activity_window codex_refused
       local codex_max_retries="${MRA_CODEX_MAX_RETRIES:-${MRA_CLAUDE_MAX_RETRIES:-2}}"
       local codex_delay="${MRA_CLAUDE_RETRY_DELAY:-3}"
       codex_err=$(mktemp) || return 1
       while :; do
         if [[ "$budget_secs" != "0" ]] && _review_run_out_of_time; then
           codex_run_ended="not-started"; rc=142
+          break
+        fi
+        if ! command -v "${MRA_CODEX_BIN:-codex}" >/dev/null 2>&1; then
+          codex_report='{"reason":"not_found","said":null}'; rc=127
           break
         fi
         watchdog_secs=$(_review_attempt_watchdog_secs "$budget_secs")
@@ -1252,6 +1256,15 @@ _review_call_one_provider() {
         fi
         cat "$codex_err" >&2
         [[ "$rc" -eq 0 ]] && break
+        # A setting forwarded from config.toml that this codex refuses on its
+        # command line (_codex_refused_setting): the review does not depend on
+        # it, so codex is run again without it. Not counted as a retry: codex
+        # never reached the provider.
+        if codex_refused=$(_codex_refused_setting "$codex_stdout" "$codex_err") && _codex_drop_setting args "$codex_refused"; then
+          log_warn "codex refused the setting \`$codex_refused\` forwarded from config.toml; running without it" "$tag" >&2
+          : > "$codex_stdout"; : > "$codex_last"; : > "$codex_err"
+          continue
+        fi
         codex_report=$(_codex_failure_report "$codex_mode" "$rc" "$codex_stdout" "$codex_err") \
           || codex_report='{"reason":"unknown","said":null}'
         if [[ "$rc" -eq 142 && "$watchdog_secs" != "$budget_secs" ]]; then

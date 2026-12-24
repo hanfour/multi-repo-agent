@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **A setting codex has retired no longer stops every review.** mra forwards a
+  few optional settings from `~/.codex/config.toml` as `-c` overrides
+  (`model_context_window`, `model_auto_compact_token_limit`, `service_tier`,
+  `disable_response_storage`). codex 0.179.0 only warns about a setting it no
+  longer knows when it reads it from the file, and exits before its first event
+  when the same setting arrives as `-c`: with `disable_response_storage` still
+  in the file, every review ended as "codex did not start". mra now runs codex
+  again without the setting codex named, and logs which one it left out. Only
+  those four settings can be left out, and only when codex produced no output.
+- **A missing codex is reported as missing.** When `codex` was not on the PATH
+  of the process that ran the review, the result said "codex reported an error
+  mra does not recognise" (`analysis_incomplete`, retryable) and the log said
+  codex had no `--json` option. It now says the codex CLI was not found:
+  `provider_unavailable`, not retryable, so a caller with a second provider
+  moves to it without running the same review twice.
+
 ### Security
 - **`mcp-server` dependencies: 11 known advisories to 1, none at run time.**
   `npm audit` reported 11 (2 critical, 5 high) and now reports 1, a low one in
