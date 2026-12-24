@@ -119,6 +119,45 @@ _review_eval_check() {
   fi
 }
 
+# review_eval_approve_metrics <sample-file> <run-dir> <tune|holdout|all> [confirm-run-dir] → JSON.
+#
+# How often the verdict itself was wrong, which is what an approve rests on.
+# A review "has a blocker" when its commit carries a finding a person accepted.
+#   wrongPass   a pass on a review that has one: it would have been approved.
+#   wrongBlock  a block on a review that has none: only costs an approve.
+#   inconclusive  no verdict; never approved, so neither of the above.
+# wrongPassRate is wrongPass over the reviews that have a blocker, null when
+# there are none.
+#
+# With a confirming run, the verdict is the pair's: a pass only when both
+# passed, a block when either blocked, otherwise none. That is the rule
+# "approve only when a second reviewer also found nothing", measured from two
+# runs that already exist.
+review_eval_approve_metrics() {
+  local sample="$1" run="$2" split="${3:-all}" confirm="${4:-}" loaded second=null
+  loaded=$(_review_eval_load "$sample" "$run" "$split") || return 1
+  _review_eval_check "$loaded" "$run" || return $?
+  if [[ -n "$confirm" ]]; then
+    second=$(_review_eval_load "$sample" "$confirm" "$split") || return 1
+    _review_eval_check "$second" "$confirm" || return $?
+  fi
+  jq --argjson res "$loaded" --argjson second "$second" --arg sp "$split" --arg run "$run" --arg confirm "$confirm" '
+    def verdict($r): ($r.analysis.verdict // "") | if . == "pass" or . == "block" then . else "none" end;
+    def pair($a; $b): if $a == "block" or $b == "block" then "block" elif $a == "pass" and $b == "pass" then "pass" else "none" end;
+    [ .[] | select($sp == "all" or .split == $sp)
+      | (.repo + "#" + (.pr | tostring) + (if .commit then "@" + .commit[0:12] else "" end)) as $k
+      | verdict($res[$k]) as $v
+      | { blocker: any(.items[]; .label == "accepted"),
+          verdict: (if $second == null then $v else pair($v; verdict($second[$k])) end) } ] as $rows
+    | ([$rows[] | select(.blocker)]) as $with | ([$rows[] | select(.blocker | not)]) as $without
+    | { run: $run, confirm: (if $confirm == "" then null else $confirm end), split: $sp,
+        reviews: ($rows | length),
+        withBlocker: ($with | length), wrongPass: ([$with[] | select(.verdict == "pass")] | length),
+        withoutBlocker: ($without | length), wrongBlock: ([$without[] | select(.verdict == "block")] | length),
+        inconclusive: ([$rows[] | select(.verdict == "none")] | length) }
+    | . + {wrongPassRate: (if .withBlocker == 0 then null else .wrongPass / .withBlocker end)}' "$sample"
+}
+
 # review_eval_score <sample-file> <run-dir> <tune|holdout|all> [tolerance=15] → summary JSON.
 # For each labelled comment: line (a blocker on that path within tolerance),
 # path (a blocker in that file), lowsev (found there, below HIGH), or miss.

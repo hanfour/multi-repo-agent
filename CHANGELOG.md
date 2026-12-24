@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+
+- `review-eval.sh approve-metrics --sample FILE --run DIR [--confirm DIR]` reports how often a review's verdict would have let through a pull request that had something to block: the share of reviews carrying an accepted finding that were given a `pass`, per split, with the reviews blocked for nothing and the ones without a verdict beside it. With `--confirm`, the verdict is the pair's (a `pass` only when both runs passed), which measures "approve only when a second reviewer also found nothing" from runs that already exist.
 - **codex logged in with a ChatGPT account can run a review.** `codex login`
   stores tokens and no API key, and mra refused that login ("requires ...
   OPENAI_API_KEY"). It is now accepted. Four things change for it, each
