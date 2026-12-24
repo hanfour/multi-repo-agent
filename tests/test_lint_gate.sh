@@ -79,7 +79,20 @@ fi
 # 與 CI 兩份清單的漂移。有人把 agents/*.sh 同時加進 Makefile 與 CI 時，上面
 # 「兩邊一致」的斷言會通過，這裡卻還在檢查舊清單——gate 悄悄少涵蓋一個目錄，
 # 而測試全綠。
-if command -v shellcheck >/dev/null 2>&1; then
+#
+# CI 的 shell-and-mcp job 跑這支測試的同時，同一個 workflow 的 shellcheck job 正在
+# 對同一批檔案跑同一行指令（2.5 到 3 分鐘，是整套測試最慢的一項）。那個 job 設了
+# MRA_LINT_GATE_CLEAN_CHECKED_BY_CI_JOB=1 就不在這裡再跑一次，但只有在上面已經
+# 確認兩邊嚴重度與檔案集一致時才成立：CI 那一步不存在或涵蓋較少，就照跑。
+gates_agree=0
+if [[ -n "$ci_gate" && "$ci_gate" == "$make_gate" \
+      && -n "$ci_files_sorted" && "$ci_files_sorted" == "$make_files_sorted" ]]; then
+  gates_agree=1
+fi
+
+if [[ "${MRA_LINT_GATE_CLEAN_CHECKED_BY_CI_JOB:-}" == 1 && "$gates_agree" == 1 ]]; then
+  ok "gate cleanliness left to the CI shellcheck job, which runs the same command"
+elif command -v shellcheck >/dev/null 2>&1; then
   if (
         cd "$SCRIPT_DIR" || exit 1
         # Makefile 裡宣告的是 glob（lib/*.sh 之類），要在這裡展開成實際檔名。

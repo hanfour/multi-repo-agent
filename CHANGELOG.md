@@ -15,6 +15,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   setting, and the summary lists the five slowest files. Measured on a laptop:
   1,536 s one at a time, 719 s and 702 s at 4, all 173 files passing both ways.
 
+- **CI runs shellcheck over the tree once, not twice.** `test_lint_gate.sh`
+  ran it inside the test job (151 and 191 s, the slowest file) while the
+  `shellcheck` job of the same workflow ran the same command. The test job now
+  leaves it to that job, and only when the two gates still agree on severity
+  and files; everywhere else the check runs as before.
+
 ### Fixed
 - **`test_config.sh` no longer blames `config_set` for other processes' temp
   files.** Its leak check counted `tmp.*` in the shared temp directory before
