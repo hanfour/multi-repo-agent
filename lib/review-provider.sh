@@ -1238,7 +1238,11 @@ _review_call_one_provider() {
           break
         fi
         watchdog_secs=$(_review_attempt_watchdog_secs "$budget_secs")
-        _mra_bounded_runner codex_cmd "$watchdog_secs" "${MRA_CODEX_BIN:-codex}"
+        if [[ "$codex_mode" == "json" ]]; then
+          _codex_throttle_runner codex_cmd "$watchdog_secs" "$codex_stdout" "$(_codex_throttle_min_secs)" "${MRA_CODEX_BIN:-codex}"
+        else
+          _mra_bounded_runner codex_cmd "$watchdog_secs" "${MRA_CODEX_BIN:-codex}"
+        fi
         rc=0
         MRA_REVIEW_SANDBOX_WRITABLE_ROOTS="$trusted_cwd"$'\n'"$snapshot"$'\n'"$(dirname "$codex_last")" \
         MRA_REVIEW_AUTH_PROVIDER=codex _review_without_github_credentials "${codex_cmd[@]}" "${args[@]}" \
@@ -1267,6 +1271,13 @@ _review_call_one_provider() {
         fi
         codex_report=$(_codex_failure_report "$codex_mode" "$rc" "$codex_stdout" "$codex_err") \
           || codex_report='{"reason":"unknown","said":null}'
+        # Stopped by the throttle watch (_codex_throttle_runner). The same
+        # provider would answer the same way a few seconds later, so this is
+        # not retried here: the caller may have another provider.
+        if [[ "$rc" -eq "$_MRA_CODEX_THROTTLED_RC" && "$codex_mode" == "json" && "$(jq -r '.reason' <<<"$codex_report")" == "rate_limited" ]]; then
+          codex_report=$(jq -c '.reason = "throttled"' <<<"$codex_report")
+          break
+        fi
         if [[ "$rc" -eq 142 && "$watchdog_secs" != "$budget_secs" ]]; then
           codex_run_ended="stopped"
           break
