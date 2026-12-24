@@ -77,10 +77,10 @@ expect_class "tool output quoting 401 and context_length_exceeded" "$FIX/success
 expect_class "a configuration warning item" "$FIX/config-warning.jsonl" 1 'unknown ["analysis_incomplete",true]'
 
 messages=$( libs
-  for r in context_window account quota server_error high_demand stream_disconnected rate_limited network hang not_started unknown; do
+  for r in context_window account quota server_error high_demand stream_disconnected rate_limited network hang not_started not_found unknown; do
     _codex_failure_json "$r" | jq -r .message
   done )
-[[ "$(wc -l <<<"$messages" | tr -d ' ')" == 11 ]] && ! grep -qiE 'https?:|401|403|429|5[0-9][0-9]|INVALID|request id' <<<"$messages" \
+[[ "$(wc -l <<<"$messages" | tr -d ' ')" == 12 ]] && ! grep -qiE 'https?:|401|403|429|5[0-9][0-9]|INVALID|request id' <<<"$messages" \
   && pass "every reason has a fixed message with no status, URL or provider text" || fail "messages: $messages"
 [[ -z "$(libs; _codex_failure_json made_up)" ]] && pass "a reason outside the table has no message" || fail "a made-up reason got a message"
 
@@ -241,6 +241,12 @@ review nostart MRA_CODEX_MAX_RETRIES=2
 expect_error nostart provider_unavailable true
 message_is_fixed nostart not_started
 [[ "$(attempts nostart)" == 1 ]] && pass "a codex that did not start is not retried by mra" || fail "nostart: $(attempts nostart) attempts"
+
+# No codex at all: the result says so, and says a retry would not help, so a
+# caller with another provider can move to it at once.
+review absent
+expect_error absent provider_unavailable false
+message_is_fixed absent not_found
 
 # An unreachable provider reports only "Reconnecting..." until mra's watchdog
 # stops it: a hang, retried once, never out of time.

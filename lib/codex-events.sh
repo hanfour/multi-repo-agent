@@ -31,6 +31,9 @@ _MRA_CODEX_TRANSCRIPT_OUTPUT_LINES=20
 # other bounded call is, and _codex_events_active needs perl as well.
 _codex_json_supported() {
   local bin="${MRA_CODEX_BIN:-codex}" help="" empty_home
+  # A codex that is not there has no options to ask about: the call that runs
+  # it reports that it was not found (review_call_model).
+  command -v "$bin" >/dev/null 2>&1 || return 1
   if [[ "${_MRA_CODEX_JSON_BIN:-}" != "$bin" ]]; then
     local -a probe=()
     _mra_bounded_runner probe 5 "$bin"
@@ -119,12 +122,56 @@ _codex_failure_json() {
       message="codex stopped making progress and was stopped by mra's watchdog; a retry may succeed" ;;
     not_started) code=provider_unavailable retryable=true
       message="codex did not start: it exited before reporting any event; check that the codex CLI runs" ;;
+    not_found) code=provider_unavailable retryable=false
+      message="the codex CLI was not found on the PATH of the process that ran the review; install it there or point MRA_CODEX_BIN at it" ;;
     unknown) code=analysis_incomplete retryable=true
       message="codex reported an error mra does not recognise; a retry may succeed" ;;
     *) return 0 ;;
   esac
   jq -cn --arg code "$code" --argjson retryable "$retryable" --arg message "$message" \
     '{code: $code, retryable: $retryable, message: $message}'
+}
+
+# Settings mra forwards from the operator's config.toml because
+# --ignore-user-config would drop them (_review_codex_runtime_overrides). The
+# review works without any of them, so one that codex refuses is left out.
+_MRA_CODEX_OPTIONAL_SETTINGS="model_context_window model_auto_compact_token_limit service_tier disable_response_storage"
+
+# _codex_refused_setting <stdout-file> <stderr-file>: the optional setting a
+# codex that never started refused, if that is why it did not start. codex
+# 0.179.0 only warns about a setting it no longer knows in config.toml, and
+# exits on the same setting given as `-c`:
+#   Error: unknown configuration field `<key>` for -c/--config. ...
+# Read only when codex wrote nothing on stdout: it had run no model and no
+# tool, so the line is codex's own. The key must be one of the names above,
+# so nothing else on stderr can choose what is removed.
+_codex_refused_setting() {
+  local out="$1" err="$2" line key
+  [[ ! -s "$out" && -s "$err" ]] || return 1
+  IFS= read -r line <"$err" || [[ -n "$line" ]] || return 1
+  [[ "$line" =~ ^Error:\ unknown\ configuration\ field\ \`([A-Za-z0-9_.]+)\`\ for\ -c/--config ]] || return 1
+  for key in $_MRA_CODEX_OPTIONAL_SETTINGS; do
+    [[ "$key" != "${BASH_REMATCH[1]}" ]] || { printf '%s' "$key"; return 0; }
+  done
+  return 1
+}
+
+# _codex_drop_setting <args-array-name> <key>: remove `-c <key>=...` from the
+# arguments. Fails when the arguments did not carry it, so a codex that keeps
+# naming the same setting cannot be rerun forever.
+_codex_drop_setting() {
+  local -n _cds_args="$1"
+  local key="$2" i found=1
+  local -a kept=()
+  for ((i = 0; i < ${#_cds_args[@]}; i++)); do
+    if [[ "${_cds_args[i]}" == "-c" && "${_cds_args[i+1]:-}" == "$key="* ]]; then
+      i=$((i + 1)); found=0
+      continue
+    fi
+    kept+=("${_cds_args[i]}")
+  done
+  _cds_args=("${kept[@]}")
+  return "$found"
 }
 
 # Whether mra itself may retry a codex run that failed for <reason>: only for a
