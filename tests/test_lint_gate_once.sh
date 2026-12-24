@@ -39,7 +39,9 @@ tree() {
 gate() { # <tree> [VAR=value...]
   local dir="$1"; shift
   : > "$TMP/calls"
-  env PATH="$TMP/bin:$PATH" "$@" bash "$dir/tests/test_lint_gate.sh" 2>&1
+  # Each case starts without the variable, whatever this file was started with:
+  # the CI test job has it set.
+  env -u MRA_LINT_GATE_CLEAN_CHECKED_BY_CI_JOB PATH="$TMP/bin:$PATH" "$@" bash "$dir/tests/test_lint_gate.sh" 2>&1
 }
 
 T1=$(tree plain)
