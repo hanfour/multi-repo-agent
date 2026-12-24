@@ -120,6 +120,8 @@ _codex_failure_json() {
       message="codex could not reach the model provider and was stopped while still reconnecting; a retry may succeed" ;;
     hang) code=provider_unavailable retryable=true
       message="codex stopped making progress and was stopped by mra's watchdog; a retry may succeed" ;;
+    throttled) code=provider_unavailable retryable=true
+      message="the model provider rate-limited almost every request of the review, so mra stopped it early instead of waiting out the time limit; another provider or a later retry may succeed" ;;
     not_started) code=provider_unavailable retryable=true
       message="codex did not start: it exited before reporting any event; check that the codex CLI runs" ;;
     not_found) code=provider_unavailable retryable=false
@@ -172,6 +174,94 @@ _codex_drop_setting() {
   done
   _cds_args=("${kept[@]}")
   return "$found"
+}
+
+# Exit status of a run _codex_throttle_runner stopped (EX_TEMPFAIL).
+_MRA_CODEX_THROTTLED_RC=75
+
+# Seconds of waiting on rate limits after which a throttled run is stopped.
+# MRA_CODEX_THROTTLE_MIN_SECONDS overrides it; 0 turns the check off. A wait
+# was measured at about 60 s, so 100 is two whole waits and a third begun: the
+# run stops as its third rate limit arrives, about two minutes in.
+_codex_throttle_min_secs() {
+  local v="${MRA_CODEX_THROTTLE_MIN_SECONDS:-100}"
+  [[ "$v" =~ ^[0-9]+$ ]] || v=100
+  printf '%s' "$v"
+}
+
+# _codex_throttle_runner <out-array> <bound-secs> <events-file> <min-secs> <cmd...>
+# _mra_bounded_runner, plus a watch on the run's events for a provider that
+# rate-limits every request.
+#
+# Measured against a relay that allowed about one request a minute: every model
+# request was answered 429, codex reported "Reconnecting... 1/5 (exceeded retry
+# limit, last status: 429 ...)" and got through about 60 s later. Nine requests
+# took 535 s, and a review that needed some sixty ran into its 20-minute bound
+# with nothing to show. Such a run looks alive (it does a little work between
+# waits), so only the bound ever stopped it.
+#
+# The watch times each wait: from a top-level rate-limit `error` event to the
+# next event of any kind. The run is stopped, with status
+# _MRA_CODEX_THROTTLED_RC, once it has seen 3 such waits, they add up to
+# <min-secs>, and they are at least half of the time the run has had. A run
+# that met a few rate limits and otherwise worked stays under half and goes on.
+# Only a top-level event counts, and only a short line is parsed: a reconnect
+# notice is about 150 bytes, and text a pull request wrote arrives inside
+# `item.*` events, never at the top level.
+_codex_throttle_runner() {
+  local -n _ctr_out="$1"; shift
+  local secs="$1" events="$2" min="$3"; shift 3
+  if [[ "$min" == "0" ]] || ! command -v perl >/dev/null 2>&1 || declare -F "$1" >/dev/null 2>&1; then
+    _mra_bounded_runner _ctr_out "$secs" "$@"
+    return 0
+  fi
+  # shellcheck disable=SC2034  # nameref: the caller's array
+  _ctr_out=(perl -MJSON::PP -MPOSIX=:sys_wait_h -e '
+    my ($t, $file, $min, $stopped_rc) = splice(@ARGV, 0, 4);
+    my $pid = fork();
+    defined $pid or exit 127;
+    if ($pid == 0) { setpgrp(0, 0); exec { $ARGV[0] } @ARGV or exit 127; }
+    $SIG{ALRM} = sub { kill("KILL", -$pid); waitpid($pid, 0); exit 142; };
+    alarm $t if $t > 0;
+    my ($t0, $pos, $buf, $waits, $waited, $since) = (time, 0, "", 0, 0, undef);
+    while (1) {
+      if (waitpid($pid, WNOHANG) == $pid) {
+        alarm 0;
+        my $st = $?;
+        exit($st & 127 ? 128 + ($st & 127) : $st >> 8);
+      }
+      select(undef, undef, undef, 1);
+      if (open(my $fh, "<", $file)) {
+        binmode $fh;
+        seek($fh, $pos, 0);
+        local $/;
+        my $new = <$fh>;
+        close $fh;
+        if (defined $new && length $new) { $pos += length $new; $buf .= $new; }
+      }
+      while ($buf =~ s/^([^\n]*)\n//) {
+        my $line = $1;
+        next unless $line =~ /\S/;
+        my $now = time;
+        if (defined $since) { $waited += $now - $since; $since = undef; }
+        next unless length($line) < 4096 && index($line, "429") >= 0;
+        my $ev = eval { JSON::PP::decode_json($line) };
+        next unless ref $ev eq "HASH" && ($ev->{type} // "") eq "error" && !ref($ev->{message});
+        next unless ($ev->{message} // "") =~ /^Reconnecting\.\.\. [^(]*\((?:exceeded retry limit, last status: 429|unexpected status 429 )/;
+        $waits++;
+        $since = $now;
+      }
+      next unless $waits >= 3;
+      my $now = time;
+      my $total = $waited + (defined $since ? $now - $since : 0);
+      if ($total >= $min && 2 * $total >= $now - $t0) {
+        alarm 0;
+        kill("KILL", -$pid);
+        waitpid($pid, 0);
+        exit $stopped_rc;
+      }
+    }
+  ' "$secs" "$events" "$min" "$_MRA_CODEX_THROTTLED_RC" "$@")
 }
 
 # Whether mra itself may retry a codex run that failed for <reason>: only for a

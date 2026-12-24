@@ -7,6 +7,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- **A codex run that is rate-limited on every request is stopped after about 2
+  minutes, not at its time limit.** Against a relay that let about one request a
+  minute through, every model request was answered 429 and got through some 60
+  seconds later: 9 requests took 535 seconds, and a review that needed about
+  sixty ran for its whole 20-minute budget and produced nothing. Because the
+  run did a little work between waits, only the time limit ever stopped it.
+  mra now times each wait (from codex's rate-limit notice to its next event)
+  and stops the run once it has seen 3 of them, they add up to 100 seconds, and
+  they are at least half of the time the run has had. The result is
+  `provider_unavailable`, retryable, and mra does not retry it itself, so a
+  caller with a second provider can use it. A run that meets a few rate limits
+  and otherwise works is not stopped. `MRA_CODEX_THROTTLE_MIN_SECONDS` sets the
+  100 seconds; 0 turns the check off. Measured on the same pull request: 1,197
+  seconds before, 125 after.
 - **A setting codex has retired no longer stops every review.** mra forwards a
   few optional settings from `~/.codex/config.toml` as `-c` overrides
   (`model_context_window`, `model_auto_compact_token_limit`, `service_tier`,

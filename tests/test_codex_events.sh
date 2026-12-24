@@ -77,10 +77,10 @@ expect_class "tool output quoting 401 and context_length_exceeded" "$FIX/success
 expect_class "a configuration warning item" "$FIX/config-warning.jsonl" 1 'unknown ["analysis_incomplete",true]'
 
 messages=$( libs
-  for r in context_window account quota server_error high_demand stream_disconnected rate_limited network hang not_started not_found unknown; do
+  for r in context_window account quota server_error high_demand stream_disconnected rate_limited network hang not_started not_found throttled unknown; do
     _codex_failure_json "$r" | jq -r .message
   done )
-[[ "$(wc -l <<<"$messages" | tr -d ' ')" == 12 ]] && ! grep -qiE 'https?:|401|403|429|5[0-9][0-9]|INVALID|request id' <<<"$messages" \
+[[ "$(wc -l <<<"$messages" | tr -d ' ')" == 13 ]] && ! grep -qiE 'https?:|401|403|429|5[0-9][0-9]|INVALID|request id' <<<"$messages" \
   && pass "every reason has a fixed message with no status, URL or provider text" || fail "messages: $messages"
 [[ -z "$(libs; _codex_failure_json made_up)" ]] && pass "a reason outside the table has no message" || fail "a made-up reason got a message"
 
@@ -241,6 +241,49 @@ review nostart MRA_CODEX_MAX_RETRIES=2
 expect_error nostart provider_unavailable true
 message_is_fixed nostart not_started
 [[ "$(attempts nostart)" == 1 ]] && pass "a codex that did not start is not retried by mra" || fail "nostart: $(attempts nostart) attempts"
+
+# A provider that rate-limits every request: codex gets through after each
+# wait, so the run looks alive until its bound. mra stops it once the waits are
+# most of the run. The stub would go on for 40 s.
+RL='{"type":"error","message":"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests, request id: 0000)"}'
+codex_stub "$TMP/bin/codex-throttled" json "echo start >> \"\$ATTEMPTS\"
+echo '{\"type\":\"thread.started\",\"thread_id\":\"t\"}'; echo '{\"type\":\"turn.started\"}'
+for i in 1 2 3 4 5 6 7 8 9 10; do echo '$RL'; sleep 4; echo '{\"type\":\"item.completed\",\"item\":{\"id\":\"c\",\"type\":\"reasoning\",\"text\":\"step\"}}'; done
+echo '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'"
+throttled_started=$SECONDS
+review throttled MRA_CODEX_MAX_RETRIES=2 MRA_CODEX_THROTTLE_MIN_SECONDS=6
+throttled_took=$((SECONDS - throttled_started))
+expect_error throttled provider_unavailable true
+message_is_fixed throttled throttled
+[[ "$(attempts throttled)" == 1 ]] && pass "a throttled run is not retried by mra" || fail "throttled: $(attempts throttled) attempts"
+[[ "$throttled_took" -lt 30 ]] && pass "a throttled run is stopped before it ends by itself (${throttled_took}s of 40s)" \
+  || fail "the throttled run was not stopped early: ${throttled_took}s"
+
+# A few rate limits in a run that otherwise works are under half of its time:
+# it goes on and finishes.
+success_stub sporadic "sleep 9; for i in 1 2 3; do echo '$RL'; sleep 1; echo '{\"type\":\"item.completed\",\"item\":{\"id\":\"c\",\"type\":\"reasoning\",\"text\":\"step\"}}'; done"
+review sporadic MRA_CODEX_MAX_RETRIES=0 MRA_CODEX_THROTTLE_MIN_SECONDS=2
+[[ "$(jq -c '[.analysis.status,(.errors|length)]' "$TMP/result-sporadic.json")" == '["complete",0]' ]] \
+  && pass "a run with a few rate limits finishes" || fail "sporadic: $(jq -c '[.analysis,.errors]' "$TMP/result-sporadic.json") $(tail -2 "$TMP/stderr-sporadic")"
+
+# The same words inside an item are something the model or a tool wrote, and
+# are never a wait.
+QUOTED=$(jq -cn --arg t 'Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests, request id: 0000)' '{type:"item.completed",item:{id:"q",type:"agent_message",text:$t}}')
+success_stub quoted-waits "for i in 1 2 3 4; do echo '$QUOTED'; sleep 2; done"
+review quoted-waits MRA_CODEX_MAX_RETRIES=0 MRA_CODEX_THROTTLE_MIN_SECONDS=2
+[[ "$(jq -c '[.analysis.status,(.errors|length)]' "$TMP/result-quoted-waits.json")" == '["complete",0]' ]] \
+  && pass "rate-limit words inside an item do not stop the run" || fail "quoted-waits: $(jq -c '[.analysis,.errors]' "$TMP/result-quoted-waits.json")"
+
+[[ "$(libs; env -u MRA_CODEX_THROTTLE_MIN_SECONDS bash -c 'source "$0"; _codex_throttle_min_secs' "$ROOT/lib/codex-events.sh")" == 100 \
+  && "$(libs; MRA_CODEX_THROTTLE_MIN_SECONDS=soon _codex_throttle_min_secs)" == 100 \
+  && "$(libs; MRA_CODEX_THROTTLE_MIN_SECONDS=0 _codex_throttle_min_secs)" == 0 ]] \
+  && pass "the wait threshold is 100 s unless set, and 0 is kept" || fail "throttle threshold default"
+
+# 0 turns the watch off: the throttled run goes to its end.
+codex_stub "$TMP/bin/codex-watch-off" json "echo start >> \"\$ATTEMPTS\"
+for i in 1 2 3 4; do echo '$RL'; sleep 2; echo '{\"type\":\"item.completed\",\"item\":{\"id\":\"c\",\"type\":\"reasoning\",\"text\":\"step\"}}'; done; exit 1"
+review watch-off MRA_CODEX_MAX_RETRIES=0 MRA_CODEX_THROTTLE_MIN_SECONDS=0
+message_is_fixed watch-off rate_limited
 
 # No codex at all: the result says so, and says a retry would not help, so a
 # caller with another provider can move to it at once.
