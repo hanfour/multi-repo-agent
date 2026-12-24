@@ -285,6 +285,7 @@ mra watch my-api                 # Auto-test on file change
 
 | Tool | Install |
 |------|---------|
+| `bash` 4.4+ | `brew install bash`, ahead of `/bin/bash` on `PATH`. macOS ships bash 3.2, which mra refuses to run under |
 | `git` | Pre-installed on macOS |
 | `docker` | [Docker Desktop](https://docker.com) or [OrbStack](https://orbstack.dev) |
 | `jq` | `brew install jq` |

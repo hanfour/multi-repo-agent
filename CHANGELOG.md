@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- **mra says which bash it needs.** Under bash 3.2 (`/bin/bash` on macOS) mra
+  died while loading its libraries with `lib/scan.sh: line 63: unexpected EOF
+  while looking for matching` and exited 0. It needs bash 4.4 or newer
+  (namerefs, associative arrays, empty arrays under `set -u`), and now says so
+  in one sentence and exits 2 before loading anything. The README lists the
+  requirement. `mapfile` stays: replacing it alone (#109) would not have made
+  3.2 work.
 - **A claude review can no longer cost the operator their login.** The isolated
   run was handed a full copy of the login. Measured: when the access token ran
   out mid-batch, a review renewed it inside its throwaway HOME, the new tokens

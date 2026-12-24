@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
+# bash 4.4 or newer: namerefs, associative arrays, and empty arrays under
+# `set -u`. Checked here, in syntax every bash reads, because an older one
+# (macOS ships 3.2 as /bin/bash) otherwise dies while loading a library with a
+# parse error that names neither the cause nor the cure, and exits 0.
+_mra_bash_supported() {
+  [[ "$1" -gt 4 || ( "$1" -eq 4 && "$2" -ge 4 ) ]]
+}
+if ! _mra_bash_supported "${BASH_VERSINFO[0]:-0}" "${BASH_VERSINFO[1]:-0}"; then
+  echo "mra needs bash 4.4 or newer; this is bash ${BASH_VERSION:-unknown} (${BASH:-bash})." >&2
+  echo "Install one (macOS: brew install bash) and put it before /bin/bash on PATH." >&2
+  exit 2
+fi
 set -euo pipefail
 
 MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
