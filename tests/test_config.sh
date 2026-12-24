@@ -40,11 +40,28 @@ fi
 result=$(config_get "outputLanguage" "$TEST_CONFIG")
 if [[ "$result" != 'ja "テスト"' ]]; then echo "FAIL: output-language with quotes mangled, got $result"; errors=$((errors+1)); fi
 
-# config_set cleans up its temp file when jq rejects the value
-tmp_before=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tmp.*' 2>/dev/null | wc -l | tr -d ' ')
+# config_set cleans up its temp file when jq rejects the value.
+#
+# Checked on the files config_set itself made. It used to count `tmp.*` in the
+# shared temp directory before and after, which blamed config_set for any file
+# another process made in between: it failed as soon as two test files ran at
+# the same time, and could fail on a busy machine before that. (Pointing TMPDIR
+# at a private directory is not enough: macOS mktemp without a template does
+# not read it.)
+made_list=$(command mktemp)
+mktemp() {
+  local made
+  made=$(command mktemp) || return
+  printf '%s\n' "$made" >> "$made_list"
+  printf '%s\n' "$made"
+}
 config_set "autoScan" 'not-json' "$TEST_CONFIG" 2>/dev/null || true
-tmp_after=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tmp.*' 2>/dev/null | wc -l | tr -d ' ')
-if [[ "$tmp_after" -gt "$tmp_before" ]]; then echo "FAIL: config_set leaked a temp file on jq failure"; errors=$((errors+1)); fi
+unset -f mktemp
+if [[ ! -s "$made_list" ]]; then echo "FAIL: config_set made no temp file, so the leak check checked nothing"; errors=$((errors+1)); fi
+while IFS= read -r made; do
+  if [[ -e "$made" ]]; then echo "FAIL: config_set leaked a temp file on jq failure"; errors=$((errors+1)); rm -f "$made"; fi
+done < "$made_list"
+rm -f "$made_list"
 
 # config_handle ghAccounts accepts a JSON object (the per-repo gh-login map mra prd-issues reads)
 if ! MRA_CONFIG="$TEST_CONFIG" config_handle "ghAccounts" '{"acme":"acme-bot"}' >/dev/null 2>&1; then
