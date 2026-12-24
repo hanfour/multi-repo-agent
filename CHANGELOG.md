@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- **`mcp-server` dependencies: 11 known advisories to 1, none at run time.**
+  `npm audit` reported 11 (2 critical, 5 high) and now reports 1, a low one in
+  `esbuild`, a development tool; `npm audit --omit=dev` reports 0.
+  `@modelcontextprotocol/sdk` goes from 1.28.0 to 1.32.2 and its dependencies
+  (`hono`, `@hono/node-server`, `body-parser`, `qs`, `zod` and others) move to
+  patched versions inside the ranges their parents allow. No source changes.
+
 ### Changed
 - **The test suite runs its files 4 at a time.** `test.sh` ran 173 test files
   one after another on machines with 4 to 8 cores: 12 minutes on CI and 25 on a
