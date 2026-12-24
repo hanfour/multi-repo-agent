@@ -16,16 +16,28 @@ review_qualification_file() { printf '%s' "${MRA_REVIEW_QUALIFICATIONS:-$HOME/.m
 
 _review_sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
-# review_reviewer_fingerprint [mra-dir] → one hash over every file that decides
-# what a review says: the review code, the personas and the review rules. The
-# evaluation and this file are left out: they measure the reviewer and are not
-# part of it.
+# review_reviewer_fingerprint [mra-dir] → one hash over everything that decides
+# what a review says and that this process can see:
+#   - the review code, the personas and the review rules. The evaluation and
+#     this file are left out: they measure the reviewer and are not part of it.
+#   - the MRA_REVIEW_* settings in the environment. A batch run with, say,
+#     MRA_REVIEW_REFUTE=1 measured a reviewer that production does not run.
+#     The evaluation's own settings and MRA_REVIEW_WHY, which the evaluation
+#     removes from every review, are left out.
+#   - the review section of the configuration, except the model and effort,
+#     which a record compares on their own.
+# What the caller passes with one review and not with describe is not seen.
 review_reviewer_fingerprint() {
   local dir="${1:-$MRA_DIR}" sum
   sum=$( cd "$dir" 2>/dev/null && {
-      find lib -maxdepth 1 -type f -name 'review*.sh' ! -name review-eval.sh ! -name review-qualification.sh -print0
-      find agents/personas agents/review-rules -type f -print0 2>/dev/null
-    } | LC_ALL=C sort -z | xargs -0 sh -c 'for f; do printf "%s\n" "$f"; cat "$f"; done' sh | _review_sha256 ) || return 1
+      { find lib -maxdepth 1 -type f -name 'review*.sh' ! -name review-eval.sh ! -name review-qualification.sh -print0
+        find agents/personas agents/review-rules -type f -print0 2>/dev/null
+      } | LC_ALL=C sort -z | xargs -0 sh -c 'for f; do printf "%s\n" "$f"; cat "$f"; done' sh
+      printf '\nenvironment\n'
+      env | LC_ALL=C grep '^MRA_REVIEW_' | LC_ALL=C grep -Ev '^MRA_REVIEW_(EVAL_[A-Z_]*|QUALIFICATIONS|WHY)=' | LC_ALL=C sort
+      printf '\nconfiguration\n'
+      jq -cS '.review // {} | del(.models, .codexReasoningEffort)' "${MRA_CONFIG:-/nonexistent}" 2>/dev/null || true
+    } | _review_sha256 ) || return 1
   sum="${sum%% *}"
   [[ "$sum" =~ ^[0-9a-f]{64}$ ]] && printf '%s' "$sum"
 }
@@ -60,13 +72,20 @@ review_qualification_describe() {
     log_warn "could not read $file; reporting no qualified way of reviewing" "integration" >&2
     records='[]'
   fi
+  # A record is listed only when every part of it can be read: a reviewer
+  # whose model is not named (the provider's own default, which can change
+  # without notice) describes no particular reviewer and is never listed.
   jq -c --argjson r "$records" '
+    def named: type == "object" and (.provider | type == "string") and (.model | type == "string");
     .reviewer as $rv
     | . + {approvalMethods: ([ $r[]
-        | select(.qualified == true and $rv.fingerprint != null and .fingerprint == $rv.fingerprint)
-        | select(.method.primary == $rv.settings[.method.primary.provider])
-        | select(.method.confirm == null or .method.confirm == $rv.settings[.method.confirm.provider])
-        | {primary: .method.primary.provider, confirm: (if .method.confirm == null then null else .method.confirm.provider end)} ] | unique)}' <<<"$caps"
+        | select(type == "object" and (.method | type == "object"))
+        | select(.qualified == true and ($rv.fingerprint | type == "string") and .fingerprint == $rv.fingerprint)
+        | select((.method.primary | named) and .method.primary == $rv.settings[.method.primary.provider])
+        | select(.method.confirm == null or ((.method.confirm | named) and .method.confirm == $rv.settings[.method.confirm.provider]))
+        | {primary: .method.primary.provider, confirm: (if .method.confirm == null then null else .method.confirm.provider end)} ] | unique)}' <<<"$caps" 2>/dev/null \
+    || { log_warn "could not read the records in $file; reporting no qualified way of reviewing" "integration" >&2
+         jq -c '. + {approvalMethods: []}' <<<"$caps"; }
 }
 
 # _review_qualify_method <run-dir> <run-dir> → the method both batches were
@@ -75,8 +94,12 @@ _review_qualify_method() {
   local a="$1/method.json" b="$2/method.json"
   [[ -f "$a" && -f "$b" ]] || {
     echo "review-eval: $1 and $2 must both have a method.json. A batch gets one when 'run' starts it against an mra that reports its reviewer; a batch without one cannot say what it measured." >&2; return 1; }
+  [[ "$(cd "$1" && pwd -P)" != "$(cd "$2" && pwd -P)" ]] || {
+    echo "review-eval: $1 was given twice. Two passes are two batches: one batch counted twice says nothing about whether the result holds." >&2; return 1; }
   jq -ce --slurpfile b "$b" 'select(. == $b[0] and (.fingerprint | type == "string") and (.setting.provider | type == "string"))' "$a" 2>/dev/null || {
     echo "review-eval: $1 and $2 were run with different reviewers (model, effort or review code), so they are not two passes of one." >&2; return 1; }
+  jq -e '.setting.model | type == "string"' "$a" >/dev/null 2>&1 || {
+    echo "review-eval: $1 was run on the provider's default model, which is not named and can change without notice. Set review.models.<provider> and measure again." >&2; return 1; }
 }
 
 # review_qualify <sample> <max-wrong-pass-rate> <run> <run> [<confirm-run> <confirm-run>]
@@ -96,6 +119,8 @@ review_qualify() {
     confirm=$(_review_qualify_method "$c1" "$c2") || return 2
     jq -ne --argjson p "$primary" --argjson c "$confirm" '$p.fingerprint == $c.fingerprint' >/dev/null || {
       echo "review-eval: the confirming runs were made with different review code than the primary runs." >&2; return 2; }
+    jq -ne --argjson p "$primary" --argjson c "$confirm" '$p.setting != $c.setting' >/dev/null || {
+      echo "review-eval: the confirming runs are the same reviewer as the primary runs. A reviewer does not confirm itself." >&2; return 2; }
   fi
   for sp in tune holdout; do
     m=$(review_eval_approve_metrics "$sample" "$r1" "$sp" "$c1") || return $?

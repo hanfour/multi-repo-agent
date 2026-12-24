@@ -41,6 +41,17 @@ echo changed > "$T/agents/review-rules/taxonomy/r.md"; f3=$(review_reviewer_fing
 mv "$T/lib/review-prompt.sh" "$T/lib/review-renamed.sh"
 [[ "$(review_reviewer_fingerprint "$T")" != "$f3" ]] && ok "a renamed file changes it" || fail "rename kept the fingerprint"
 
+echo x > "$T/lib/review-prompt.sh"; fe=$(review_reviewer_fingerprint "$T")
+[[ "$(MRA_REVIEW_REFUTE=1 review_reviewer_fingerprint "$T")" != "$fe" ]] && ok "a review setting in the environment changes it" || fail "MRA_REVIEW_REFUTE kept the fingerprint"
+eq "the evaluation's own settings leave it alone" "$(MRA_REVIEW_EVAL_TIMEOUT=9 MRA_REVIEW_QUALIFICATIONS=/x MRA_REVIEW_WHY=1 review_reviewer_fingerprint "$T")" "$fe"
+echo '{"review":{"models":{"codex":"a"},"codexReasoningEffort":"max","personas":false}}' > "$TMP/fc.json"
+fc=$(MRA_CONFIG="$TMP/fc.json" review_reviewer_fingerprint "$T")
+echo '{"review":{"models":{"codex":"b"},"codexReasoningEffort":"low","personas":false}}' > "$TMP/fc.json"
+eq "the model and effort are not part of it: a record compares them itself" "$(MRA_CONFIG="$TMP/fc.json" review_reviewer_fingerprint "$T")" "$fc"
+echo '{"review":{"models":{"codex":"b"},"codexReasoningEffort":"low","personas":true}}' > "$TMP/fc.json"
+[[ "$(MRA_CONFIG="$TMP/fc.json" review_reviewer_fingerprint "$T")" != "$fc" ]] && ok "another review setting in the configuration changes it" || fail "config change kept the fingerprint"
+review_reviewer_fingerprint "$TMP/no-such-dir" >/dev/null; eq "a tree that cannot be read has no fingerprint" "$?" 1
+
 # ---------- qualify ----------
 C1=1111111111111111111111111111111111111111
 entry() { jq -cn --arg pr "$1" --arg split "$2" --arg label "$3" --arg c "$C1" \
@@ -93,6 +104,15 @@ review_qualify "$TMP/sample.json" 0 "$R/good1" "$R/othercode" >/dev/null 2>&1; e
 batch "$R/c-othercode1" codex m1 bbbb  block block pass block block pass
 batch "$R/c-othercode2" codex m1 bbbb  block block pass block block pass
 review_qualify "$TMP/sample.json" 0 "$R/claude1" "$R/claude2" "$R/c-othercode1" "$R/c-othercode2" >/dev/null 2>&1; eq "confirming runs on different review code are refused" "$?" 2
+review_qualify "$TMP/sample.json" 0 "$R/good1" "$R/good1" >/dev/null 2>&1; eq "one batch given as both passes is refused" "$?" 2
+review_qualify "$TMP/sample.json" 0 "$R/claude1" "$R/claude2" "$R/good1" "$R/good1" >/dev/null 2>&1; eq "one batch given as both confirming passes is refused" "$?" 2
+batch "$R/good3" codex m1 $FP  block block pass block block pass
+review_qualify "$TMP/sample.json" 0 "$R/good1" "$R/good2" "$R/good3" "$R/bad2" >/dev/null 2>&1; eq "a reviewer confirming itself is refused" "$?" 2
+batch "$R/unnamed1" codex "" $FP  block block pass block block pass
+batch "$R/unnamed2" codex "" $FP  block block pass block block pass
+for d in "$R/unnamed1" "$R/unnamed2"; do jq -c '.setting.model = null' "$d/method.json" > "$d/m" && mv "$d/m" "$d/method.json"; done
+out=$(review_qualify "$TMP/sample.json" 0 "$R/unnamed1" "$R/unnamed2" 2>&1); eq "a batch on a model that is not named is refused" "$?" 2
+[[ "$out" == *review.models* ]] && ok "it says how to name the model" || fail "no way forward ($out)"
 batch "$R/hole" codex m1 $FP  block block pass block block
 review_qualify "$TMP/sample.json" 0 "$R/good1" "$R/hole" >/dev/null 2>&1; eq "a batch that is not data is refused" "$?" 3
 eq "a refused qualification leaves the file as it was" "$(cat "$MRA_REVIEW_QUALIFICATIONS")" "$before"
@@ -121,7 +141,7 @@ cat > "$TMP/config.json" <<'JSON'
 JSON
 describe() { MRA_CONFIG="$TMP/config.json" MRA_REVIEW_QUALIFICATIONS="$1" "$ROOT/bin/mra.sh" integration describe --json 2>/dev/null; }
 d=$(describe "$TMP/absent.json")
-REAL=$(review_reviewer_fingerprint "$ROOT")
+REAL=$(MRA_CONFIG="$TMP/config.json" review_reviewer_fingerprint "$ROOT")
 eq "describe reports the reviewer's fingerprint" "$(jq -r '.reviewer.fingerprint' <<<"$d")" "$REAL"
 eq "and each provider's setting" "$(jq -c '.reviewer.settings | [.codex.model, .codex.effort, .claude.model, .claude.effort]' <<<"$d")" '["m1","max","sonnet",null]'
 eq "without a qualification file it says nothing about approve" "$(jq -r 'has("approvalMethods")' <<<"$d")" false
@@ -145,6 +165,11 @@ records "$TMP/q6.json" "[[\"codex\",\"m1\",\"high\",null,\"$REAL\",true]]"
 eq "a record of another reasoning effort is not" "$(describe "$TMP/q6.json" | jq -c '.approvalMethods')" '[]'
 records "$TMP/q7.json" "[[\"claude\",\"sonnet\",null,{\"provider\":\"codex\",\"model\":\"m0\",\"effort\":\"max\"},\"$REAL\",true]]"
 eq "a record whose confirming reviewer ran another model is not" "$(describe "$TMP/q7.json" | jq -c '.approvalMethods')" '[]'
+jq -n --arg fp "$REAL" '{schema:"io.mra.review-qualification/v1", records:["text", {qualified:true, fingerprint:$fp}, {qualified:true, fingerprint:$fp, method:{primary:{provider:null,model:"m1",effort:"max"},confirm:null}}, {qualified:true, fingerprint:$fp, method:{primary:{provider:"codex",model:"m1",effort:"max"},confirm:{model:"m1"}}}, {qualified:"true", fingerprint:$fp, method:{primary:{provider:"codex",model:"m1",effort:"max"},confirm:null}}]}' > "$TMP/q8.json"
+eq "records that cannot be read in full are not listed, and describe still answers" "$(describe "$TMP/q8.json" | jq -c '[.approvalMethods, .protocolVersion]')" '[[],"1.0"]'
+echo '{"configVersion":2,"review":{"providerMode":"codex","models":{"claude":"sonnet"}}}' > "$TMP/config-unnamed.json"
+records "$TMP/q9.json" "[[\"codex\",null,null,null,\"$(MRA_CONFIG="$TMP/config-unnamed.json" review_reviewer_fingerprint "$ROOT")\",true]]"
+eq "a record on a model that is not named is never listed" "$(MRA_CONFIG="$TMP/config-unnamed.json" MRA_REVIEW_QUALIFICATIONS="$TMP/q9.json" "$ROOT/bin/mra.sh" integration describe --json 2>/dev/null | jq -c '[.reviewer.settings.codex.model, .approvalMethods]')" '[null,[]]'
 eq "a file that cannot be read qualifies nothing" "$(describe "$TMP/broken.json" | jq -c '.approvalMethods')" '[]'
 
 echo; echo "passed: $pass, failed: $errors"

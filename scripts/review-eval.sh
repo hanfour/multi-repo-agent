@@ -187,18 +187,20 @@ case "$cmd" in
     # provider's model and effort, as the mra under test reports them. A batch
     # that already has results and no stamp is left without one: nothing shows
     # those results came from this reviewer.
-    method=$("$_EVAL_MRA" integration describe --json 2>/dev/null | jq -ce --arg p "$provider" '
+    method=$(env -u MRA_REVIEW_WHY "$_EVAL_MRA" integration describe --json 2>/dev/null | jq -ce --arg p "$provider" '
       select((.reviewer.fingerprint | type == "string") and (.reviewer.settings[$p] | type == "object"))
       | {schema: "io.mra.review-eval.method/v1", fingerprint: .reviewer.fingerprint, setting: .reviewer.settings[$p]}' 2>/dev/null) || method=""
+    other="review-eval: $out was started with another reviewer (model, effort, settings or review code). Two reviewers in one batch measure neither: use a new --out."
     if [[ -z "$method" ]]; then
+      [[ ! -e "$_EVAL_OUT/method.json" ]] || { echo "$other" >&2; exit 2; }
       echo "review-eval: $_EVAL_MRA does not report its reviewer, so 'qualify' cannot use this batch" >&2
-    elif [[ -f "$_EVAL_OUT/method.json" ]]; then
-      jq -e --argjson m "$method" '. == $m' "$_EVAL_OUT/method.json" >/dev/null 2>&1 || {
-        echo "review-eval: $out was started with another reviewer (model, effort or review code). Two reviewers in one batch measure neither: use a new --out." >&2; exit 2; }
-    elif compgen -G "$_EVAL_OUT/*/result.json" >/dev/null; then
+    elif [[ ! -e "$_EVAL_OUT/method.json" ]] && compgen -G "$_EVAL_OUT/*/result.json" >/dev/null; then
       echo "review-eval: $out has results from before batches were stamped, so 'qualify' cannot use it" >&2
     else
-      printf '%s\n' "$method" > "$_EVAL_OUT/method.json" || exit 2
+      # Written only if absent, so of two runs started together one stamp
+      # stands and the other run is held to it.
+      ( set -o noclobber; printf '%s\n' "$method" > "$_EVAL_OUT/method.json" ) 2>/dev/null || true
+      jq -e --argjson m "$method" '. == $m' "$_EVAL_OUT/method.json" >/dev/null 2>&1 || { echo "$other" >&2; exit 2; }
     fi
     xargs -n 3 -P "$conc" "${BASH_SOURCE[0]}" run-one <<<"$todo"
     rc=$?

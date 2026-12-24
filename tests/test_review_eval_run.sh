@@ -158,6 +158,9 @@ eq "stamp: another model is refused, and nothing runs" "$?-$(grep -c . "$MRA_LOG
 if grep -q "new --out" "$TMP/stamp.out"; then ok "stamp: says to use a new directory"; else fail "stamp: no way forward given ($(cat "$TMP/stamp.out"))"; fi
 STUB_REVIEWER=fp2:sonnet "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-stamp" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
 eq "stamp: other review code is refused" "$?" "2"
+rm -rf "$TMP/out-stamp"/acme__web-3-*; : > "$MRA_LOG"
+"$EVAL" run --sample "$SAMPLE" --out "$TMP/out-stamp" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
+eq "stamp: a reviewer that does not report itself cannot add to a stamped batch" "$?-$(grep -c . "$MRA_LOG")" "2-0"
 "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-nostamp" --clones-root "$CLONES" --ws-root "$WS" > "$TMP/nostamp.out" 2>&1
 eq "stamp: an mra that does not report its reviewer still runs, without a stamp" "$?-$([[ -e "$TMP/out-nostamp/method.json" ]] && echo stamped || echo none)" "0-none"
 if grep -q "qualify" "$TMP/nostamp.out"; then ok "stamp: says the batch cannot be used to qualify"; else fail "stamp: silent about the missing stamp"; fi
