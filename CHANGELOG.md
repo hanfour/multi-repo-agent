@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **A record of which ways of reviewing an approve may rest on.** `review-eval.sh qualify --sample FILE --runs DIR DIR [--confirm-runs DIR DIR] --max-wrong-pass-rate N` measures two passes and writes the result to `~/.mra/review-qualifications.json` (`MRA_REVIEW_QUALIFICATIONS`). A method qualifies when, in both passes and on both splits, the share of reviews with an accepted finding that were passed stays within the limit. With confirming runs the method is "this reviewer, confirmed by that one".
+- `mra integration describe --json` reports `reviewer`: a fingerprint of the files that decide what a review says (the review code, personas and review rules) and each provider's model and reasoning effort. When a qualification file exists it also reports `approvalMethods`, the qualified records that still describe the running reviewer. A record stops counting when the model, the effort or any fingerprinted file changes. Without the file the field is absent.
+- `review-eval.sh run` stamps a new batch with the reviewer it measures (`method.json`) and refuses to continue a batch with another one.
+
 - `review-eval.sh approve-metrics --sample FILE --run DIR [--confirm DIR]` reports how often a review's verdict would have let through a pull request that had something to block: the share of reviews carrying an accepted finding that were given a `pass`, per split, with the reviews blocked for nothing and the ones without a verdict beside it. With `--confirm`, the verdict is the pair's (a `pass` only when both runs passed), which measures "approve only when a second reviewer also found nothing" from runs that already exist.
 - **codex logged in with a ChatGPT account can run a review.** `codex login`
   stores tokens and no API key, and mra refused that login ("requires ...

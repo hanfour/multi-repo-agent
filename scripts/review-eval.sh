@@ -7,6 +7,7 @@
 #   review-eval.sh stability --sample FILE --run-a DIR --run-b DIR [--split ...] [--tolerance N]
 #   review-eval.sh gate      --sample FILE --baseline DIR DIR --candidate DIR DIR [--tolerance N]
 #   review-eval.sh approve-metrics --sample FILE --run DIR [--confirm DIR]
+#   review-eval.sh qualify   --sample FILE --runs DIR DIR [--confirm-runs DIR DIR] --max-wrong-pass-rate N
 #   review-eval.sh run       --sample FILE --out DIR --clones-root DIR [--provider NAME]
 #                            [--split ...] [--concurrency N] [--ws-root DIR]
 #
@@ -29,8 +30,9 @@ set -uo pipefail
 
 MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$MRA_DIR/lib/review-eval.sh"
+source "$MRA_DIR/lib/review-qualification.sh"
 
-usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 
@@ -83,7 +85,7 @@ run_one() {
   echo "ok $id: $(jq -r '.analysis.verdict' "$d/result.json")"
 }
 if [[ "$cmd" == "run-one" ]]; then run_one "$@"; exit $?; fi
-feedback=(); out=""; sample=""; run=""; run_a=""; run_b=""; confirm=""
+feedback=(); out=""; sample=""; run=""; run_a=""; run_b=""; confirm=""; runs=(); confirm_runs=(); max_rate=""
 split="all"; tol=15; base=(); cand=()
 clones=""; provider="claude"; conc=3; wsroot=""
 while [[ $# -gt 0 ]]; do
@@ -102,6 +104,9 @@ while [[ $# -gt 0 ]]; do
     --concurrency)  [[ $# -ge 2 ]] || usage; conc="$2"; shift 2 ;;
     --ws-root)      [[ $# -ge 2 ]] || usage; wsroot="$2"; shift 2 ;;
     --baseline)     [[ $# -ge 3 ]] || usage; base=("$2" "$3"); shift 3 ;;
+    --runs)         [[ $# -ge 3 ]] || usage; runs=("$2" "$3"); shift 3 ;;
+    --confirm-runs) [[ $# -ge 3 ]] || usage; confirm_runs=("$2" "$3"); shift 3 ;;
+    --max-wrong-pass-rate) [[ $# -ge 2 ]] || usage; max_rate="$2"; shift 2 ;;
     --candidate)    [[ $# -ge 3 ]] || usage; cand=("$2" "$3"); shift 3 ;;
     *) usage ;;
   esac
@@ -154,6 +159,10 @@ case "$cmd" in
     t=$(review_eval_approve_metrics "$sample" "$run" tune "$confirm") || exit $?
     h=$(review_eval_approve_metrics "$sample" "$run" holdout "$confirm") || exit $?
     jq -n --argjson t "$t" --argjson h "$h" '{run: $t.run, confirm: $t.confirm, tune: ($t | del(.run, .confirm, .split)), holdout: ($h | del(.run, .confirm, .split))}' ;;
+  qualify)
+    need_sample; [[ ${#runs[@]} -eq 2 && "$max_rate" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || usage
+    [[ ${#confirm_runs[@]} -eq 0 || ${#confirm_runs[@]} -eq 2 ]] || usage
+    review_qualify "$sample" "$max_rate" "${runs[0]}" "${runs[1]}" ${confirm_runs[@]+"${confirm_runs[@]}"} ;;
   gate)
     need_sample; [[ ${#base[@]} -eq 2 && ${#cand[@]} -eq 2 ]] || usage
     b=$(arm "${base[0]}" "${base[1]}") || exit $?
@@ -174,6 +183,23 @@ case "$cmd" in
     todo=$(jq -r --arg sp "$split" '.[] | select($sp == "all" or .split == $sp) | "\(.repo) \(.pr) \(.commit)"' "$sample") || exit 2
     # GNU xargs runs the command once even with no input.
     [[ -n "$todo" ]] || { echo "review-eval: the sample has no pull requests in split '$split'" >&2; exit 2; }
+    # A batch says what it measured: the reviewer's fingerprint and the
+    # provider's model and effort, as the mra under test reports them. A batch
+    # that already has results and no stamp is left without one: nothing shows
+    # those results came from this reviewer.
+    method=$("$_EVAL_MRA" integration describe --json 2>/dev/null | jq -ce --arg p "$provider" '
+      select((.reviewer.fingerprint | type == "string") and (.reviewer.settings[$p] | type == "object"))
+      | {schema: "io.mra.review-eval.method/v1", fingerprint: .reviewer.fingerprint, setting: .reviewer.settings[$p]}' 2>/dev/null) || method=""
+    if [[ -z "$method" ]]; then
+      echo "review-eval: $_EVAL_MRA does not report its reviewer, so 'qualify' cannot use this batch" >&2
+    elif [[ -f "$_EVAL_OUT/method.json" ]]; then
+      jq -e --argjson m "$method" '. == $m' "$_EVAL_OUT/method.json" >/dev/null 2>&1 || {
+        echo "review-eval: $out was started with another reviewer (model, effort or review code). Two reviewers in one batch measure neither: use a new --out." >&2; exit 2; }
+    elif compgen -G "$_EVAL_OUT/*/result.json" >/dev/null; then
+      echo "review-eval: $out has results from before batches were stamped, so 'qualify' cannot use it" >&2
+    else
+      printf '%s\n' "$method" > "$_EVAL_OUT/method.json" || exit 2
+    fi
     xargs -n 3 -P "$conc" "${BASH_SOURCE[0]}" run-one <<<"$todo"
     rc=$?
     rmdir "$_EVAL_WS" 2>/dev/null || true
