@@ -6,6 +6,7 @@
 #   review-eval.sh score     --sample FILE --run DIR [--split tune|holdout|all] [--tolerance N]
 #   review-eval.sh stability --sample FILE --run-a DIR --run-b DIR [--split ...] [--tolerance N]
 #   review-eval.sh gate      --sample FILE --baseline DIR DIR --candidate DIR DIR [--tolerance N]
+#   review-eval.sh approve-metrics --sample FILE --run DIR [--confirm DIR]
 #   review-eval.sh run       --sample FILE --out DIR --clones-root DIR [--provider NAME]
 #                            [--split ...] [--concurrency N] [--ws-root DIR]
 #
@@ -29,7 +30,7 @@ set -uo pipefail
 MRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$MRA_DIR/lib/review-eval.sh"
 
-usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 
@@ -82,7 +83,7 @@ run_one() {
   echo "ok $id: $(jq -r '.analysis.verdict' "$d/result.json")"
 }
 if [[ "$cmd" == "run-one" ]]; then run_one "$@"; exit $?; fi
-feedback=(); out=""; sample=""; run=""; run_a=""; run_b=""
+feedback=(); out=""; sample=""; run=""; run_a=""; run_b=""; confirm=""
 split="all"; tol=15; base=(); cand=()
 clones=""; provider="claude"; conc=3; wsroot=""
 while [[ $# -gt 0 ]]; do
@@ -91,6 +92,7 @@ while [[ $# -gt 0 ]]; do
     --out)          [[ $# -ge 2 ]] || usage; out="$2"; shift 2 ;;
     --sample)       [[ $# -ge 2 ]] || usage; sample="$2"; shift 2 ;;
     --run)          [[ $# -ge 2 ]] || usage; run="$2"; shift 2 ;;
+    --confirm)      [[ $# -ge 2 ]] || usage; confirm="$2"; shift 2 ;;
     --run-a)        [[ $# -ge 2 ]] || usage; run_a="$2"; shift 2 ;;
     --run-b)        [[ $# -ge 2 ]] || usage; run_b="$2"; shift 2 ;;
     --split)        [[ $# -ge 2 ]] || usage; split="$2"; shift 2 ;;
@@ -147,6 +149,11 @@ case "$cmd" in
   stability)
     need_sample; [[ -n "$run_a" && -n "$run_b" ]] || usage
     review_eval_stability "$sample" "$run_a" "$run_b" "$split" "$tol" ;;
+  approve-metrics)
+    need_sample; [[ -n "$run" ]] || usage
+    t=$(review_eval_approve_metrics "$sample" "$run" tune "$confirm") || exit $?
+    h=$(review_eval_approve_metrics "$sample" "$run" holdout "$confirm") || exit $?
+    jq -n --argjson t "$t" --argjson h "$h" '{run: $t.run, confirm: $t.confirm, tune: ($t | del(.run, .confirm, .split)), holdout: ($h | del(.run, .confirm, .split))}' ;;
   gate)
     need_sample; [[ ${#base[@]} -eq 2 && ${#cand[@]} -eq 2 ]] || usage
     b=$(arm "${base[0]}" "${base[1]}") || exit $?
