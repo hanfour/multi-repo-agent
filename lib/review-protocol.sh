@@ -187,7 +187,7 @@ _review_protocol_preflight() {
   fi
   if [[ "$provider" == "codex" ]] && ! _review_protocol_codex_auth_ready; then
     jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
-      message:"codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY"}'
+      message:"codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY, or a ChatGPT login made with codex login"}'
   fi
   if [[ "$provider" == "claude" ]] && ! _review_protocol_claude_auth_ready; then
     jq -cn '{category:"provider",code:"provider_auth_missing",retryable:false,
@@ -210,19 +210,24 @@ _review_protocol_claude_auth_ready() {
   [[ "$rc" -eq 0 ]]
 }
 
-# Whether a codex review could find its API key, read where it is: the check
+# Whether a codex review could find its login, read where it is: the check
 # copies nothing. It applies the review's own conditions (a regular file, not a
-# symlink, owned by this user, with a non-empty OPENAI_API_KEY) and fails only
+# symlink, owned by this user, with a non-empty OPENAI_API_KEY or the access
+# token of a ChatGPT login) and fails only
 # on what it can tell for certain. A file it cannot read or parse, or whose
 # owner it cannot read, passes: the review then fails retryably if it must.
 _review_protocol_codex_auth_ready() {
-  local source="${HOME:-}/.codex/auth.json" owner rc=0
+  local source owner rc=0
+  source="$(_review_codex_home)/auth.json"
   [[ -f "$source" && ! -L "$source" ]] || return 1
   owner=$(_review_file_owner_uid "$source") || return 0
   [[ "$owner" == "$(id -u)" ]] || return 1
   [[ -r "$source" ]] || return 0
   [[ -s "$source" ]] || return 1
-  jq -e '.OPENAI_API_KEY | type == "string" and length > 0' "$source" >/dev/null 2>&1 || rc=$?
+  # An API key, or the access token of a ChatGPT login. A token that has
+  # expired still passes here: the review names that failure itself.
+  jq -e '(.OPENAI_API_KEY | type == "string" and length > 0)
+         or (.tokens.access_token? | type == "string" and length > 0)' "$source" >/dev/null 2>&1 || rc=$?
   # jq -e exits 1 when the expression is false or null; any other failure
   # (an unreadable file, a parse or type error) is no verdict on the key.
   [[ "$rc" -ne 1 ]]
