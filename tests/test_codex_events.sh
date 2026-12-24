@@ -274,6 +274,11 @@ review quoted-waits MRA_CODEX_MAX_RETRIES=0 MRA_CODEX_THROTTLE_MIN_SECONDS=2
 [[ "$(jq -c '[.analysis.status,(.errors|length)]' "$TMP/result-quoted-waits.json")" == '["complete",0]' ]] \
   && pass "rate-limit words inside an item do not stop the run" || fail "quoted-waits: $(jq -c '[.analysis,.errors]' "$TMP/result-quoted-waits.json")"
 
+[[ "$(libs; env -u MRA_CODEX_THROTTLE_MIN_SECONDS bash -c 'source "$0"; _codex_throttle_min_secs' "$ROOT/lib/codex-events.sh")" == 100 \
+  && "$(libs; MRA_CODEX_THROTTLE_MIN_SECONDS=soon _codex_throttle_min_secs)" == 100 \
+  && "$(libs; MRA_CODEX_THROTTLE_MIN_SECONDS=0 _codex_throttle_min_secs)" == 0 ]] \
+  && pass "the wait threshold is 100 s unless set, and 0 is kept" || fail "throttle threshold default"
+
 # 0 turns the watch off: the throttled run goes to its end.
 codex_stub "$TMP/bin/codex-watch-off" json "echo start >> \"\$ATTEMPTS\"
 for i in 1 2 3 4; do echo '$RL'; sleep 2; echo '{\"type\":\"item.completed\",\"item\":{\"id\":\"c\",\"type\":\"reasoning\",\"text\":\"step\"}}'; done; exit 1"

@@ -180,10 +180,12 @@ _codex_drop_setting() {
 _MRA_CODEX_THROTTLED_RC=75
 
 # Seconds of waiting on rate limits after which a throttled run is stopped.
-# MRA_CODEX_THROTTLE_MIN_SECONDS overrides it; 0 turns the check off.
+# MRA_CODEX_THROTTLE_MIN_SECONDS overrides it; 0 turns the check off. A wait
+# was measured at about 60 s, so 100 is two whole waits and a third begun: the
+# run stops as its third rate limit arrives, about two minutes in.
 _codex_throttle_min_secs() {
-  local v="${MRA_CODEX_THROTTLE_MIN_SECONDS:-150}"
-  [[ "$v" =~ ^[0-9]+$ ]] || v=150
+  local v="${MRA_CODEX_THROTTLE_MIN_SECONDS:-100}"
+  [[ "$v" =~ ^[0-9]+$ ]] || v=100
   printf '%s' "$v"
 }
 
