@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **codex logged in with a ChatGPT account can run a review.** `codex login`
+  stores tokens and no API key, and mra refused that login ("requires ...
+  OPENAI_API_KEY"). It is now accepted. Four things change for it, each
+  measured against codex 0.179.0:
+  - mra sends no transport override when `config.toml` names no provider. The
+    defaults it used to send point at `api.openai.com/v1`, which answers a
+    ChatGPT login 401. A provider the operator configured is still forwarded.
+  - The copy given to the isolated run has an empty refresh token. codex
+    accepts an empty one and refuses a missing one; with it the run cannot
+    renew the login, so the operator's own file never ends up holding a
+    refresh token that was used up elsewhere.
+  - A login whose access token has expired is refused before codex runs, with
+    a message that says so.
+  - The login is read from `CODEX_HOME` when it is set, as the config already
+    was, and the sandbox denies the model that directory.
+  An API key login behaves as before.
+
 ### Fixed
 - **A codex run that is rate-limited on every request is stopped after about 2
   minutes, not at its time limit.** Against a relay that let about one request a

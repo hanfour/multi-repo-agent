@@ -173,6 +173,13 @@ _review_codex_provider_overrides() {
   local codex_config provider_name base_url wire_api requires_openai_auth
   codex_config="${CODEX_HOME:-${HOME:-}/.codex}/config.toml"
   provider_name=$(_review_toml_string_value "$codex_config" "" model_provider)
+  # A ChatGPT login is used through codex's built-in provider. The defaults
+  # below would send it to api.openai.com, which answers that login 401. A
+  # provider the operator configured is still forwarded.
+  if [[ -z "$provider_name" && "$(_review_codex_operator_login_kind)" == chatgpt* ]]; then
+    _rcpo_out=()
+    return 0
+  fi
   [[ "$provider_name" =~ ^[A-Za-z0-9._-]+$ ]] || provider_name="OpenAI"
   base_url=$(_review_toml_string_value "$codex_config" "model_providers.$provider_name" base_url)
   wire_api=$(_review_toml_string_value "$codex_config" "model_providers.$provider_name" wire_api)
@@ -222,6 +229,7 @@ _review_write_codex_sandbox_profile() {
       echo "(deny process-exec (literal $quoted))"
     done
     for path in \
+      "$(_review_codex_home "$original_home")" \
       "$original_home/.codex" \
       "$original_home/.claude" \
       "$original_home/.config/gh" \
@@ -276,12 +284,35 @@ _review_without_github_credentials() {
     chmod 700 "$model_home" "$model_home/.config" "$model_home/gh" "$model_home/.codex" "$model_home/.claude"
     if [[ "${MRA_REVIEW_AUTH_PROVIDER:-}" == "codex" ]]; then
       codex_auth_file="$model_home/.codex/auth.json"
-      _review_copy_auth_file "$original_home/.codex/auth.json" "$codex_auth_file"
-      if [[ ! -s "$codex_auth_file" ]] ||
-          ! jq -e '.OPENAI_API_KEY | type == "string" and length > 0' "$codex_auth_file" >/dev/null 2>&1; then
-        log_error "codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY" "review" >&2
-        return 1
-      fi
+      local codex_login_kind=""
+      _review_copy_auth_file "$(_review_codex_home "$original_home")/auth.json" "$codex_auth_file"
+      [[ ! -s "$codex_auth_file" ]] || codex_login_kind=$(_review_codex_login_kind "$codex_auth_file")
+      case "$codex_login_kind" in
+        api_key) ;;
+        chatgpt)
+          # The copy can use the login but cannot renew it. A renewal replaces
+          # the refresh token, and one made in this throwaway home would leave
+          # the operator's own file holding a token that no longer works.
+          # codex accepts an empty refresh token and refuses a missing one.
+          local codex_auth_tmp="$codex_auth_file.tmp"
+          if ! ( umask 077; jq -c '.tokens.refresh_token = ""' "$codex_auth_file" > "$codex_auth_tmp" ) ||
+              ! mv "$codex_auth_tmp" "$codex_auth_file"; then
+            rm -f "$codex_auth_tmp" "$codex_auth_file"
+            log_error "could not prepare the codex login for the isolated review" "review" >&2
+            return 1
+          fi
+          ;;
+        chatgpt_expired)
+          rm -f "$codex_auth_file"
+          log_error "the codex ChatGPT login has expired; run codex once as the operator to renew it, or run codex login" "review" >&2
+          return 1
+          ;;
+        *)
+          rm -f "$codex_auth_file"
+          log_error "codex review requires an owner-controlled ~/.codex/auth.json OPENAI_API_KEY, or a ChatGPT login made with codex login" "review" >&2
+          return 1
+          ;;
+      esac
       codex_sandbox_profile="$model_home/codex-sensitive.sb"
       local -a _sandbox_roots=()
       if [[ -n "${MRA_REVIEW_SANDBOX_WRITABLE_ROOTS:-}" ]]; then
@@ -390,6 +421,41 @@ _review_file_owner_uid() {
     return 0
   fi
   return 1
+}
+
+# Where the operator's codex keeps its login and config: CODEX_HOME when it is
+# set, as codex itself reads it, else ~/.codex under <home>.
+_review_codex_home() {
+  printf '%s' "${CODEX_HOME:-${1:-${HOME:-}}/.codex}"
+}
+
+# _review_codex_login_kind <auth-file>
+# What the file can log codex in with: `api_key` (a non-empty OPENAI_API_KEY),
+# `chatgpt` (the tokens `codex login` stores for a ChatGPT account), or
+# `chatgpt_expired` when that access token's own `exp` has passed. Prints
+# nothing for a file with neither, or one that cannot be read. An access token
+# whose expiry cannot be read is `chatgpt`: codex decides.
+_review_codex_login_kind() {
+  jq -r --argjson now "$(date +%s)" '
+    def expiry: (split(".")[1] // "") | gsub("-"; "+") | gsub("_"; "/")
+      | (. + "===")[0:(length + ((4 - (length % 4)) % 4))]
+      | (try (@base64d | fromjson | .exp) catch null);
+    if (.OPENAI_API_KEY | type == "string" and length > 0) then "api_key"
+    elif (.tokens.access_token? | type == "string" and length > 0) then
+      (.tokens.access_token | expiry) as $exp
+      | if ($exp | type) == "number" and $exp <= $now then "chatgpt_expired" else "chatgpt" end
+    else empty end' "$1" 2>/dev/null || true
+}
+
+# The kind of the operator's own codex login, or nothing: the file must be a
+# regular file this user owns, as _review_copy_auth_file requires.
+_review_codex_operator_login_kind() {
+  local source owner
+  source="$(_review_codex_home "${1:-}")/auth.json"
+  [[ -f "$source" && ! -L "$source" ]] || return 0
+  owner=$(_review_file_owner_uid "$source") || return 0
+  [[ "$owner" == "$(id -u)" ]] || return 0
+  _review_codex_login_kind "$source"
 }
 
 _review_copy_auth_file() {
@@ -1159,8 +1225,10 @@ _review_call_one_provider() {
         codex_mode=json
         args+=(--json)
       fi
-      codex_provider_name="${_provider_overrides[1]#model_provider=\"}"
+      codex_provider_name="${_provider_overrides[1]:-}"
+      codex_provider_name="${codex_provider_name#model_provider=\"}"
       codex_provider_name="${codex_provider_name%\"}"
+      [[ -n "$codex_provider_name" ]] || codex_provider_name="codex built-in"
       [[ "${codex_sandbox_args[0]}" == "--sandbox" ]] || codex_sandbox_label="mra sandbox-exec"
       # The prompt embeds the whole diff, and argv has a hard ceiling: ARG_MAX is
       # 1 MB on macOS and counts the environment too. acme/nest-monorepo-2.0#892

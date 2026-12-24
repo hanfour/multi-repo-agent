@@ -3,14 +3,17 @@
 
 _review_redact_secrets_json() {
   local json="$1" token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-  local openai_token="" redacted
-  if [[ -f "${HOME:-}/.codex/auth.json" && ! -L "${HOME:-}/.codex/auth.json" &&
-        "$(_review_file_owner_uid "${HOME:-}/.codex/auth.json")" == "$(id -u)" ]]; then
-    openai_token=$(jq -r '.OPENAI_API_KEY // ""' "${HOME:-}/.codex/auth.json" 2>/dev/null || true)
+  local openai_token="" chatgpt_token="" redacted codex_auth
+  codex_auth="$(_review_codex_home)/auth.json"
+  if [[ -f "$codex_auth" && ! -L "$codex_auth" &&
+        "$(_review_file_owner_uid "$codex_auth")" == "$(id -u)" ]]; then
+    openai_token=$(jq -r '.OPENAI_API_KEY // ""' "$codex_auth" 2>/dev/null || true)
+    chatgpt_token=$(jq -r '.tokens.access_token? // ""' "$codex_auth" 2>/dev/null || true)
   fi
   redacted="$json"
   [[ -z "$token" ]] || redacted=${redacted//"$token"/"[REDACTED_GITHUB_TOKEN]"}
   [[ -z "$openai_token" ]] || redacted=${redacted//"$openai_token"/"[REDACTED_OPENAI_API_KEY]"}
+  [[ -z "$chatgpt_token" ]] || redacted=${redacted//"$chatgpt_token"/"[REDACTED_CODEX_LOGIN]"}
   printf '%s' "$redacted" | jq -c '
     walk(
       if type == "string" then
