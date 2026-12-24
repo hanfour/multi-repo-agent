@@ -156,7 +156,7 @@ cmd_integration() {
       case "$subcommand" in
         describe)
           [[ "${1:-}" == "--json" || $# -eq 0 ]] || { log_error "usage: mra integration describe --json" "integration"; exit 2; }
-          review_protocol_describe
+          review_protocol_describe | review_qualification_describe
           ;;
         doctor)
           local request_file=""

@@ -51,6 +51,10 @@ esac
 STUB
 cat > "$BIN/mra-stub" <<STUB
 #!/usr/bin/env bash
+if [[ "\$1 \$2" == "integration describe" ]]; then
+  [[ -n "\${STUB_REVIEWER:-}" ]] || exit 0
+  printf '{"build":"b1","reviewer":{"fingerprint":"%s","settings":{"claude":{"provider":"claude","model":"%s","effort":null}}}}' "\${STUB_REVIEWER%%:*}" "\${STUB_REVIEWER##*:}"; exit 0
+fi
 req=""; res=""
 while [[ \$# -gt 0 ]]; do case "\$1" in --request) req="\$2"; shift 2 ;; --result) res="\$2"; shift 2 ;; *) shift ;; esac; done
 co=\$(jq -r '.subject.checkout' "\$req"); proj=\$(jq -r '.subject.project' "\$req")
@@ -141,6 +145,28 @@ jq 'map(del(.commit))' "$SAMPLE" > "$TMP/unpinned.json"; : > "$MRA_LOG"
 "$EVAL" run --sample "$TMP/unpinned.json" --out "$TMP/out-unpinned" --clones-root "$CLONES" > "$TMP/unpinned.out" 2>&1
 eq "per commit: a sample that was not pinned is refused, and nothing runs" "$?-$(grep -c . "$MRA_LOG")" "2-0"
 if grep -q "review-eval.sh pin" "$TMP/unpinned.out"; then ok "per commit: says to pin it first"; else fail "per commit: does not say how to fix it ($(cat "$TMP/unpinned.out"))"; fi
+
+# A batch says which reviewer it measured, so two reviewers never share one.
+STUB_REVIEWER=fp1:sonnet "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-stamp" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
+eq "stamp: a new batch records the reviewer" "$(jq -c '[.schema, .fingerprint, .setting.provider, .setting.model, has("build")]' "$TMP/out-stamp/method.json")" '["io.mra.review-eval.method/v1","fp1","claude","sonnet",false]'
+rm -rf "$TMP/out-stamp"/acme__web-3-*; : > "$MRA_LOG"
+STUB_REVIEWER=fp1:sonnet "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-stamp" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
+eq "stamp: the same reviewer continues the batch" "$?-$(grep -c . "$MRA_LOG")" "0-1"
+rm -rf "$TMP/out-stamp"/acme__web-3-*; : > "$MRA_LOG"
+STUB_REVIEWER=fp1:opus "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-stamp" --clones-root "$CLONES" --ws-root "$WS" > "$TMP/stamp.out" 2>&1
+eq "stamp: another model is refused, and nothing runs" "$?-$(grep -c . "$MRA_LOG")" "2-0"
+if grep -q "new --out" "$TMP/stamp.out"; then ok "stamp: says to use a new directory"; else fail "stamp: no way forward given ($(cat "$TMP/stamp.out"))"; fi
+STUB_REVIEWER=fp2:sonnet "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-stamp" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
+eq "stamp: other review code is refused" "$?" "2"
+rm -rf "$TMP/out-stamp"/acme__web-3-*; : > "$MRA_LOG"
+"$EVAL" run --sample "$SAMPLE" --out "$TMP/out-stamp" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
+eq "stamp: a reviewer that does not report itself cannot add to a stamped batch" "$?-$(grep -c . "$MRA_LOG")" "2-0"
+"$EVAL" run --sample "$SAMPLE" --out "$TMP/out-nostamp" --clones-root "$CLONES" --ws-root "$WS" > "$TMP/nostamp.out" 2>&1
+eq "stamp: an mra that does not report its reviewer still runs, without a stamp" "$?-$([[ -e "$TMP/out-nostamp/method.json" ]] && echo stamped || echo none)" "0-none"
+if grep -q "qualify" "$TMP/nostamp.out"; then ok "stamp: says the batch cannot be used to qualify"; else fail "stamp: silent about the missing stamp"; fi
+rm -rf "$TMP/out-nostamp"/acme__web-3-*
+STUB_REVIEWER=fp1:sonnet "$EVAL" run --sample "$SAMPLE" --out "$TMP/out-nostamp" --clones-root "$CLONES" --ws-root "$WS" >/dev/null 2>&1
+eq "stamp: results from before stamping are not given one afterwards" "$?-$([[ -e "$TMP/out-nostamp/method.json" ]] && echo stamped || echo none)" "0-none"
 
 echo '[]' > "$TMP/empty.json"; : > "$MRA_LOG"
 "$EVAL" run --sample "$TMP/empty.json" --out "$TMP/out-empty" --clones-root "$CLONES" >/dev/null 2>&1
